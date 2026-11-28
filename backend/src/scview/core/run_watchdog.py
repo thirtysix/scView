@@ -337,11 +337,33 @@ def log_only_stop(step: str, adata: Any) -> str | None:
     vals = vals[np.isfinite(vals) & (vals != 0)]
     if vals.size == 0 or vals.min() < 0 or np.all(np.mod(vals, 1) == 0) or vals.max() > LOG_MAX:
         return None
-    return (f"Stopped before normalization: the expression values are already log-normalised "
-            f"(not whole numbers, largest {vals.max():.1f}) and the dataset has no raw counts, so "
+    head = (f"Stopped before normalization: the expression values are already log-normalised "
+            f"(not whole numbers, largest {vals.max():.1f})")
+    where = _counts_kept(adata)
+    if where:  # counts are there, the run only did not start from them
+        return (f"{head}, and the run does not start from the raw counts the dataset keeps in "
+                f"{where}. Put Reset to counts first in the run, or leave out Normalization and "
+                f"Log transform and run the other steps. {NOTHING_SAVED}")
+    return (f"{head} and the dataset has no raw counts, so "
             f"normalising and logging them again would flatten every difference between cells. "
             f"Leave out Reset to counts, Normalization and Log transform, and run the other steps. "
-            f"Nothing was saved: the dataset is as it was before the run.")
+            f"{NOTHING_SAVED}")
+
+
+def _counts_kept(adata: Any) -> str:
+    """Where the dataset keeps raw counts beside a log-normalised X ("layers['counts']",
+    ".raw"), or "": the places Reset to counts restores from (``looks_like_counts`` samples
+    them, an on-disk matrix by its first rows)."""
+    from scview.core.pipeline import looks_like_counts  # lazy: pipeline is heavy
+
+    try:
+        if "counts" in adata.layers and looks_like_counts(adata.layers["counts"]):
+            return "layers['counts']"
+        if adata.raw is not None and looks_like_counts(adata.raw.X):
+            return ".raw"
+    except Exception as exc:  # noqa: BLE001 - the wording only
+        logger.debug("No counts probe for the stop message: %s", exc)
+    return ""
 
 
 # What a stopped run says it kept, and how to make a step fit (``memory_stop``).

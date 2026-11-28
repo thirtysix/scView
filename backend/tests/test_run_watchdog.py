@@ -438,6 +438,13 @@ def test_log_only_stop_before_normalization():
     a = ad.AnnData(X=logged)
     msg = rw.log_only_stop("normalization", a)
     assert msg and "already log-normalised" in msg and "Nothing was saved" in msg
+    assert "has no raw counts" in msg
+    kept = ad.AnnData(X=logged.astype(np.float32))  # counts beside the logged X: say where
+    kept.raw = ad.AnnData(X=sp.csr_matrix(counts))
+    msg = rw.log_only_stop("normalization", kept)
+    assert "keeps in .raw" in msg and "Reset to counts first" in msg and "no raw counts" not in msg
+    layered = ad.AnnData(X=logged.astype(np.float32), layers={"counts": sp.csr_matrix(counts)})
+    assert "keeps in layers['counts']" in rw.log_only_stop("normalization", layered)
     assert rw.log_only_stop("log_transform", a) is None
     assert rw.log_only_stop("normalization", ad.AnnData(X=sp.csr_matrix(counts))) is None
     corrected = ad.AnnData(X=sp.csr_matrix(counts * 0.7), layers={"counts_uncorrected": sp.csr_matrix(counts)})
