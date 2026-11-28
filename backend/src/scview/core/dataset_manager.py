@@ -608,9 +608,13 @@ class DatasetManager:
         # those, ``read_wait`` seconds more while only other requests' reads keep it out:
         # it then fits once they end (a page's requests queue rather than refuse each other).
         i = 0
+        limit = memory_budget.read_budget().limit_bytes
+        never = bool(limit) and need * (1 - band) > limit  # more than the whole limit: no wait helps
         while True:
             if not refused(free):
                 return
+            if never:
+                break
             if (err := run_refusal(free)) is not None:
                 raise err
             if i >= REFUSAL_WAIT_SECONDS and (i >= REFUSAL_WAIT_SECONDS + read_wait
