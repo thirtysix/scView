@@ -264,13 +264,25 @@ def subject(dm, dataset_id: str, need: int, what: str) -> str:
 def hold(dm, dataset_id: str, need: int, what: str):
     """``reading`` for a stream: after ``dm.reserve(dataset_id, need, what=what, strict=True)``
     before the response (its 507), the read is held and the dataset pinned once the stream
-    starts, until the release this returns (safe to call twice) when its work has ended."""
+    starts, until the release this returns (safe to call twice) when its work has ended.
+    A large read gives its memory back first, as ``reading`` does (``_give_back_then``)."""
     unpin = _pin(dm, (dataset_id,))
     release_read = dm.hold_read(dataset_id, need, what) if need > 0 else (lambda: None)
+    ended = False
 
-    def release() -> None:
+    def end() -> None:
         release_read()
         unpin()
+
+    def release() -> None:
+        nonlocal ended
+        if ended:
+            return
+        ended = True
+        try:
+            _give_back_then(need, end)
+        except RuntimeError:  # no running event loop (called from a thread): let go at once
+            end()
 
     return release
 
