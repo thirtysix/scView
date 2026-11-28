@@ -25,7 +25,7 @@ from scview.core import gene_store as gene_store_mod
 from scview.core import uns_history
 from scview.core.ora_background import resolve_markers_key
 from scview.core.species import detect_species
-from scview.core.uns_keys import markers_column, repair_slash_keys
+from scview.core.uns_keys import markers_column, plain_params, repair_slash_keys
 from scview.core.user_labels import user_columns
 
 # Obs columns taken as the clustering when none is recorded (a file processed elsewhere).
@@ -399,6 +399,7 @@ class AnnDataAdaptor:
                 logger.info("Loaded in memory (%d bytes)", file_size)
             if repair_slash_keys(adata.uns):
                 logger.info("Re-keyed cached results saved under '/' keys")
+            plain_params(adata.uns)  # a file from anndata < 0.7: one-element arrays
             if not adata.isbacked:
                 # Protein counts that came without the CLR (a converted Seurat ADT
                 # assay, totalVI's obsm): normalised here, in memory.

@@ -6,6 +6,12 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- A file written by anndata before 0.7 (scVelo's pancreas example, for one) stores each scanpy setting as a
+  one-element array. Five views answered with a server error on such a file: count-split markers, the HVG
+  sensitivity check, the merge check, layout stability and PCA diagnostics. scView now reads these settings as
+  plain values when it opens the file.
+
 ## [0.86.1] - 2026-11-28
 
 Dependency updates that clear the open npm advisories. No change in what scView computes or shows, apart from

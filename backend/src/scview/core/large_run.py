@@ -127,7 +127,7 @@ from scview.core.pipeline import (
 from scview.core.run_watchdog import (
     RunCancelled, RunControl, cancelled_reason, default_before_step, others_stop, raise_limit, room_for_step,
 )
-from scview.core.uns_keys import BATCH_MIXING_KEY, repair_slash_keys
+from scview.core.uns_keys import BATCH_MIXING_KEY, plain_params, repair_slash_keys
 
 # The h5ad is created with HDF5's free-space manager kept in the file, so the in-place
 # edits of obs and uns the viewer makes reuse the space of what they replace.
@@ -251,6 +251,7 @@ def read_light(path: str | Path) -> ad.AnnData:
                            uns=get("uns", {}))
     if repair_slash_keys(light.uns):
         logger.info("Re-keyed cached results saved under '/' keys")
+    plain_params(light.uns)
     protein.adopt_obsm(light)  # as an in-memory open does
     if light.obs.index.name is not None and light.obs.index.name in light.obs.columns:
         light.obs.index.name = None  # as run_pipeline does
