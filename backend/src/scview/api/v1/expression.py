@@ -37,7 +37,9 @@ async def get_expression(
 
     layer_key = layer if layer else None
     try:
-        expr = adaptor.get_expression(gene_list, layer=layer_key)
+        # A backed dataset's genes are read from disk in a pass over the matrix (seconds):
+        # off the event loop, which is the one worker's.
+        expr = await asyncio.to_thread(adaptor.get_expression, gene_list, layer=layer_key)
     except KeyError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

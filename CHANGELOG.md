@@ -7,6 +7,10 @@ All notable changes to scView are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- Colouring by a gene on a dataset that is kept on disk (a file over 2 GB) read the whole matrix into memory for
+  every gene: 700 MB and 2.9 s for one gene of a 73,260-cell file, and the server answered nothing else
+  meanwhile. scView now reads the gene in blocks (60 MB for the same gene), off the request loop, and
+  requests that arrive together share one pass over the file: 24 genes at once took 65 s before, 11 s now.
 - A file written by anndata before 0.7 (scVelo's pancreas example, for one) stores each scanpy setting as a
   one-element array. Five views answered with a server error on such a file: count-split markers, the HVG
   sensitivity check, the merge check, layout stability and PCA diagnostics. scView now reads these settings as
