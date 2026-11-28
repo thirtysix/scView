@@ -11,6 +11,13 @@ All notable changes to scView are documented here. The format is based on
   every gene: 700 MB and 2.9 s for one gene of a 73,260-cell file, and the server answered nothing else
   meanwhile. scView now reads the gene in blocks (60 MB for the same gene), off the request loop, and
   requests that arrive together share one pass over the file: 24 genes at once took 65 s before, 11 s now.
+- Co-expression on a dataset kept on disk read the whole matrix once per block of genes (37 s for a 73,260-cell
+  file); it now reads the chosen cells once (4 s), with the same result. Its memory (1.1 GB at 20,000 cells) is
+  now reserved while it runs, for every dataset, so other requests wait or are refused instead of the server
+  running out of memory. The gene report reserves its co-expression section the same way (38 s to 16 s on that
+  file) and, when the memory cannot be had, leaves that section out and says why.
+- Per-donor plots answered with a server error on a dataset kept on disk whose values are worked out from
+  counts.
 - A file written by anndata before 0.7 (scVelo's pancreas example, for one) stores each scanpy setting as a
   one-element array. Five views answered with a server error on such a file: count-split markers, the HVG
   sensitivity check, the merge check, layout stability and PCA diagnostics. scView now reads these settings as

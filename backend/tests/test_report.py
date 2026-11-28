@@ -425,3 +425,41 @@ def test_copilot_can_open_the_report_tab():
     acts = _coerce_actions('[{"type":"set_subtab","subtab":"report"}]', columns=["cell_type"],
                            embeddings=["X_umap"], genes_upper={}, n_cells=10, active_clustering="leiden")
     assert [(a.type, a.subtab) for a in acts] == [("set_subtab", "report")]
+
+
+def test_gene_report_says_why_co_expression_was_left_out(tmp_path):
+    rep = report.gene_report(_Adaptor(_adata()), "G0", "cell_type", no_coexpression="needs about 1.2 GB")
+    co = _sec(rep, "coexpression")
+    assert co["status"] == report.NOT_COMPUTED and "not enough free memory" in co["caption"]
+    assert co["note"] == "needs about 1.2 GB" and not co["data"]
+
+
+async def test_gene_report_route_holds_the_co_expression_memory_or_leaves_it_out(client, dataset_manager,
+                                                                                 monkeypatch):
+    from scview.core import report_gene, working_copy
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    did = _register(dataset_manager, _adata())
+    seen = []
+    real = working_copy.reading
+
+    def spy(dm, dataset_id, need, what, **kw):
+        seen.append((need, what))
+        return real(dm, dataset_id, need, what, **kw)
+
+    monkeypatch.setattr(working_copy, "reading", spy)
+    r = await client.get(f"/api/v1/datasets/{did}/report/gene", params={"gene": "G0", "groupby": "cell_type"})
+    assert r.status_code == 200, r.text
+    assert seen and seen[0][0] == report_gene.coexpression_need(_Adaptor(_adata())) > 0
+    assert _sec(r.json(), "coexpression")["status"] == report.OK
+
+    async def refuse(*_a, **_k):
+        raise DatasetMemoryError(did, 2**30, 2**20, 2**31, "The gene report's co-expression")
+
+    monkeypatch.setattr(dataset_manager, "reserve", refuse)
+    monkeypatch.setattr(report_gene, "coexpression_need", lambda _a: 2**30)
+    r = await client.get(f"/api/v1/datasets/{did}/report/gene", params={"gene": "G0", "groupby": "cell_type"})
+    assert r.status_code == 200, r.text
+    co = _sec(r.json(), "coexpression")
+    assert co["status"] == report.NOT_COMPUTED and "needs about 1.0 GB" in co["note"]
+    assert _sec(r.json(), "expression")["status"] == report.OK

@@ -94,6 +94,9 @@ async def test_a_thread_read_survives_the_dataset_being_dropped_for_room(client,
     a = _register(dataset_manager, "dropped")
     _register(dataset_manager, "other")
     slow = _coexpression(monkeypatch)
+    # With room to hold (``working_copy.reading``) the dataset is not dropped at all; this is
+    # the read that reserves nothing, kept open by the request's pin alone.
+    monkeypatch.setattr(coexpression, "need_bytes", lambda *_a, **_k: 0)
     dataset_manager.max_datasets = 1
     req = asyncio.ensure_future(client.post(f"{API}/datasets/dropped/expression/coexpression", json={"gene": "G1"}))
     await _started(slow)

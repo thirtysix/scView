@@ -11,12 +11,14 @@ from pydantic import BaseModel, Field
 from scview.dependencies import get_dataset_manager
 from scview.core.dataset_manager import DatasetManager
 from scview.core.arrow_serializer import expression_to_arrow_ipc
-from scview.core import coexpression, density, donor_expression, heatmap_cells
+from scview.core import coexpression, density, donor_expression, heatmap_cells, working_copy
 from scview.api.v1.embeddings import parse_dims
 
 router = APIRouter()
 
 ARROW_CONTENT_TYPE = "application/vnd.apache.arrow.stream"
+# Seconds a co-expression request waits for other requests' reads to end before a 507.
+COEXPRESSION_WAIT = 60
 
 
 @router.get("/datasets/{dataset_id}/expression")
@@ -366,8 +368,12 @@ async def get_coexpression(
                                          top_n=body.top_n)
 
     try:
-        # One pass over every gene of the matrix: off the loop.
-        out = await asyncio.to_thread(_run)
+        # The chosen cells' whole matrix, copied a few times (1.2 GB at 20,000 cells of a
+        # 73,260-cell dataset): its room is held while it runs, off the loop.
+        need = await asyncio.to_thread(coexpression.need_bytes, adata, None if rows is None else len(rows))
+        what = working_copy.subject(dm, dataset_id, need, "Co-expression")
+        async with working_copy.reading(dm, dataset_id, need, what, wait=COEXPRESSION_WAIT) as held:
+            out = await held.run(_run)
     except coexpression.CoexpressionError as exc:
         status = 404 if "not found" in str(exc) else 400
         raise HTTPException(status_code=status, detail=str(exc))

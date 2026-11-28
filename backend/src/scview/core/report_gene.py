@@ -53,10 +53,19 @@ _TARGET_PREFIX = re.compile(r"^(anti[-_ ]?|human[-_ ]|mouse[-_ ]|hu[._]|m[._])",
 _ANTI = re.compile(r"^anti[-_ ]?", re.I)
 
 
+def coexpression_need(adaptor) -> int:
+    """Memory the co-expression section holds at its peak (``coexpression.need_bytes``),
+    for the route's reservation."""
+    from scview.core.coexpression import need_bytes
+
+    return need_bytes(adaptor.adata, min(int(adaptor.adata.n_obs), MAX_COEXPRESSION_CELLS))
+
+
 def build(adaptor, gene: str, groupby: str | None, *, dataset_name: str | None = None,
-          msigdb_loader=None, marker_db_dir=None) -> dict:
+          msigdb_loader=None, marker_db_dir=None, no_coexpression: str | None = None) -> dict:
     """The report for ``gene``, its expression split by ``groupby`` (default: the
-    active clustering). Call in a worker thread."""
+    active clustering). Call in a worker thread. ``no_coexpression``: why the co-expression
+    section is left out (its memory could not be reserved), said in its place."""
     t0 = time.perf_counter()
     adata = adaptor.adata
     gene = resolve_gene(adaptor, gene)
@@ -67,7 +76,7 @@ def build(adaptor, gene: str, groupby: str | None, *, dataset_name: str | None =
     lab = R.grouping(adata.obs, groupby, "column (groupby)")
     condition, donor = R.design(adata.obs, groupby)
     ctx = {"adaptor": adaptor, "adata": adata, "gene": gene, "groupby": groupby, "labels": lab,
-           "condition": condition, "donor": donor}
+           "condition": condition, "donor": donor, "no_coexpression": no_coexpression}
     sections = [
         R.guarded("expression", "Expression by group", lambda: _expression(ctx)),
         R.guarded("markers", "Marker status", lambda: _markers(ctx)),
@@ -310,6 +319,10 @@ def _coexpression(ctx: dict) -> dict:
 
     adata, gene = ctx["adata"], ctx["gene"]
     title = "Co-expressed genes"
+    if ctx.get("no_coexpression"):
+        return R.section("coexpression", title, status=R.NOT_COMPUTED,
+                         caption="Co-expression was left out of this report: not enough free memory.",
+                         note=str(ctx["no_coexpression"]))
     n = int(adata.n_obs)
     rows = None
     if n > MAX_COEXPRESSION_CELLS:
