@@ -25,6 +25,17 @@ All notable changes to scView are documented here. The format is based on
   one-element array. Five views answered with a server error on such a file: count-split markers, the HVG
   sensitivity check, the merge check, layout stability and PCA diagnostics. scView now reads these settings as
   plain values when it opens the file.
+- Mito by cell type was refused on every dataset kept on disk or run in large-dataset mode: its memory
+  estimate counted the stored matrix as if every cell x gene value were stored (8.4 GB asked for a 73,061-cell
+  dataset whose matrix takes 0.75 GB), and placing the removed cells failed on a matrix on disk. The card now
+  answers in 2 s on that dataset at a 3 GB limit, and the removed cells get the same labels as on a dataset in
+  memory.
+- A run stopped before normalization because its values are already log-normalised said "the dataset has no
+  raw counts" even when the counts were in `.raw` or `layers['counts']` and the run only lacked Reset to counts.
+  The message now names where the counts are and says to put Reset to counts first.
+- Ligand-receptor and Mixscape runs give the memory of a large read back when they end, as other reads do.
+- Checking whether a matrix kept on disk by columns holds log values read the whole matrix (324 MB for a
+  38-million-value matrix); it now reads its first columns (10 MB).
 
 ## [0.86.1] - 2026-11-28
 
