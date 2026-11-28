@@ -630,3 +630,24 @@ def test_the_refilter_read_is_the_whole_file_whatever_its_size(tmp_path, backed)
 
 def test_refusals_stay_dataset_memory_errors():
     assert issubclass(RunMemoryError, DatasetMemoryError)
+
+
+def test_the_log_check_reads_columns_of_a_csc_on_disk(tmp_path, monkeypatch):
+    """Rows cut from an on-disk CSC read all of it (+324 MiB for a 38M-value matrix, measured);
+    the check that a matrix holds no negative value reads its first columns instead."""
+    from scview.core import activity, mito_refilter, sparse_sums
+
+    X = sp.random(300, 80, density=0.2, format="csc", dtype=np.float32, random_state=0)
+    ad.AnnData(X).write_h5ad(tmp_path / "c.h5ad")
+    backed = ad.read_h5ad(tmp_path / "c.h5ad", backed="r")
+    asked: list[int] = []
+    real = sparse_sums.first_columns
+    monkeypatch.setattr(sparse_sums, "first_columns", lambda M, values: asked.append(values) or real(M, values))
+    assert activity._non_negative(backed.X) and mito_refilter._non_negative(backed.X)
+    assert len(asked) == 2
+    backed.file.close()
+    X.data[:3] = -1.0  # in the first columns
+    ad.AnnData(X).write_h5ad(tmp_path / "n.h5ad")
+    backed = ad.read_h5ad(tmp_path / "n.h5ad", backed="r")
+    assert not activity._non_negative(backed.X) and not mito_refilter._non_negative(backed.X)
+    backed.file.close()
