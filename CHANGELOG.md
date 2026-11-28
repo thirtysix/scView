@@ -34,6 +34,9 @@ All notable changes to scView are documented here. The format is based on
   raw counts" even when the counts were in `.raw` or `layers['counts']` and the run only lacked Reset to counts.
   The message now names where the counts are and says to put Reset to counts first.
 - Ligand-receptor and Mixscape runs give the memory of a large read back when they end, as other reads do.
+- A request that asks for more memory than scView's whole limit is refused at once (it waited 12 s first).
+- The gene report read its gene twice for the expression section and a third time for the protein section;
+  it now reads it once.
 - Checking whether a matrix kept on disk by columns holds log values read the whole matrix (324 MB for a
   38-million-value matrix); it now reads its first columns (10 MB).
 
