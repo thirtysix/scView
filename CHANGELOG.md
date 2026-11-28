@@ -16,6 +16,9 @@ All notable changes to scView are documented here. The format is based on
   now reserved while it runs, for every dataset, so other requests wait or are refused instead of the server
   running out of memory. The gene report reserves its co-expression section the same way (38 s to 16 s on that
   file) and, when the memory cannot be had, leaves that section out and says why.
+- Memory a large read used was not handed back when the read ended: the per-type % mito re-filter preview of a
+  73,260-cell dataset left 1.6 GB held after its answer, and one gene report after it stopped a 3 GB server
+  (out of memory). A read of 256 MB or more now gives its memory back before its reservation ends.
 - Per-donor plots answered with a server error on a dataset kept on disk whose values are worked out from
   counts.
 - A file written by anndata before 0.7 (scVelo's pancreas example, for one) stores each scanpy setting as a
