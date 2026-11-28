@@ -6,6 +6,11 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-11-28
+
+Fixes for datasets kept on disk (files over 2 GB) and datasets run in large-dataset mode: views that read the
+whole matrix, memory that was not handed back, and two views that answered with an error.
+
 ### Fixed
 - Colouring by a gene on a dataset that is kept on disk (a file over 2 GB) read the whole matrix into memory for
   every gene: 700 MB and 2.9 s for one gene of a 73,260-cell file, and the server answered nothing else
