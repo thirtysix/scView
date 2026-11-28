@@ -1085,10 +1085,13 @@ class AnnDataAdaptor:
         return result
 
     def expression_by_group(
-        self, gene_names: list[str], groupby: str, layer: str | None = None
+        self, gene_names: list[str], groupby: str, layer: str | None = None,
+        values: np.ndarray | None = None,
     ) -> dict:
         """Mean expression and fraction of expressing cells per group, for the
         marker dot plot and heatmap. Genes missing from the layer are dropped.
+        ``values``: what ``get_expression(gene_names, layer)`` gave a caller that has
+        read it already (the gene report), used instead of a second read.
 
         ``mean``, ``mean_expressing`` and ``fraction`` are indexed [group][gene].
         ``mean`` is over all of a group's cells, so it mixes how many cells
@@ -1108,14 +1111,20 @@ class AnnDataAdaptor:
         else:
             groups = sorted(str(v) for v in col.dropna().unique())
         labels = col.astype(str).to_numpy()
+        if values is not None and values.shape != (len(labels), len(genes)):
+            values = None  # not these genes (one missing from the layer): read
         if layer == "X" and self.is_large and genes:
-            stats = _group_stats_sparse(self.gene_block(genes), labels, groups)
+            block = self.gene_block(genes) if values is None else values
+            stats = _group_stats_sparse(block, labels, groups)
             return {
                 "groupby": groupby, "layer": layer, "layer_label": self.layer_label(layer),
                 "groups": groups, "genes": genes, **stats,
                 "scale_range": list(self.layer_scale_range(layer)),
             }
-        expr = self.get_expression(genes, layer=layer) if genes else np.zeros((len(labels), 0))
+        if values is not None:
+            expr = values
+        else:
+            expr = self.get_expression(genes, layer=layer) if genes else np.zeros((len(labels), 0))
         mean, mean_expressing, fraction = [], [], []
         for g in groups:
             sub = expr[labels == g]

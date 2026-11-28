@@ -427,6 +427,31 @@ def test_copilot_can_open_the_report_tab():
     assert [(a.type, a.subtab) for a in acts] == [("set_subtab", "report")]
 
 
+def test_gene_report_reads_its_gene_once_and_gives_the_same_groups(monkeypatch):
+    """On a dataset kept on disk each read of a gene is a pass over the matrix: the expression
+    and protein sections share one, and the group statistics are those of a read of their own."""
+    a = _adata()
+    a.obsm["protein_counts"] = np.random.default_rng(0).poisson(5, size=(a.n_obs, 2)).astype(np.float32)
+    ada = _Adaptor(a)
+    reads: list[tuple] = []
+    real = AnnDataAdaptor.get_expression
+
+    def counted(self, genes, layer=None):
+        reads.append((tuple(genes), layer or self.default_expression_layer()))
+        return real(self, genes, layer=layer)
+
+    monkeypatch.setattr(AnnDataAdaptor, "get_expression", counted)
+    sec = _sec(report.gene_report(ada, "G3", "cell_type"), "expression")
+    layer = ada.default_expression_layer()
+    assert reads.count((("G3",), layer)) == 1, reads
+    own = ada.expression_by_group(["G3"], "cell_type", layer)
+    assert [g["mean"] for g in sec["data"]["groups"]] == [row[0] for row in own["mean"]]
+    assert [g["fraction"] for g in sec["data"]["groups"]] == [row[0] for row in own["fraction"]]
+    # values of other genes are not taken for these
+    wrong = np.zeros((a.n_obs, 2))
+    assert ada.expression_by_group(["G3"], "cell_type", layer, values=wrong)["mean"] == own["mean"]
+
+
 def test_gene_report_says_why_co_expression_was_left_out(tmp_path):
     rep = report.gene_report(_Adaptor(_adata()), "G0", "cell_type", no_coexpression="needs about 1.2 GB")
     co = _sec(rep, "coexpression")
