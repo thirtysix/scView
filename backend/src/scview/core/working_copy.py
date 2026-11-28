@@ -37,11 +37,41 @@ from contextlib import asynccontextmanager
 import numpy as np
 import scipy.sparse as sp
 
-from scview.core import preflight
+from scview.core import memory_budget, preflight
 
 logger = logging.getLogger(__name__)
 
 DENSE_ROWS = 4096  # rows of an on-disk dense matrix read at a time
+
+# A held read of at least this much gives its memory back to the system when it ends
+# (``memory_budget.release_memory``: the cycle collector, then glibc's trim), BEFORE its
+# reservation is dropped. What it read sits in reference cycles (an AnnData and its .raw) and
+# glibc keeps freed pages: the re-filter preview of a 73,260-cell dataset left 1.6 GB held for
+# good after its response, and the next request, admitted on the budget's word, took a 3 GB
+# backend past its limit. The collection holds the GIL for ~0.2 s, so small reads skip it.
+RELEASE_AFTER_BYTES = 256 * 1024**2
+_releasing: set = set()  # the running give-backs (kept from the garbage collector)
+
+
+def _give_back_then(need: int, release):
+    """End a held read of ``need`` bytes: ``release`` (its reservation and pins) at once for a
+    small one, after the memory has been given back in a worker thread for a large one, whose
+    future is returned (``release`` has run by the time an await of it resumes). Call on the
+    event loop."""
+    if need < RELEASE_AFTER_BYTES:
+        release()
+        return None
+    task = asyncio.get_running_loop().run_in_executor(None, memory_budget.release_memory)
+    _releasing.add(task)
+
+    def _done(t) -> None:
+        _releasing.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.warning("Giving memory back failed: %s", t.exception())
+        release()
+
+    task.add_done_callback(_done)
+    return task
 
 
 def _backed(adaptor) -> bool:
@@ -234,13 +264,25 @@ def subject(dm, dataset_id: str, need: int, what: str) -> str:
 def hold(dm, dataset_id: str, need: int, what: str):
     """``reading`` for a stream: after ``dm.reserve(dataset_id, need, what=what, strict=True)``
     before the response (its 507), the read is held and the dataset pinned once the stream
-    starts, until the release this returns (safe to call twice) when its work has ended."""
+    starts, until the release this returns (safe to call twice) when its work has ended.
+    A large read gives its memory back first, as ``reading`` does (``_give_back_then``)."""
     unpin = _pin(dm, (dataset_id,))
     release_read = dm.hold_read(dataset_id, need, what) if need > 0 else (lambda: None)
+    ended = False
 
-    def release() -> None:
+    def end() -> None:
         release_read()
         unpin()
+
+    def release() -> None:
+        nonlocal ended
+        if ended:
+            return
+        ended = True
+        try:
+            _give_back_then(need, end)
+        except RuntimeError:  # no running event loop (called from a thread): let go at once
+            end()
 
     return release
 
@@ -280,7 +322,9 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
     finally:
         running = [t for t in held.tasks if not t.done()]
         if not running:
-            release()
+            giving_back = _give_back_then(need, release)
+            if giving_back is not None:  # the block ends with the room given back and let go
+                await asyncio.shield(giving_back)
         else:
             left = len(running)
 
@@ -288,7 +332,7 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
                 nonlocal left
                 left -= 1
                 if left == 0:
-                    release()
+                    _give_back_then(need, release)
 
             for t in running:
                 t.add_done_callback(_done)

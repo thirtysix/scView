@@ -53,10 +53,19 @@ _TARGET_PREFIX = re.compile(r"^(anti[-_ ]?|human[-_ ]|mouse[-_ ]|hu[._]|m[._])",
 _ANTI = re.compile(r"^anti[-_ ]?", re.I)
 
 
+def coexpression_need(adaptor) -> int:
+    """Memory the co-expression section holds at its peak (``coexpression.need_bytes``),
+    for the route's reservation."""
+    from scview.core.coexpression import need_bytes
+
+    return need_bytes(adaptor.adata, min(int(adaptor.adata.n_obs), MAX_COEXPRESSION_CELLS))
+
+
 def build(adaptor, gene: str, groupby: str | None, *, dataset_name: str | None = None,
-          msigdb_loader=None, marker_db_dir=None) -> dict:
+          msigdb_loader=None, marker_db_dir=None, no_coexpression: str | None = None) -> dict:
     """The report for ``gene``, its expression split by ``groupby`` (default: the
-    active clustering). Call in a worker thread."""
+    active clustering). Call in a worker thread. ``no_coexpression``: why the co-expression
+    section is left out (its memory could not be reserved), said in its place."""
     t0 = time.perf_counter()
     adata = adaptor.adata
     gene = resolve_gene(adaptor, gene)
@@ -67,7 +76,7 @@ def build(adaptor, gene: str, groupby: str | None, *, dataset_name: str | None =
     lab = R.grouping(adata.obs, groupby, "column (groupby)")
     condition, donor = R.design(adata.obs, groupby)
     ctx = {"adaptor": adaptor, "adata": adata, "gene": gene, "groupby": groupby, "labels": lab,
-           "condition": condition, "donor": donor}
+           "condition": condition, "donor": donor, "no_coexpression": no_coexpression}
     sections = [
         R.guarded("expression", "Expression by group", lambda: _expression(ctx)),
         R.guarded("markers", "Marker status", lambda: _markers(ctx)),
@@ -126,15 +135,25 @@ def _layer_label(adaptor, layer: str) -> str:
     return layer
 
 
+def _gene_values(ctx: dict, layer: str) -> np.ndarray:
+    """The gene's values in ``layer`` (cells x 1), read once per report: on a dataset kept
+    on disk each read is a pass over the matrix."""
+    kept = ctx.setdefault("values", {})
+    if layer not in kept:
+        kept[layer] = ctx["adaptor"].get_expression([ctx["gene"]], layer=layer)
+    return kept[layer]
+
+
 def _expression(ctx: dict) -> dict:
     adaptor, gene, groupby, lab = ctx["adaptor"], ctx["gene"], ctx["groupby"], ctx["labels"]
     layer = adaptor.default_expression_layer()
-    eg = adaptor.expression_by_group([gene], groupby, layer)
+    read = _gene_values(ctx, layer)  # one read of the gene for the groups and the overall line
+    eg = adaptor.expression_by_group([gene], groupby, layer, values=read)
     counts = lab.value_counts()
     rows = [{"group": g, "n_cells": int(counts.get(g, 0)), "mean": R.num(eg["mean"][i][0]),
              "mean_expressing": R.num(eg["mean_expressing"][i][0]), "fraction": R.num(eg["fraction"][i][0])}
             for i, g in enumerate(eg["groups"])]
-    values = adaptor.get_expression([gene], layer=layer)[:, 0]
+    values = read[:, 0]
     n = int(values.size)
     overall = {"n_cells": n, "mean": R.num(values.mean()) if n else None,
                "fraction": R.num((values > 0).mean()) if n else None,
@@ -310,6 +329,10 @@ def _coexpression(ctx: dict) -> dict:
 
     adata, gene = ctx["adata"], ctx["gene"]
     title = "Co-expressed genes"
+    if ctx.get("no_coexpression"):
+        return R.section("coexpression", title, status=R.NOT_COMPUTED,
+                         caption="Co-expression was left out of this report: not enough free memory.",
+                         note=str(ctx["no_coexpression"]))
     n = int(adata.n_obs)
     rows = None
     if n > MAX_COEXPRESSION_CELLS:
@@ -485,7 +508,7 @@ def _protein(ctx: dict) -> dict:
         return R.section("protein", title, status=R.NOT_APPLICABLE,
                          caption=f"No antibody in the panel targets {gene}'s product.",
                          note=f"The panel has {len(protein.protein_names(adata))} proteins; none maps to {gene}.")
-    rna = adaptor.get_expression([gene])[:, 0]
+    rna = _gene_values(ctx, adaptor.default_expression_layer())[:, 0]
     groups = R.group_order(adata.obs[groupby])
     labels = lab.to_numpy()
     out = []

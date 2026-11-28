@@ -85,6 +85,10 @@ def _order(s: pd.Series, present: set[str]) -> list[str]:
 
 
 def _column(M, j: int) -> np.ndarray:
+    from scview.core.anndata_adaptor import is_on_disk_csr, on_disk_csr_columns
+
+    if is_on_disk_csr(M):  # a backed dataset: read in blocks, never ``M[:, j]`` (all of it)
+        return on_disk_csr_columns(M, np.array([j]))[:, 0].astype(np.float64)
     col = M[:, j]
     col = col.toarray() if sp.issparse(col) else np.asarray(col)
     return np.asarray(col, dtype=np.float64).ravel()
@@ -143,8 +147,10 @@ def _counts_gene(adata, gene: str, for_lognorm: bool = False) -> tuple[np.ndarra
 
         col, totals = column_and_totals(M, names.get_loc(gene))
         return col, totals, source
-    totals = np.asarray(M.sum(axis=1), dtype=np.float64).ravel()
-    return _column(M, names.get_loc(gene)), totals, source
+    from scview.core.sparse_sums import row_totals
+
+    # on disk (a backed dataset) the matrix has no ``.sum``: its rows are summed in blocks
+    return _column(M, names.get_loc(gene)), row_totals(M), source
 
 
 def _protein(adata, name: str, layer: str) -> tuple[np.ndarray, str]:

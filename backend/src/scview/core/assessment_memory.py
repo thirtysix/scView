@@ -78,6 +78,11 @@ def _values(M) -> tuple[int, int]:
     item = int(getattr(getattr(M, "dtype", None), "itemsize", 8) or 8)
     if isinstance(nnz, (int, np.integer)):
         return int(nnz), item + 4
+    try:  # a backed dataset's sparse matrix has no nnz: its group's arrays (index as stored)
+        group = M.group
+        return int(group["data"].shape[0]), item + int(group["indices"].dtype.itemsize)
+    except Exception:  # noqa: BLE001 - dense
+        pass
     n, g = (int(x) for x in M.shape)
     return n * g, item
 

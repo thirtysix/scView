@@ -425,3 +425,66 @@ def test_copilot_can_open_the_report_tab():
     acts = _coerce_actions('[{"type":"set_subtab","subtab":"report"}]', columns=["cell_type"],
                            embeddings=["X_umap"], genes_upper={}, n_cells=10, active_clustering="leiden")
     assert [(a.type, a.subtab) for a in acts] == [("set_subtab", "report")]
+
+
+def test_gene_report_reads_its_gene_once_and_gives_the_same_groups(monkeypatch):
+    """On a dataset kept on disk each read of a gene is a pass over the matrix: the expression
+    and protein sections share one, and the group statistics are those of a read of their own."""
+    a = _adata()
+    a.obsm["protein_counts"] = np.random.default_rng(0).poisson(5, size=(a.n_obs, 2)).astype(np.float32)
+    ada = _Adaptor(a)
+    reads: list[tuple] = []
+    real = AnnDataAdaptor.get_expression
+
+    def counted(self, genes, layer=None):
+        reads.append((tuple(genes), layer or self.default_expression_layer()))
+        return real(self, genes, layer=layer)
+
+    monkeypatch.setattr(AnnDataAdaptor, "get_expression", counted)
+    sec = _sec(report.gene_report(ada, "G3", "cell_type"), "expression")
+    layer = ada.default_expression_layer()
+    assert reads.count((("G3",), layer)) == 1, reads
+    own = ada.expression_by_group(["G3"], "cell_type", layer)
+    assert [g["mean"] for g in sec["data"]["groups"]] == [row[0] for row in own["mean"]]
+    assert [g["fraction"] for g in sec["data"]["groups"]] == [row[0] for row in own["fraction"]]
+    # values of other genes are not taken for these
+    wrong = np.zeros((a.n_obs, 2))
+    assert ada.expression_by_group(["G3"], "cell_type", layer, values=wrong)["mean"] == own["mean"]
+
+
+def test_gene_report_says_why_co_expression_was_left_out(tmp_path):
+    rep = report.gene_report(_Adaptor(_adata()), "G0", "cell_type", no_coexpression="needs about 1.2 GB")
+    co = _sec(rep, "coexpression")
+    assert co["status"] == report.NOT_COMPUTED and "not enough free memory" in co["caption"]
+    assert co["note"] == "needs about 1.2 GB" and not co["data"]
+
+
+async def test_gene_report_route_holds_the_co_expression_memory_or_leaves_it_out(client, dataset_manager,
+                                                                                 monkeypatch):
+    from scview.core import report_gene, working_copy
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    did = _register(dataset_manager, _adata())
+    seen = []
+    real = working_copy.reading
+
+    def spy(dm, dataset_id, need, what, **kw):
+        seen.append((need, what))
+        return real(dm, dataset_id, need, what, **kw)
+
+    monkeypatch.setattr(working_copy, "reading", spy)
+    r = await client.get(f"/api/v1/datasets/{did}/report/gene", params={"gene": "G0", "groupby": "cell_type"})
+    assert r.status_code == 200, r.text
+    assert seen and seen[0][0] == report_gene.coexpression_need(_Adaptor(_adata())) > 0
+    assert _sec(r.json(), "coexpression")["status"] == report.OK
+
+    async def refuse(*_a, **_k):
+        raise DatasetMemoryError(did, 2**30, 2**20, 2**31, "The gene report's co-expression")
+
+    monkeypatch.setattr(dataset_manager, "reserve", refuse)
+    monkeypatch.setattr(report_gene, "coexpression_need", lambda _a: 2**30)
+    r = await client.get(f"/api/v1/datasets/{did}/report/gene", params={"gene": "G0", "groupby": "cell_type"})
+    assert r.status_code == 200, r.text
+    co = _sec(r.json(), "coexpression")
+    assert co["status"] == report.NOT_COMPUTED and "needs about 1.0 GB" in co["note"]
+    assert _sec(r.json(), "expression")["status"] == report.OK

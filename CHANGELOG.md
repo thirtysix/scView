@@ -6,6 +6,45 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.87.0] - 2026-11-28
+
+Fixes for datasets kept on disk (files over 2 GB) and datasets run in large-dataset mode: views that read the
+whole matrix, memory that was not handed back, and two views that answered with an error.
+
+### Fixed
+- Colouring by a gene on a dataset that is kept on disk (a file over 2 GB) read the whole matrix into memory for
+  every gene: 700 MB and 2.9 s for one gene of a 73,260-cell file, and the server answered nothing else
+  meanwhile. scView now reads the gene in blocks (60 MB for the same gene), off the request loop, and
+  requests that arrive together share one pass over the file: 24 genes at once took 65 s before, 11 s now.
+- Co-expression on a dataset kept on disk read the whole matrix once per block of genes (37 s for a 73,260-cell
+  file); it now reads the chosen cells once (4 s), with the same result. Its memory (1.1 GB at 20,000 cells) is
+  now reserved while it runs, for every dataset, so other requests wait or are refused instead of the server
+  running out of memory. The gene report reserves its co-expression section the same way (38 s to 16 s on that
+  file) and, when the memory cannot be had, leaves that section out and says why.
+- Memory a large read used was not handed back when the read ended: the per-type % mito re-filter preview of a
+  73,260-cell dataset left 1.6 GB held after its answer, and one gene report after it stopped a 3 GB server
+  (out of memory). A read of 256 MB or more now gives its memory back before its reservation ends.
+- Per-donor plots answered with a server error on a dataset kept on disk whose values are worked out from
+  counts.
+- A file written by anndata before 0.7 (scVelo's pancreas example, for one) stores each scanpy setting as a
+  one-element array. Five views answered with a server error on such a file: count-split markers, the HVG
+  sensitivity check, the merge check, layout stability and PCA diagnostics. scView now reads these settings as
+  plain values when it opens the file.
+- Mito by cell type was refused on every dataset kept on disk or run in large-dataset mode: its memory
+  estimate counted the stored matrix as if every cell x gene value were stored (8.4 GB asked for a 73,061-cell
+  dataset whose matrix takes 0.75 GB), and placing the removed cells failed on a matrix on disk. The card now
+  answers in 2 s on that dataset at a 3 GB limit, and the removed cells get the same labels as on a dataset in
+  memory.
+- A run stopped before normalization because its values are already log-normalised said "the dataset has no
+  raw counts" even when the counts were in `.raw` or `layers['counts']` and the run only lacked Reset to counts.
+  The message now names where the counts are and says to put Reset to counts first.
+- Ligand-receptor and Mixscape runs give the memory of a large read back when they end, as other reads do.
+- A request that asks for more memory than scView's whole limit is refused at once (it waited 12 s first).
+- The gene report read its gene twice for the expression section and a third time for the protein section;
+  it now reads it once.
+- Checking whether a matrix kept on disk by columns holds log values read the whole matrix (324 MB for a
+  38-million-value matrix); it now reads its first columns (10 MB).
+
 ## [0.86.1] - 2026-11-28
 
 Dependency updates that clear the open npm advisories. No change in what scView computes or shows, apart from

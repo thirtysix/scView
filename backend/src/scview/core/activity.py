@@ -97,8 +97,11 @@ def restrict(net: pd.DataFrame, genes, measured: np.ndarray, tmin: int = TMIN) -
 def _non_negative(M) -> bool:
     from scview.core.working_copy import on_disk
 
-    if on_disk(M):  # a backed dataset's matrix: its first rows, read (a CSR or an array)
-        M = M[: min(M.shape[0], 1000)]
+    if on_disk(M):  # a backed dataset's matrix: its first rows, read (a CSR or an array);
+        # a CSC's first columns (its rows would read all of it, ``sparse_sums.csc_on_disk``)
+        from scview.core import sparse_sums
+
+        M = sparse_sums.first_columns(M, 200_000) if sparse_sums.csc_on_disk(M) else M[: min(M.shape[0], 1000)]
     sample = M.data[:200_000] if sp.issparse(M) else np.asarray(M[:1000])
     return sample.size == 0 or float(np.min(sample)) >= 0
 

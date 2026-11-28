@@ -108,24 +108,40 @@ def _looks_like_counts(M) -> bool:
     return looks_like_counts(M)
 
 
+def _non_negative(M) -> bool:
+    """No value below 0: every value of a matrix in memory, the first rows of one on disk (a
+    backed dataset's matrix has no ``min``; a CSC's first columns, its rows would read it all)."""
+    from scview.core import sparse_sums, working_copy
+
+    if not working_copy.on_disk(M):
+        return float(M.min()) >= 0
+    S = sparse_sums.first_columns(M, 200_000) if sparse_sums.csc_on_disk(M) else M[: min(M.shape[0], 1000)]
+    vals = S.data if sp.issparse(S) else np.asarray(S)
+    return vals.size == 0 or float(vals.min()) >= 0
+
+
 def holds_log(adata) -> bool:
     """Whether ``_lognorm`` finds log values (``.raw`` or X) rather than working them out."""
     if adata.raw is not None and not _looks_like_counts(adata.raw.X):
         return True
     X = adata.X
-    return not _looks_like_counts(X) and float(X.min()) >= 0
+    return not _looks_like_counts(X) and _non_negative(X)
 
 
 def _lognorm(adata) -> tuple[Any, pd.Index]:
     """The kept cells' log-normalised expression and its genes: ``.raw`` after
-    scaling, else X when it holds log values, else worked out from the counts."""
+    scaling, else X when it holds log values, else worked out from the counts. A backed
+    dataset's log values stay on disk (``assign_by_expression`` reads them a span at a
+    time); its counts are read whole (``assessment_memory.mito_by_type_need`` counts them)."""
+    from scview.core import working_copy
+
     if adata.raw is not None and not _looks_like_counts(adata.raw.X):
         return adata.raw.X, adata.raw.var_names
     X = adata.X
-    if not _looks_like_counts(X) and float(X.min()) >= 0:
+    if not _looks_like_counts(X) and _non_negative(X):
         return X, adata.var_names
     counts = adata.layers["counts"] if "counts" in adata.layers else X
-    return _log_normalise(sp.csr_matrix(counts)), adata.var_names
+    return _log_normalise(sp.csr_matrix(working_copy.read_matrix(counts))), adata.var_names
 
 
 def _log_normalise(C: sp.csr_matrix, target: float = TARGET_SUM) -> sp.csr_matrix:
@@ -145,13 +161,34 @@ def _assign_genes(adata, L, names: pd.Index, available: pd.Index) -> list[str]:
         hv = set(var.index[var["highly_variable"].astype(bool).to_numpy()])
         pick = [g for g, ok in zip(names, keep_mt) if ok and g in hv]
     else:
-        M = sp.csr_matrix(L)
-        mean = np.asarray(M.mean(axis=0)).ravel()
-        sq = np.asarray(M.multiply(M).mean(axis=0)).ravel()
+        mean, sq = _gene_moments(L)
         order = np.argsort(-(sq - mean**2), kind="stable")
         pick = [names[i] for i in order if keep_mt[i]][:ASSIGN_GENES]
     have = set(available)
     return [g for g in pick if g in have]
+
+
+def _gene_moments(L) -> tuple[np.ndarray, np.ndarray]:
+    """Each gene's mean and mean square over the cells; a matrix on disk a span at a time."""
+    from scview.core import sparse_sums, working_copy
+    from scview.core.anndata_adaptor import ROW_BLOCK_VALUES, column_spans, stored_values
+
+    if not working_copy.on_disk(L):
+        M = sp.csr_matrix(L)
+        return np.asarray(M.mean(axis=0)).ravel(), np.asarray(M.multiply(M).mean(axis=0)).ravel()
+    n, g = (int(x) for x in L.shape)
+    total, squares = np.zeros(g), np.zeros(g)
+    if sparse_sums.csc_on_disk(L):
+        spans = [(slice(None), slice(a, b), slice(a, b)) for a, b in column_spans(L, ROW_BLOCK_VALUES)]
+    else:
+        step = max(1, int(ROW_BLOCK_VALUES // max(1.0, stored_values(L) / max(1, n))))
+        spans = [(slice(a, a + step), slice(None), slice(None)) for a in range(0, n, step)]
+    for rows, cols, into in spans:
+        B = L[rows, cols]
+        B = sp.csr_matrix(B) if sp.issparse(B) else np.asarray(B, dtype=np.float64)
+        total[into] += np.asarray(B.sum(axis=0)).ravel()
+        squares[into] += np.asarray((B.multiply(B) if sp.issparse(B) else B * B).sum(axis=0)).ravel()
+    return total / max(1, n), squares / max(1, n)
 
 
 def assign_by_expression(adata, column: str, counts, count_genes: pd.Index,
@@ -160,6 +197,8 @@ def assign_by_expression(adata, column: str, counts, count_genes: pd.Index,
     group of ``column`` whose centroid in ``adata`` (mean log-normalised expression
     of its cells) is most correlated with the cell's own (Pearson, over
     ``_assign_genes``). Returns (labels, "" where none; best r; info)."""
+    from scview.core import sparse_sums, working_copy
+
     L, names = _lognorm(adata)
     genes = _assign_genes(adata, L, names, count_genes)
     m = int(counts.shape[0])
@@ -173,11 +212,15 @@ def assign_by_expression(adata, column: str, counts, count_genes: pd.Index,
     groups, codes = qc_groups.group_codes(adata.obs[column])
     k = len(groups)
     gi = names.get_indexer(genes)
-    Lg = L[:, gi]
     lab = codes >= 0
-    ind = sp.csr_matrix((np.ones(int(lab.sum())), (codes[lab], np.flatnonzero(lab))), shape=(k, adata.n_obs))
-    sizes = np.asarray(ind.sum(axis=1)).ravel()
-    sums = ind @ Lg
+    if working_copy.on_disk(L):  # a backed dataset: summed a span at a time, never read whole
+        sizes = np.bincount(codes[lab], minlength=k).astype(np.float64)
+        sums = sparse_sums.group_sums(L, codes, k)[:, gi]
+    else:
+        Lg = L[:, gi]
+        ind = sp.csr_matrix((np.ones(int(lab.sum())), (codes[lab], np.flatnonzero(lab))), shape=(k, adata.n_obs))
+        sizes = np.asarray(ind.sum(axis=1)).ravel()
+        sums = ind @ Lg
     cent = (sums.toarray() if sp.issparse(sums) else np.asarray(sums)) / np.maximum(sizes, 1)[:, None]
     C = sp.csr_matrix(counts)
     R = _log_normalise(C, target_sum)[:, count_genes.get_indexer(genes)].toarray()

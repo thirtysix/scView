@@ -9,8 +9,10 @@ every test file opens backed.
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
+import threading
 import weakref
 from pathlib import Path
 
@@ -515,3 +517,81 @@ async def test_a_read_pins_the_backed_object_of_a_dropped_adaptor(tmp_path, monk
         mid.set()
         assert await task == pytest.approx(float(a.X[:5].sum()))
     assert adaptor._pins == 0 and not adaptor._retired and anndata_adaptor.closing("d") == []
+
+
+async def test_a_large_read_gives_its_memory_back_before_its_reservation_ends(dataset_manager, monkeypatch):
+    """What a read held sits in reference cycles and in glibc's freed pages: the budget's next
+    answer counts it as used, or a request admitted meanwhile meets memory that is not there."""
+    from scview.core import memory_budget
+
+    order: list[str] = []
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: order.append("given back"))
+
+    async def reserve(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(dataset_manager, "reserve", reserve)
+    monkeypatch.setattr(dataset_manager, "hold_read",
+                        lambda _ids, need, *_a: (lambda: order.append(f"released {need}")) if need else (lambda: None))
+
+    async def settle():
+        for _ in range(200):
+            if not working_copy._releasing:
+                return
+            await asyncio.sleep(0.01)
+
+    big = working_copy.RELEASE_AFTER_BYTES
+    async with working_copy.reading(dataset_manager, "x", big, "A read") as held:
+        await held.run(lambda: None)
+        assert order == []
+    assert order == ["given back", f"released {big}"], "both done when the block has ended"
+
+    order.clear()
+    async with working_copy.reading(dataset_manager, "x", big - 1, "A small read"):
+        pass
+    assert order == [f"released {big - 1}"], "a small read ends at once, nothing collected"
+
+    order.clear()  # a request that was cancelled: the thread still runs, the end waits for it
+    go = threading.Event()
+    async with working_copy.reading(dataset_manager, "x", big, "A read") as held:
+        task = asyncio.ensure_future(held.run(go.wait, 10))
+        await asyncio.sleep(0.05)
+    assert order == []
+    go.set()
+    await task
+    await settle()
+    assert order == ["given back", f"released {big}"]
+
+
+async def test_a_stream_hold_gives_its_memory_back_before_it_lets_go(dataset_manager, monkeypatch):
+    """``hold`` (communication, Mixscape streams) ends as ``reading`` does: a large read's
+    memory is given back first, and a second call of the release does nothing."""
+    from scview.core import memory_budget
+
+    order: list[str] = []
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: order.append("given back"))
+    monkeypatch.setattr(dataset_manager, "hold_read",
+                        lambda _ids, need, *_a: (lambda: order.append(f"released {need}")))
+
+    async def settle():
+        for _ in range(200):
+            if not working_copy._releasing:
+                return
+            await asyncio.sleep(0.01)
+
+    big = working_copy.RELEASE_AFTER_BYTES
+    release = working_copy.hold(dataset_manager, "x", big, "A stream")
+    release()
+    release()
+    assert f"released {big}" not in order, "still held while the memory is given back"
+    await settle()
+    await asyncio.sleep(0)
+    assert order == ["given back", f"released {big}"]
+
+    order.clear()
+    working_copy.hold(dataset_manager, "x", big - 1, "A small stream")()
+    assert order == [f"released {big - 1}"]
+
+    order.clear()  # released from a worker thread: no event loop there, let go at once
+    await asyncio.to_thread(working_copy.hold(dataset_manager, "x", big, "A stream"))
+    assert order == [f"released {big}"]

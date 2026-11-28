@@ -117,3 +117,34 @@ def repair_slash_keys(uns: Any) -> int:
             uns[encode(raw)] = value
             moved += 1
     return moved
+
+
+# scanpy entries whose ``params`` hold one value per name (never a list).
+_SCALAR_PARAMS = ("neighbors", "pca", "umap", "tsne", "leiden", "louvain", "rank_genes_groups")
+
+
+def plain_params(uns: Any) -> int:
+    """Unwrap the one-element arrays an h5ad written by anndata < 0.7 holds in scanpy's
+    ``params`` (``n_neighbors`` reads back as ``array([15])``, ``use_rep`` as
+    ``array(['X_pca'], dtype=object)``): numpy >= 2.4 refuses ``int()`` of the first and
+    the second is no obsm key. The ``params`` dict is replaced, not edited (an edit's
+    ``uns_snapshot`` compares ids). Returns the number of values unwrapped."""
+    changed = 0
+    for key in [k for k in uns if isinstance(k, str)]:
+        if key not in _SCALAR_PARAMS and not key.startswith(MARKERS_PREFIX):
+            continue
+        entry = uns[key]
+        params = entry.get("params") if isinstance(entry, Mapping) else None
+        if not isinstance(params, Mapping):
+            continue
+        plain = {}
+        n = 0
+        for name, value in params.items():
+            if getattr(value, "ndim", 0) >= 1 and getattr(value, "size", 0) == 1:
+                value = value.reshape(()).item()
+                n += 1
+            plain[name] = value
+        if n:
+            entry["params"] = plain
+            changed += n
+    return changed

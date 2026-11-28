@@ -283,3 +283,21 @@ def test_few_donors_warning_names_only_the_tested_conditions():
     r = dx.per_donor_expression(a, "G0", "cell_type", condition_key="stim", conditions=["CD", "HC"],
                                 groups=["A"])
     assert len(r["warnings"]) == 1 and "HC: 1" in r["warnings"][0] and "CD" not in r["warnings"][0]
+
+
+@pytest.mark.parametrize("method", ["mean", "cpm"])
+def test_a_backed_dataset_gives_the_same_points(tmp_path, method):
+    """On disk the counts have no ``.sum`` (a 500 before) and ``M[:, j]`` reads all of it."""
+    from scview.core.anndata_adaptor import AnnDataAdaptor
+
+    a = _adata()
+    a.X = a.layers.pop("counts")  # counts only: the log values are worked out from them
+    a.raw = a
+    path = tmp_path / "d.h5ad"
+    a.write_h5ad(path)
+    backed = AnnDataAdaptor(str(path), backed=True).adata
+    assert backed.isbacked
+    got = dx.per_donor_expression(backed, "G0", "cell_type", condition_key="stim", method=method)
+    want = dx.per_donor_expression(a, "G0", "cell_type", condition_key="stim", method=method)
+    assert got["source"] == want["source"]
+    assert [p["value"] for p in got["points"]] == pytest.approx([p["value"] for p in want["points"]])

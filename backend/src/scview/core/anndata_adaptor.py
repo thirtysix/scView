@@ -25,7 +25,7 @@ from scview.core import gene_store as gene_store_mod
 from scview.core import uns_history
 from scview.core.ora_background import resolve_markers_key
 from scview.core.species import detect_species
-from scview.core.uns_keys import markers_column, repair_slash_keys
+from scview.core.uns_keys import markers_column, plain_params, repair_slash_keys
 from scview.core.user_labels import user_columns
 
 # Obs columns taken as the clustering when none is recorded (a file processed elsewhere).
@@ -173,6 +173,107 @@ def column_spans(M, budget: int) -> list[tuple[int, int]]:
         return spans
     step = max(1, int(budget // max(1.0, stored_values(M) / max(1, g))))
     return [(j, min(j + step, g)) for j in range(0, g, step)]
+
+
+# Stored values per block of ``on_disk_csr_columns``: the block's column indices, their
+# positions and its values are held together, about 20 bytes a value (2M: ~40 MB).
+COLUMN_BLOCK_VALUES = 2_000_000
+# One block in memory at a time, whatever number of requests read columns: h5py reads one
+# call at a time anyway, so the reads lose no speed, and their memory no longer grows with
+# the number of requests (each waiting reader holds its small result only).
+_column_block = threading.Lock()
+
+
+def is_on_disk_csr(M) -> bool:
+    """Whether ``M`` is a backed dataset's CSR matrix on disk (anndata's sparse dataset over
+    an h5 group), not a large dataset's guarded matrix (its genes come from the gene store)."""
+    return (getattr(M, "format", None) == "csr" and getattr(M, "group", None) is not None
+            and not sp.issparse(M) and not hasattr(M, "row_blocks"))
+
+
+class _ColumnRequest:
+    """One caller's columns in ``on_disk_csr_columns``, waiting for a pass over the matrix."""
+
+    def __init__(self, cols: np.ndarray) -> None:
+        self.cols = cols
+        self.event = threading.Event()
+        self.done = False
+        self.out: np.ndarray | None = None
+        self.error: BaseException | None = None
+
+
+# Requests waiting per on-disk matrix (key: its h5 group's id, which is the file's own, so a
+# replaced file is another matrix) and whether a pass over it is running.
+_column_waiting: dict = {}
+_column_busy: set = set()
+_column_state = threading.Lock()
+
+
+def _csr_columns_pass(M, cols: np.ndarray) -> np.ndarray:
+    """One pass over the on-disk CSR ``M`` for the columns ``cols`` (increasing, each once)."""
+    group = M.group
+    indptr = np.asarray(group["indptr"][:], dtype=np.int64)
+    indices, data = group["indices"], group["data"]
+    out = np.zeros((int(M.shape[0]), len(cols)), dtype=np.float32)
+    last = len(cols) - 1
+    for a in range(0, int(indptr[-1]), COLUMN_BLOCK_VALUES):
+        b = min(a + COLUMN_BLOCK_VALUES, int(indptr[-1]))
+        with _column_block:
+            idx = indices[a:b]
+            at = np.minimum(np.searchsorted(cols, idx), last)
+            hit = np.flatnonzero(cols[at] == idx)
+            if hit.size:
+                rows = np.searchsorted(indptr, a + hit, side="right") - 1
+                # add, as scipy does for a row that stores one column twice
+                np.add.at(out, (rows, at[hit]), data[a:b][hit])
+            del idx, at, hit
+    return out
+
+
+def on_disk_csr_columns(M, cols: np.ndarray) -> np.ndarray:
+    """The columns ``cols`` (increasing, each once) of the on-disk CSR ``M`` as a dense
+    float32 table (rows x len(cols)), read in blocks of ``COLUMN_BLOCK_VALUES`` stored values.
+
+    anndata answers ``M[:, cols]`` by reading the WHOLE matrix into memory first: one gene
+    of a 73,260 x 10,237 file (93M values) held 700 MB for 2.9 s, and twenty overlay requests
+    at once took a 3 GB backend past its limit. Here one block is held at a time.
+
+    A pass reads every stored value whatever the columns, so requests that arrive while one
+    runs share the next pass: a 24-gene grid takes two passes, not 24. The caller whose pass
+    has ended hands the lead to a waiting one, so nobody works on after its own answer."""
+    cols = np.asarray(cols, dtype=np.int64)
+    key = M.group.id
+    mine = _ColumnRequest(cols)
+    with _column_state:
+        _column_waiting.setdefault(key, []).append(mine)
+        lead = key not in _column_busy
+        if lead:
+            _column_busy.add(key)
+    if not lead:
+        mine.event.wait()  # answered, or woken to lead the next pass
+    if not mine.done:
+        with _column_state:
+            batch = _column_waiting.pop(key)
+        try:
+            wanted = np.unique(np.concatenate([r.cols for r in batch]))
+            table = _csr_columns_pass(M, wanted)
+            for r in batch:
+                r.out = table[:, np.searchsorted(wanted, r.cols)]
+        except BaseException as e:  # noqa: BLE001 - every waiting caller hears of it
+            for r in batch:
+                r.error = e
+        with _column_state:
+            waiting = _column_waiting.get(key)
+            if not waiting:
+                _column_busy.discard(key)
+        for r in batch:
+            r.done = True
+            r.event.set()
+        if waiting:
+            waiting[0].event.set()  # leads the next pass (it sees ``done`` False)
+    if mine.error is not None:
+        raise mine.error
+    return mine.out
 
 
 def _csc_row_sums(M, masks: list[np.ndarray]):
@@ -399,6 +500,7 @@ class AnnDataAdaptor:
                 logger.info("Loaded in memory (%d bytes)", file_size)
             if repair_slash_keys(adata.uns):
                 logger.info("Re-keyed cached results saved under '/' keys")
+            plain_params(adata.uns)  # a file from anndata < 0.7: one-element arrays
             if not adata.isbacked:
                 # Protein counts that came without the CLR (a converted Seurat ADT
                 # assay, totalVI's obsm): normalised here, in memory.
@@ -954,11 +1056,14 @@ class AnnDataAdaptor:
         # Read the columns in increasing order, once each (an on-disk h5py matrix
         # rejects anything else), then put them back in the requested order.
         order, inverse = np.unique(np.asarray(indices), return_inverse=True)
-        sliced = X[:, order]
-        if hasattr(sliced, 'toarray'):
-            data = sliced.toarray()
+        if is_on_disk_csr(X):  # never ``X[:, order]``: anndata would read all of it
+            data = on_disk_csr_columns(X, order)
         else:
-            data = np.asarray(sliced)
+            sliced = X[:, order]
+            if hasattr(sliced, 'toarray'):
+                data = sliced.toarray()
+            else:
+                data = np.asarray(sliced)
         data = data[:, inverse]
 
         return np.nan_to_num(data.astype(np.float32), nan=0.0)
@@ -980,10 +1085,13 @@ class AnnDataAdaptor:
         return result
 
     def expression_by_group(
-        self, gene_names: list[str], groupby: str, layer: str | None = None
+        self, gene_names: list[str], groupby: str, layer: str | None = None,
+        values: np.ndarray | None = None,
     ) -> dict:
         """Mean expression and fraction of expressing cells per group, for the
         marker dot plot and heatmap. Genes missing from the layer are dropped.
+        ``values``: what ``get_expression(gene_names, layer)`` gave a caller that has
+        read it already (the gene report), used instead of a second read.
 
         ``mean``, ``mean_expressing`` and ``fraction`` are indexed [group][gene].
         ``mean`` is over all of a group's cells, so it mixes how many cells
@@ -1003,14 +1111,20 @@ class AnnDataAdaptor:
         else:
             groups = sorted(str(v) for v in col.dropna().unique())
         labels = col.astype(str).to_numpy()
+        if values is not None and values.shape != (len(labels), len(genes)):
+            values = None  # not these genes (one missing from the layer): read
         if layer == "X" and self.is_large and genes:
-            stats = _group_stats_sparse(self.gene_block(genes), labels, groups)
+            block = self.gene_block(genes) if values is None else values
+            stats = _group_stats_sparse(block, labels, groups)
             return {
                 "groupby": groupby, "layer": layer, "layer_label": self.layer_label(layer),
                 "groups": groups, "genes": genes, **stats,
                 "scale_range": list(self.layer_scale_range(layer)),
             }
-        expr = self.get_expression(genes, layer=layer) if genes else np.zeros((len(labels), 0))
+        if values is not None:
+            expr = values
+        else:
+            expr = self.get_expression(genes, layer=layer) if genes else np.zeros((len(labels), 0))
         mean, mean_expressing, fraction = [], [], []
         for g in groups:
             sub = expr[labels == g]

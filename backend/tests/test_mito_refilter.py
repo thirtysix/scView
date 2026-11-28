@@ -111,6 +111,56 @@ def test_removed_cells_are_placed_by_expression(pass1):
     assert lab[0] == "" and np.isnan(score[0])
 
 
+@pytest.mark.parametrize("fmt", ["csr", "csc", "dense"])
+@pytest.mark.parametrize("hvg", [True, False])
+def test_removed_cells_are_placed_the_same_on_a_backed_dataset(pass1, tmp_path, fmt, hvg):
+    """A backed (or large-mode) dataset's log values stay on disk: its matrix has no ``min``
+    and is never read whole, and the cells get the labels the in-memory dataset gives."""
+    import scipy.sparse as sp
+
+    from scview.core import assessment_memory as amem, working_copy
+
+    _, orig, cur = pass1
+    col = cur.uns["scview_active_clustering"]
+    gone = ~orig.obs_names.isin(cur.obs_names)
+    L = sp.csr_matrix(cur.raw.X)  # the log values, as a dataset that was never scaled holds them
+    L = {"csr": L, "csc": L.tocsc(), "dense": L.toarray()}[fmt]
+    mem = ad.AnnData(L, obs=cur.obs.copy(), var=cur.raw.var.copy())
+    mem.var["highly_variable"] = cur.var["highly_variable"].reindex(mem.var_names).fillna(False).to_numpy()
+    if not hvg:
+        del mem.var["highly_variable"]
+    mem.write_h5ad(tmp_path / "b.h5ad")
+    backed = ad.read_h5ad(tmp_path / "b.h5ad", backed="r")
+    assert working_copy.on_disk(backed.X) and mito_refilter.holds_log(backed)
+    want = mito_refilter.assign_by_expression(mem, col, orig.X[gone], orig.var_names)
+    got = mito_refilter.assign_by_expression(backed, col, orig.X[gone], orig.var_names)
+    assert list(got[0]) == list(want[0]) and got[2] == want[2]
+    np.testing.assert_allclose(got[1], want[1], rtol=1e-6, atol=1e-9)
+    values, per = amem._values(backed.X)
+    if fmt == "dense":
+        assert values == mem.n_obs * mem.n_vars
+    else:  # stored values, never cells x genes (a 0.75 GB matrix was estimated at 8.4 GB)
+        assert values == L.nnz and per == L.dtype.itemsize + L.indices.dtype.itemsize
+    backed.file.close()
+
+
+def test_removed_cells_are_placed_from_counts_on_disk(pass1, tmp_path):
+    """Counts alone on disk (filtered, never normalised): read whole and log-normalised."""
+    import scipy.sparse as sp
+
+    _, orig, cur = pass1
+    col = cur.uns["scview_active_clustering"]
+    gone = ~orig.obs_names.isin(cur.obs_names)
+    mem = ad.AnnData(sp.csr_matrix(orig[cur.obs_names].X), obs=cur.obs.copy(), var=orig.var.copy())
+    mem.write_h5ad(tmp_path / "c.h5ad")
+    backed = ad.read_h5ad(tmp_path / "c.h5ad", backed="r")
+    assert not mito_refilter.holds_log(backed)
+    want = mito_refilter.assign_by_expression(mem, col, orig.X[gone], orig.var_names)
+    got = mito_refilter.assign_by_expression(backed, col, orig.X[gone], orig.var_names)
+    assert list(got[0]) == list(want[0]) and want[2]["n_assigned"] == gone.sum()
+    backed.file.close()
+
+
 async def test_the_preview_brings_back_the_high_baseline_cells(client, pass1):
     dm, orig, cur = pass1
     body = (await client.get(f"{API}/datasets/tp1/qc/mito-refilter")).json()

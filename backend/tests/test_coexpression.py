@@ -212,3 +212,79 @@ def test_within_the_cap_nothing_is_sampled():
     out = cx.coexpression(_data(n=300), "G0")
     assert out["capped"] is False
     assert out["n_cells"] == out["n_cells_chosen"] == 300
+
+
+def _counts_file(tmp_path, n: int = 400):
+    """A file whose .raw holds counts, stored by rows: (path, in-memory AnnData)."""
+    rng = np.random.default_rng(3)
+    base = rng.gamma(2.0, 1.0, n)
+    C = rng.poisson(0.8, (n, 30)).astype(np.float32)
+    C[:, 0] = rng.poisson(base * 2)
+    C[:, 1] = rng.poisson(base * 2 + 0.2)
+    a = ad.AnnData(sp.csr_matrix(C))
+    a.var_names = [f"G{i}" for i in range(30)]
+    a.raw = a
+    path = tmp_path / "counts.h5ad"
+    a.write_h5ad(path)
+    return path, a
+
+
+@pytest.mark.parametrize("n_rows", [None, 150])
+def test_a_backed_dataset_reads_the_chosen_cells_once_and_agrees_with_memory(tmp_path, n_rows, monkeypatch):
+    """On a backed CSR each gene chunk (``M[:, a:b]``) read the whole matrix: the chosen
+    cells are read once as rows instead."""
+    from scview.core.anndata_adaptor import AnnDataAdaptor
+
+    path, a = _counts_file(tmp_path)
+    backed = AnnDataAdaptor(str(path), backed=True).adata
+    assert backed.isbacked
+    M = backed.raw.X
+
+    def refuse(*_a, **_k):
+        raise AssertionError("read the whole on-disk matrix")
+
+    if n_rows is not None:  # every cell asked for (within the cap): the one whole read is right
+        monkeypatch.setattr(type(M), "to_memory", refuse)
+    rows = None if n_rows is None else np.arange(0, 2 * n_rows, 2)
+    reads = []
+    real = cx.working_copy.read_rows
+    monkeypatch.setattr(cx.working_copy, "read_rows", lambda m, keep: reads.append(int(keep.sum())) or real(m, keep))
+    got = cx.coexpression(backed, "G0", rows=rows)
+    assert reads == [n_rows or 400], "the chosen cells, read once"
+    want = cx.coexpression(a, "G0", rows=rows)
+    assert got["n_cells"] == want["n_cells"] == (n_rows or 400)
+    assert [g["gene"] for g in got["positive"]] == [g["gene"] for g in want["positive"]]
+    assert [g["r"] for g in got["positive"]] == pytest.approx([g["r"] for g in want["positive"]], abs=1e-9)
+
+
+def test_need_grows_with_the_cells_used_and_stops_at_the_cap(tmp_path, monkeypatch):
+    path, a = _counts_file(tmp_path)
+    from scview.core.anndata_adaptor import AnnDataAdaptor
+
+    backed = AnnDataAdaptor(str(path), backed=True).adata
+    nnz = a.X.nnz
+    assert cx.need_bytes(a) == cx.need_bytes(backed) == nnz * cx.BYTES_PER_VALUE
+    assert cx.need_bytes(a, 100) == int(nnz * 100 / 400 * cx.BYTES_PER_VALUE)
+    monkeypatch.setattr(cx, "MAX_CELLS", 200)
+    assert cx.need_bytes(a) == cx.need_bytes(a, 300) == int(nnz * 200 / 400 * cx.BYTES_PER_VALUE)
+    dense = ad.AnnData(np.ones((50, 7), dtype=np.float32))
+    assert cx.need_bytes(dense) == 50 * 7 * cx.BYTES_PER_VALUE
+
+
+async def test_endpoint_holds_its_memory_while_it_runs(client, dataset_manager, monkeypatch):
+    from scview.core import working_copy
+
+    did = _register(dataset_manager)
+    seen = []
+    real = working_copy.reading
+
+    def spy(dm, dataset_id, need, what, **kw):
+        seen.append((dataset_id, need, what, kw.get("wait")))
+        return real(dm, dataset_id, need, what, **kw)
+
+    monkeypatch.setattr(working_copy, "reading", spy)
+    r = await client.post(f"{API}/datasets/{did}/expression/coexpression", json={"gene": "G0"})
+    assert r.status_code == 200, r.text
+    (dataset_id, need, what, wait), = seen
+    assert dataset_id == did and need == cx.need_bytes(_data()) > 0 and wait
+    assert what.startswith("Co-expression on ")

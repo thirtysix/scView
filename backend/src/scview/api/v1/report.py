@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -48,6 +49,31 @@ async def _run(fn, *args, **kwargs) -> dict:
     except report.ReportError as exc:
         detail = {"message": str(exc), "suggestion": exc.suggestion} if exc.suggestion else str(exc)
         raise HTTPException(status_code=exc.status, detail=detail)
+
+
+# Seconds the gene report waits for other requests' reads before it leaves co-expression out.
+COEXPRESSION_WAIT = 30
+
+
+async def _gene_report(dm: DatasetManager, dataset_id: str, adaptor, gene: str, groupby: str | None,
+                       src: dict) -> dict:
+    """The gene report with the room of its co-expression section held while it is built
+    (0.5 GB for 10,000 cells of a 73,260-cell dataset); when that cannot be had, the report
+    without that section, which says why."""
+    from scview.core import report_gene, working_copy
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    need = await asyncio.to_thread(report_gene.coexpression_need, adaptor)
+    what = working_copy.subject(dm, dataset_id, need, "The gene report's co-expression")
+    try:
+        async with working_copy.reading(dm, dataset_id, need, what, wait=COEXPRESSION_WAIT) as held:
+            try:
+                return await held.run(partial(report.gene_report, adaptor, gene, groupby, **src))
+            except report.ReportError as exc:
+                detail = {"message": str(exc), "suggestion": exc.suggestion} if exc.suggestion else str(exc)
+                raise HTTPException(status_code=exc.status, detail=detail)
+    except DatasetMemoryError as refused:
+        return await _run(report.gene_report, adaptor, gene, groupby, no_coexpression=str(refused), **src)
 
 
 def _html(body: dict, stem: str) -> Response:
@@ -99,7 +125,7 @@ async def gene_report(
     methods. An unknown gene is a 404 whose detail carries a close match
     (``{"message", "suggestion"}``) when there is one."""
     adaptor = await _adaptor(dm, dataset_id)
-    return await _run(report.gene_report, adaptor, gene, groupby or None, **_sources(dm, dataset_id, settings))
+    return await _gene_report(dm, dataset_id, adaptor, gene, groupby or None, _sources(dm, dataset_id, settings))
 
 
 @router.get("/datasets/{dataset_id}/report/gene.html")
@@ -113,5 +139,5 @@ async def gene_report_html(
     """The gene report as a self-contained HTML file (a download)."""
     adaptor = await _adaptor(dm, dataset_id)
     src = _sources(dm, dataset_id, settings)
-    body = await _run(report.gene_report, adaptor, gene, groupby or None, **src)
+    body = await _gene_report(dm, dataset_id, adaptor, gene, groupby or None, src)
     return _html(body, f"{file_stem(src['dataset_name'])}_gene_{file_stem(body['gene'], 'gene')}_report")

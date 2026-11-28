@@ -185,6 +185,26 @@ async def _no_sleep(_s):
     return None
 
 
+async def test_a_need_over_the_whole_limit_is_refused_without_waiting(dm, monkeypatch):
+    """No wait frees more than the limit: an 8.4 GB ask at 3 GB was refused only after 12 s."""
+    from scview.core import memory_budget
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    _three(dm)
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *_a, **_k: memory_budget.MemoryBudget(6 * GB, 1 * GB, True, "container limit"))
+    slept: list[float] = []
+
+    async def sleep(s):
+        slept.append(s)
+
+    monkeypatch.setattr("asyncio.sleep", sleep)
+    with pytest.raises(DatasetMemoryError):
+        await dm.reserve("a", 8 * GB, what="A read", strict=True, read_wait=120)
+    assert slept == []
+    await dm.reserve("a", 2 * GB, what="A read", strict=True)  # one that fits is let through
+
+
 async def test_two_requests_freeing_memory_at_once_do_not_drop_one_dataset_twice(dm, monkeypatch):
     # Seen live (24 requests at once on a 3 GB backend): both took the same list of datasets
     # to drop, each waited for the collection after a drop, and the second then dropped a

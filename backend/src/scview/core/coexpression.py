@@ -38,6 +38,9 @@ import numpy as np
 import scipy.sparse as sp
 from scipy import stats
 
+from scview.core import working_copy
+from scview.core.anndata_adaptor import is_on_disk_csr, stored_values
+
 Method = Literal["pearson", "spearman"]
 
 MIN_CELLS = 10
@@ -55,6 +58,29 @@ GENE_CHUNK = 2000  # genes per block of a dense or on-disk matrix
 # (13,836 cells) is below the cap.
 MAX_CELLS = 20_000
 SAMPLE_SEED = 0
+
+
+# Memory one correlation holds at its peak, per stored value of the cells it uses (their
+# float64 copy, the log-normalised copy, the squares or ranks): lymphoid, 20,000 of 73,260
+# cells (25.4M values), +1,134 to +1,289 MiB = 47 to 53 bytes; 5,000 cells 41 bytes. Kept in
+# memory or on disk, the dataset gives the same peak.
+BYTES_PER_VALUE = 56
+
+
+def need_bytes(adata, n_rows: int | None = None) -> int:
+    """What ``coexpression`` over ``n_rows`` cells (every cell when None; at most MAX_CELLS
+    are used) holds at its peak, for the caller's reservation (``working_copy.reading``).
+    0 for a large dataset, whose matrix does not say its stored values here."""
+    M = _source(adata).M
+    n_total, n_genes = int(M.shape[0]), int(M.shape[1])
+    n = min(n_total if n_rows is None else int(n_rows), MAX_CELLS, n_total)
+    if sp.issparse(M) or is_on_disk_csr(M) or getattr(M, "group", None) is not None:
+        values = stored_values(M) * n / max(1, n_total)
+    elif hasattr(M, "row_blocks"):
+        return 0
+    else:  # dense: correlated in chunks of GENE_CHUNK genes
+        values = n * min(n_genes, GENE_CHUNK)
+    return int(values * BYTES_PER_VALUE)
 
 
 class CoexpressionError(ValueError):
@@ -188,6 +214,16 @@ def coexpression(
         # A large dataset's X on disk (core/large_mode.py), which gives rows, not genes:
         # the chosen cells (at most MAX_CELLS) are read once and correlated in memory.
         src.M = sp.csr_matrix(src.M[np.arange(n_total) if rows is None else rows])
+        rows = None
+    elif is_on_disk_csr(src.M):
+        # A backed dataset stored by rows: each gene chunk would read the whole matrix
+        # (anndata's ``M[:, a:b]``; 13 reads, 30 s and +0.9 GB on 73,260 cells). The chosen
+        # cells (at most MAX_CELLS) are read once instead, as rows, and correlated in memory.
+        keep = np.ones(n_total, dtype=bool)
+        if rows is not None:
+            keep[:] = False
+            keep[rows] = True
+        src.M = sp.csr_matrix(working_copy.read_rows(src.M, keep))
         rows = None
     min_expressing = max(MIN_CELLS, math.ceil(MIN_FRACTION * n))
     if n < max(MIN_CELLS, 3):
