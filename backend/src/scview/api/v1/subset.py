@@ -79,6 +79,13 @@ async def make_subset(
 
     # The edit lock: no run or edit changes the parent while its cells are chosen and read.
     async with dataset_edit(dataset_id) as edit:
+        # Taken again under the lock: a run or edit that ended while this request waited
+        # replaced the copy loaded above (its cells and labels are the old ones).
+        adaptor = await dm.get_or_load_dataset(dataset_id)
+        if adaptor is None:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+        if large_mode.is_large(adaptor):
+            raise large_mode.LargeDatasetError(WHAT, WHY)
         try:
             sel = await edit.run(subset.select, adaptor, body)
         except subset.SubsetError as e:

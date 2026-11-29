@@ -6,6 +6,14 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- "New dataset..." from chosen cells, and the batch-mixing score of a joint dataset, could work on the copy of
+  the dataset from before a run or edit that finished while they waited for it. Both now take the dataset
+  again once the wait is over. The other 49 places that edit a dataset already did; a test now checks all of
+  them.
+- A run that was refused (large-dataset mode needs a yes, or no memory) was written to the server log as an
+  error with a traceback. It is one information line now.
+
 ## [0.87.0] - 2026-11-28
 
 Fixes for datasets kept on disk (files over 2 GB) and datasets run in large-dataset mode: views that read the

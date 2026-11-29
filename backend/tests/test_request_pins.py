@@ -274,6 +274,63 @@ def test_api_code_gets_its_datasets_from_the_manager_and_starts_no_unpinned_back
     assert not bad, "\n".join(bad)
 
 
+_LOADS = {"_adaptor", "get_or_load_dataset", "load_dataset", "get_dataset"}
+
+
+def _call_name(node: ast.Call) -> str:
+    f = node.func
+    return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+
+
+def _stale_edits(tree: ast.AST) -> list[tuple[int, str]]:
+    """(line, function) of each ``async with dataset_edit(...)`` in a function that loaded the
+    dataset before the lock and does not load it again inside."""
+    def loads(node):
+        return [n for n in ast.walk(node) if isinstance(n, ast.Call) and _call_name(n) in _LOADS]
+
+    found = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.AsyncFunctionDef):
+            continue
+        for w in ast.walk(fn):
+            if not (isinstance(w, ast.AsyncWith) and any(
+                    isinstance(i.context_expr, ast.Call) and _call_name(i.context_expr) == "dataset_edit"
+                    for i in w.items)):
+                continue
+            before = [c for c in loads(fn) if c.lineno < w.lineno]
+            if before and not any(loads(b) for b in w.body):
+                found.append((w.lineno, fn.name))
+    return found
+
+
+def test_an_edit_takes_its_dataset_again_under_the_lock():
+    """A route that loads the dataset (to validate) and then waits for the edit lock holds the
+    copy from BEFORE the wait: a run or edit that ended meanwhile replaced it. Edit the copy
+    the manager hands out inside the lock."""
+    bad = []
+    for path in sorted((SRC / "api").rglob("*.py")):
+        for line, fn in _stale_edits(ast.parse(path.read_text())):
+            bad.append(f"{path.relative_to(SRC).as_posix()}:{line} {fn} edits under dataset_edit with only the "
+                       "copy it loaded before the lock: load it again inside (get_or_load_dataset)")
+    assert not bad, "\n".join(bad)
+
+
+def test_the_stale_edit_guard_sees_the_pattern():
+    stale = ast.parse(
+        "async def route(dm, i):\n"
+        "    a = await dm.get_or_load_dataset(i)\n"
+        "    async with dataset_edit(i) as held:\n"
+        "        await held.run(work, a)\n")
+    fresh = ast.parse(
+        "async def route(dm, i):\n"
+        "    a = await dm.get_or_load_dataset(i)\n"
+        "    async with dataset_edit(i) as held:\n"
+        "        a = await dm.get_or_load_dataset(i)\n"
+        "        await held.run(work, a)\n")
+    assert _stale_edits(stale) == [(3, "route")]
+    assert _stale_edits(fresh) == []
+
+
 # MCP tools that read a dataset themselves, not through a route (no HTTP request holds it).
 MCP_OWN_READS_OK = {
     "_adaptor": "the helper itself",

@@ -264,6 +264,12 @@ async def integration_summary(
     mixing = read_batch_mixing(adata)
     if _stale(mixing):
         async with dataset_edit(dataset_id) as held:  # saving writes the dataset's file
+            # Taken again under the lock: a run or edit that ended while this request
+            # waited replaced the copy loaded above (scoring it would save over theirs).
+            adaptor = await dm.get_or_load_dataset(dataset_id)
+            if adaptor is None:
+                raise HTTPException(status_code=404, detail="Dataset not found.")
+            adata = adaptor.adata
             mixing = read_batch_mixing(adata)  # another request may have scored it
             if _stale(mixing):
                 mixing = await held.run(record_batch_mixing, adata)
