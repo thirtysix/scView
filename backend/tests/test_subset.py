@@ -14,7 +14,6 @@ import pytest
 import scipy.sparse as sp
 
 from scview.core import provenance, replay_script, subset
-from scview.core.cell_filter import mask_to_base64
 
 API = "/api/v1"
 TYPES = ["T", "B", "Mono"]

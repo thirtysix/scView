@@ -69,6 +69,10 @@ line-length = 100
 # default, which would fail every fresh install without a code change.
 select = ["E4", "E7", "E9", "F"]
 
+[tool.ruff.lint.per-file-ignores]
+# A pytest fixture imported from another test module is "redefined" by each test that takes it.
+"tests/*" = ["F811"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

@@ -243,7 +243,6 @@ def _specialising_path() -> ad.AnnData:
 
     a, t = _path_adata()
     rng = np.random.default_rng(5)
-    n = a.n_obs
     tt = np.r_[t, np.full(N_ISLAND, 0.5)]
     broad = rng.poisson(np.outer(1.0 - 0.8 * tt, np.full(300, 1.0)))
     few = rng.poisson(np.outer(1 + 60 * tt, np.full(5, 1.0)))
