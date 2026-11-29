@@ -81,3 +81,52 @@ async def test_a_check_that_cannot_fit_is_refused_before_it_starts(client, datas
     detail = r.json()["detail"]
     assert detail.startswith(what) and "30.0 GB" in detail
     assert dataset_manager._reads == {}
+
+
+# --- gene-set scoring ---------------------------------------------------------------------
+
+SCORES = [
+    ("genesets/score", {}, "score_genes", "Scoring this gene set"),
+    ("genesets/score", {"method": "aucell"}, "aucell", "AUCell scoring"),
+    ("genesets/score", {"method": "ssgsea"}, "ssgsea", "ssGSEA scoring"),
+    ("genesets/score/compare", {}, "compare", "Comparing scoring methods"),
+]
+
+
+@pytest.mark.parametrize("route,extra,method,what", SCORES)
+async def test_scoring_a_gene_set_holds_its_estimate(client, dataset_manager, monkeypatch, route, extra,
+                                                     method, what):
+    """Scoring 20 genes on a 39,934-cell dataset in memory added 1.5 GB with nothing reserved."""
+    from scview.api.v1 import genesets
+    from scview.core.activity import lognorm_source
+
+    a = _processed()
+    did = _register(dataset_manager, a, "gs")
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    _budget(monkeypatch, free_gb=6.0)
+    held = _spy(monkeypatch, dataset_manager)
+    M = lognorm_source(adaptor.adata).M
+    nnz = M.nnz if sp.issparse(M) else int(np.prod(M.shape))
+    need = nnz * genesets.SCORE_BYTES_PER_VALUE[method]
+    assert genesets._scoring_need(adaptor, method) == need > 0
+    genes = [str(g) for g in adaptor.adata.var_names[:15]]
+    r = await client.post(f"{API}/datasets/{did}/{route}", json={"gene_set": genes, **extra})
+    assert r.status_code == 200, r.text
+    assert [(n, label) for n, label in held if label.startswith(what)] == [(need, f"{what} on {did}")] or any(
+        n == need and label.startswith(what) for n, label in held), held
+    assert dataset_manager._reads == {}
+
+
+@pytest.mark.parametrize("route,extra,method,what", SCORES)
+async def test_scoring_that_cannot_fit_is_refused(client, dataset_manager, monkeypatch, route, extra,
+                                                  method, what):
+    from scview.api.v1 import genesets
+
+    did = _register(dataset_manager, _processed(), "gs")
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    _budget(monkeypatch, free_gb=6.0)
+    monkeypatch.setattr(genesets, "_scoring_need", lambda *_a: 30 * GB)
+    genes = [str(g) for g in adaptor.adata.var_names[:15]]
+    r = await client.post(f"{API}/datasets/{did}/{route}", json={"gene_set": genes, **extra})
+    assert r.status_code == 507, r.text
+    assert r.json()["detail"].startswith(what) and "30.0 GB" in r.json()["detail"]

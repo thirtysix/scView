@@ -304,6 +304,51 @@ def _aucell(adata, gene_set: list[str], max_rank: int | None):
     return aucell.score(rk, m.idx), m, rk
 
 
+# Memory scoring one gene set adds to a dataset in memory, in bytes per stored value of the
+# matrix scored. Measured 2026-11-29 on two datasets in memory (102M and 77M values,
+# research/v088/notes.md section 7): score_genes 15.4 / 14.9 (scanpy copies the matrix for
+# the gene means and cuts columns from it), AUCell 8.6 / 8.0, ssGSEA 10.1 / 6.7, the method
+# comparison 18.1 / 18.5. GSVA was not measured: the comparison's figure.
+SCORE_BYTES_PER_VALUE = {"score_genes": 17, "aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
+
+
+def _scoring_need(adaptor, method: str) -> int:
+    """Estimated memory scoring a gene set by ``method`` adds (``SCORE_BYTES_PER_VALUE``), a
+    backed dataset's read-in included (``working_copy.copy_bytes``); 0 for a large dataset
+    (scored from its gene store) or when it cannot be estimated. Reads no matrix."""
+    import scipy.sparse as sp
+
+    from scview.core.activity import lognorm_source
+
+    try:
+        if adaptor.is_large:
+            return 0
+        adata = adaptor.adata
+        try:
+            M = lognorm_source(adata).M
+        except ValueError:
+            M = adata.raw.X if adata.raw is not None else adata.X
+        if sp.issparse(M):
+            nnz = int(M.nnz)
+        elif hasattr(M, "group"):  # a sparse matrix on disk
+            nnz = int(M.group["data"].shape[0])
+        else:
+            nnz = int(M.shape[0]) * int(M.shape[1])
+        return int(working_copy.copy_bytes(adaptor) + nnz * SCORE_BYTES_PER_VALUE[method])
+    except Exception as e:  # never block a score on its estimate
+        logger.warning("No memory estimate for %s scoring: %s", method, e)
+        return 0
+
+
+async def _held_score(dm, dataset_id: str, adaptor, method: str, what: str, fn):
+    """``fn`` in a worker thread, its estimated memory (``_scoring_need``) held in the budget
+    until it ends; a 507 naming the dataset when it cannot fit. Scoring 20 genes on a
+    39,934-cell dataset in memory added 1.5 GB with nothing reserved."""
+    need = await asyncio.to_thread(_scoring_need, adaptor, method)
+    async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what)) as held:
+        return await _in_thread(fn, dataset_id, held)
+
+
 async def _in_thread(fn, dataset_id: str, held=None):
     try:
         # Seconds on a large dataset: in a worker thread, so the server keeps answering.
@@ -383,7 +428,7 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
                 share_below_max_rank=round(rk.share_below_max_rank(), 4),
             )
 
-        return await _in_thread(_run_aucell, dataset_id)
+        return await _held_score(dm, dataset_id, adaptor, "aucell", "AUCell scoring", _run_aucell)
 
     if body.method in _WALKS:
         label = METHOD_LABELS[body.method]
@@ -406,7 +451,7 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
                 note=r.note,
             )
 
-        return await _in_thread(_run_walk, dataset_id)
+        return await _held_score(dm, dataset_id, adaptor, body.method, f"{label} scoring", _run_walk)
 
     # Determine which genes are present in the dataset.
     genes_found, _ = _match(adaptor.gene_names(), body.gene_set)
@@ -435,9 +480,8 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
 
     if large:  # scored from its gene store, never read in
         return await _in_thread(_score, dataset_id)
-    # A backed dataset is read in: its copy is held until the scoring ends.
-    async with working_copy.read_in(dm, dataset_id, adaptor, "Scoring this gene set") as held:
-        return await _in_thread(_score, dataset_id, held)
+    # Held until the scoring ends, a backed dataset's read-in with it.
+    return await _held_score(dm, dataset_id, adaptor, "score_genes", "Scoring this gene set", _score)
 
 
 def _group_codes(adata, column: str | None) -> np.ndarray | None:
@@ -527,6 +571,5 @@ async def compare_score_methods(
             "sentence": aucell.sentence(check, {k: METHOD_LABELS[k] for k in scores}, metric, where),
         }
 
-    # A backed dataset is read in: its copy is held until the check ends.
-    async with working_copy.read_in(dm, dataset_id, adaptor, "Comparing scoring methods") as held:
-        return await _in_thread(_check, dataset_id, held)
+    # Held until the check ends, a backed dataset's read-in with it.
+    return await _held_score(dm, dataset_id, adaptor, "compare", "Comparing scoring methods", _check)

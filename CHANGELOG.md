@@ -27,6 +27,10 @@ All notable changes to scView are documented here. The format is based on
   with the same random draws and so the same two halves: the count-split check's peak fell from 6.2 to 3.1 GB
   on that dataset, the merge check's from 5.9 to 3.0 GB.
 - The DE audit kept memory after it ended (0.9 GB after one audit of a 39,934-cell dataset). It hands it back now.
+- Scoring a gene set on a dataset held in memory reserved nothing: 1.5 GB for 20 genes on a 39,934-cell dataset
+  with the default method, 0.8 GB with AUCell, 1.0 GB with ssGSEA, 1.8 GB for the comparison of methods. Each
+  now reserves an estimate while it runs and is refused with a clear message when it cannot fit. Copy-number
+  inference reserves its estimate the same way (0.9 GB on that dataset).
 
 ## [0.87.0] - 2026-11-28
 
