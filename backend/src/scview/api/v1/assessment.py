@@ -698,10 +698,14 @@ async def run_assessment_pipeline_stream(
             async with aclosing(iterate_exclusive(dm, dataset_id, _events, control)) as events:
                 async for event_type, event_data in events:
                     yield f"event: {event_type}\ndata: {json.dumps(event_data)}\n\n"
+        except HTTPException as e:
+            # A refusal told to the user (409 needs a yes to large mode, 507 no room):
+            # nothing failed, so no traceback in the log.
+            logger.info("Streamed pipeline for %s refused (%s)", dataset_id, e.status_code)
+            yield f"event: error\ndata: {json.dumps({'error': e.detail})}\n\n"
         except Exception as e:
             logger.error("Streamed pipeline failed for %s: %s", dataset_id, e, exc_info=True)
-            detail = e.detail if isinstance(e, HTTPException) else str(e)
-            yield f"event: error\ndata: {json.dumps({'error': detail})}\n\n"
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
 
     return StreamingResponse(
         keepalive(event_generator()),
