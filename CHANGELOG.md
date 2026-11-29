@@ -13,6 +13,11 @@ All notable changes to scView are documented here. The format is based on
   them.
 - A run that was refused (large-dataset mode needs a yes, or no memory) was written to the server log as an
   error with a traceback. It is one information line now.
+- Renaming a category to a name the column already has (a merge) works the column's marker genes out again,
+  and that memory was not reserved: 0.3 to 0.5 GB on a 39,934-cell dataset, beside whatever else the page had
+  asked for, and kept after the rename ended. On a 116,313-cell dataset, a merge while Data Assessment opened
+  took the server to 99.5% of a 6 GB limit. The merge now reserves that memory while it runs, hands it back
+  when it ends, and is refused with a clear message before anything changes when it cannot fit.
 
 ## [0.87.0] - 2026-11-28
 

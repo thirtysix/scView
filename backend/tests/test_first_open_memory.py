@@ -306,6 +306,60 @@ async def test_markers_that_cannot_fit_are_refused_before_they_run(client, datas
     assert detail.startswith("Marker genes for 'Celltype' on x name") and "2.0 GB" in detail
 
 
+def _three_types(n: int = 400, g: int = 80) -> ad.AnnData:
+    a = _counts(n=n, g=g)
+    a.obs["Celltype"] = pd.Categorical(np.array(["A", "B", "C"])[np.arange(n) % 3])
+    return a
+
+
+async def test_a_merging_rename_holds_its_markers_estimate(client, dataset_manager, tmp_data_dir, monkeypatch):
+    """A merge works the column's markers out again: 0.5 GB on a 39,934-cell dataset, unheld
+    (QA round 9: Data Assessment and a merge together reached 99.5% of a 6 GB limit)."""
+    _register(Path(tmp_data_dir), "x", _three_types())
+    await dataset_manager.get_or_load_dataset("x")
+    _budget(monkeypatch, free_gb=6.0)
+    r = await client.get(f"{API}/datasets/x/markers?format=json&groupby_column=Celltype")
+    assert r.status_code == 200, r.text
+    held = _spy(monkeypatch, dataset_manager)
+    need = preflight.markers_need(dataset_manager.get_dataset("x"), 2)
+    r = await client.post(f"{API}/datasets/x/metadata/Celltype/rename", json={"old": "C", "new": "B"})
+    assert r.status_code == 200, r.text
+    assert (need, "Marker genes for 'Celltype' after the merge on x name") in held, held
+    assert dataset_manager._reads == {}
+    from scview.core.uns_keys import markers_key
+
+    rgg = dataset_manager.get_dataset("x").adata.uns[markers_key("Celltype")]
+    assert sorted(rgg["names"].dtype.names) == ["A", "B"]
+
+
+async def test_a_new_name_alone_holds_nothing(client, dataset_manager, tmp_data_dir, monkeypatch):
+    _register(Path(tmp_data_dir), "x", _three_types())
+    await dataset_manager.get_or_load_dataset("x")
+    _budget(monkeypatch, free_gb=6.0)
+    r = await client.get(f"{API}/datasets/x/markers?format=json&groupby_column=Celltype")
+    assert r.status_code == 200, r.text
+    held = _spy(monkeypatch, dataset_manager)
+    r = await client.post(f"{API}/datasets/x/metadata/Celltype/rename", json={"old": "C", "new": "D"})
+    assert r.status_code == 200, r.text
+    assert [n for n, _ in held if n] == []
+
+
+async def test_a_merge_that_cannot_fit_is_refused_before_anything_changes(client, dataset_manager,
+                                                                          tmp_data_dir, monkeypatch):
+    _register(Path(tmp_data_dir), "x", _three_types())
+    await dataset_manager.get_or_load_dataset("x")
+    _budget(monkeypatch, free_gb=6.0)
+    r = await client.get(f"{API}/datasets/x/markers?format=json&groupby_column=Celltype")
+    assert r.status_code == 200, r.text
+    _budget(monkeypatch, free_gb=0.5)
+    monkeypatch.setattr(preflight, "markers_need", lambda *_a: 2 * GB)
+    r = await client.post(f"{API}/datasets/x/metadata/Celltype/rename", json={"old": "C", "new": "B"})
+    assert r.status_code == 507, r.text
+    detail = r.json()["detail"]
+    assert detail.startswith("Marker genes for 'Celltype' after the merge on x name") and "2.0 GB" in detail
+    assert list(dataset_manager.get_dataset("x").adata.obs["Celltype"].cat.categories) == ["A", "B", "C"]
+
+
 def test_markers_need_on_log_values_has_no_copy():
     a = _counts(n=300, g=40)
     a.raw = a.copy()
