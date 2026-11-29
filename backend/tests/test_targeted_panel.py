@@ -423,6 +423,16 @@ def _client(adata) -> TestClient:
         async def get_or_load_dataset(self, _):
             return _Adaptor(adata)
 
+        # scoring holds its estimate in the memory budget and names the dataset
+        def dataset_name(self, dataset_id):
+            return dataset_id
+
+        async def reserve(self, *_a, **_k):
+            return None
+
+        def hold_read(self, *_a, **_k):
+            return lambda: None
+
     app = FastAPI()
     app.include_router(genesets.router, prefix="/api/v1")
     app.dependency_overrides[get_dataset_manager] = lambda: DM()
