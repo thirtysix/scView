@@ -613,6 +613,10 @@ async def test_an_audit_of_a_backed_dataset_reads_rows_and_holds_until_it_ends(c
     assert r.status_code == 200, r.text
     assert "event: result" in r.text and "event: error" not in r.text
     assert held == [2 * GB]  # the test's rows and pseudobulk's together
+    for _ in range(100):  # let go once its memory has been given back, in a worker thread
+        if not dataset_manager._reads:
+            break
+        await asyncio.sleep(0.05)
     assert dataset_manager._reads == {} and not dataset_manager._reading
     _needs(monkeypatch, 100.0)
     monkeypatch.setattr("scview.core.dataset_manager.REFUSAL_WAIT_SECONDS", 1)
