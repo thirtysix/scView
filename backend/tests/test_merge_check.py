@@ -363,3 +363,51 @@ async def test_endpoint_explains_a_dataset_without_clusters(client, dataset_mana
     assert info["available"] is False and "no clustering" in info["reason"]
     r = await client.post(f"{API}/datasets/{did}/clustering/merge-check", json={})
     assert r.status_code == 400
+
+
+def _split_whole(counts, theta, rng, epsilon=mc.EPSILON):
+    """``split_counts`` as it was before it worked in blocks (v0.87): the reference."""
+    M = sp.csr_matrix(counts, dtype=np.float64, copy=True)
+    M.sum_duplicates()
+    x = np.rint(M.data).astype(np.int64)
+    t = theta[M.indices]
+    p = np.full(x.size, epsilon)
+    nb = t < mc.THETA_MAX
+    p[nb] = rng.beta(epsilon * t[nb], (1 - epsilon) * t[nb])
+    train = rng.binomial(x, p).astype(np.float32)
+    test = (x - train).astype(np.float32)
+    a = sp.csr_matrix((train, M.indices.copy(), M.indptr.copy()), shape=M.shape)
+    b = sp.csr_matrix((test, M.indices, M.indptr), shape=M.shape)
+    a.eliminate_zeros()
+    b.eliminate_zeros()
+    return a, b
+
+
+@pytest.mark.parametrize("block", [1, 7, 1000, 10**9])
+@pytest.mark.parametrize("fmt", ["csr", "csc", "dense", "duplicates"])
+def test_split_in_blocks_equals_the_split_in_one_pass(block, fmt):
+    rng = np.random.default_rng(3)
+    X = sp.random(300, 40, density=0.3, random_state=4, format="csr", dtype=np.float32)
+    X.data = rng.poisson(6, X.nnz).astype(np.float32) + 1
+    theta = np.where(np.arange(40) % 3 == 0, mc.THETA_MAX, rng.uniform(0.05, 50, 40))
+    if fmt == "csc":
+        X = X.tocsc()
+    elif fmt == "dense":
+        X = X.toarray()
+    elif fmt == "duplicates":
+        # each row's first entry stored twice: CSR arrays with a repeated column
+        rows = np.repeat(np.arange(X.shape[0]), np.diff(X.indptr))
+        first = X.indptr[:-1][np.diff(X.indptr) > 0]
+        order = np.argsort(np.r_[rows, rows[first]], kind="stable")
+        data, cols = np.r_[X.data, X.data[first]][order], np.r_[X.indices, X.indices[first]][order]
+        indptr = np.r_[0, np.cumsum(np.bincount(np.r_[rows, rows[first]], minlength=X.shape[0]))]
+        X = sp.csr_matrix((data, cols, indptr), shape=X.shape)
+        assert not X.has_canonical_format
+    before = X.copy()
+    a0, b0 = _split_whole(X, theta, np.random.default_rng(11))
+    a1, b1 = mc.split_counts(X, theta, np.random.default_rng(11), block=block)
+    for old, new in ((a0, a1), (b0, b1)):
+        assert new.dtype == np.float32 and (old != new).nnz == 0
+        assert np.array_equal(old.indptr, new.indptr) and np.array_equal(old.indices, new.indices)
+        assert np.array_equal(old.data, new.data)
+    assert (sp.csr_matrix(before) != sp.csr_matrix(X)).nnz == 0  # the counts are left as they were
