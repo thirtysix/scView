@@ -649,6 +649,15 @@ def _stage_key(adata, p: Plan) -> str:
     return h.hexdigest()
 
 
+def memory_need(adata, p: Plan) -> int:
+    """Estimated peak of the merge check in bytes (``hvg_sensitivity.recluster_need``: the
+    split's two halves and the training half's re-clustering); 0 when its tests are kept
+    from an earlier run (nothing is computed again)."""
+    if _stage_key(adata, p) in _stages:
+        return 0
+    return hs.recluster_need(adata, p.rec.n_top_genes)
+
+
 # ---------------------------------------------------------------------------
 # The run
 # ---------------------------------------------------------------------------

@@ -18,6 +18,15 @@ All notable changes to scView are documented here. The format is based on
   asked for, and kept after the rename ended. On a 116,313-cell dataset, a merge while Data Assessment opened
   took the server to 99.5% of a 6 GB limit. The merge now reserves that memory while it runs, hands it back
   when it ends, and is refused with a clear message before anything changes when it cannot fit.
+- The count-split marker check, the merge check and the variable-gene check reserved no memory. On a
+  39,934-cell dataset (102 million stored values) the count-split check took 6.2 GB beside the dataset, and that
+  one request stopped a server with an 8 GB limit. All three now reserve an estimate before they start (within
+  7 to 19% above what was measured on two datasets), wait or are refused with a clear message when it cannot
+  fit, and hold it until they end.
+- Count splitting itself (the count-split check and the merge check) now works through the counts in blocks,
+  with the same random draws and so the same two halves: the count-split check's peak fell from 6.2 to 3.1 GB
+  on that dataset, the merge check's from 5.9 to 3.0 GB.
+- The DE audit kept memory after it ended (0.9 GB after one audit of a 39,934-cell dataset). It hands it back now.
 
 ## [0.87.0] - 2026-11-28
 

@@ -1437,7 +1437,8 @@ async def differential_expression_audit(
             yield sse("error", {"error": "A DE audit is already running on this dataset."})
             return
         _audit_running.add(dataset_id)
-        release = dm.hold_read(dataset_id, need, what) if need else (lambda: None)
+        # ``hold``: the memory is given back when the audit ends (0.88 GiB stayed held after one).
+        release = working_copy.hold(dm, dataset_id, need, what)
         stop = threading.Event()
         gen = None
         pending: asyncio.Future | None = None

@@ -305,6 +305,18 @@ def cached(adata, p: mc.Plan) -> _Stage | None:
         return s
 
 
+# The ordinary markers are also tested, on a normalised copy of all the counts: a little over
+# the merge check's peak (measured 2026-11-29, notes section 6).
+SPLIT_MARKERS_BYTES_PER_VALUE = hs.RECLUSTER_BYTES_PER_VALUE + 2
+
+
+def memory_need(adata, p: mc.Plan) -> int:
+    """Estimated peak of the count-split check in bytes; 0 when its result is kept."""
+    if cached(adata, p) is not None:
+        return 0
+    return hs.recluster_need(adata, p.rec.n_top_genes, SPLIT_MARKERS_BYTES_PER_VALUE)
+
+
 def iter_split_markers(adata, p: mc.Plan, stop: Callable[[], bool] | None = None) -> Iterator[dict[str, Any]]:
     """Split, re-cluster the training half, test on the test half, compare with
     the ordinary markers. Yields a header, ``{"step": ...}`` items, then the
