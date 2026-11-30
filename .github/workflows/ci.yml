@@ -30,7 +30,7 @@ jobs:
       - name: Install
         run: uv pip install --system -e ".[dev]"
       - name: Ruff
-        run: ruff check src/
+        run: ruff check src/ tests/
       - name: Tests
         # One pytest worker per core (pytest-xdist); BLAS and numba kept to one thread each, or
         # the workers oversubscribe the runner (4.8k tests: ~20 min serial, ~6 min on 4 workers).

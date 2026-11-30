@@ -330,24 +330,49 @@ def estimate_overdispersion(counts, rng: np.random.Generator) -> tuple[np.ndarra
     return theta, info
 
 
-def split_counts(counts, theta: np.ndarray, rng: np.random.Generator, epsilon: float = EPSILON
-                 ) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+SPLIT_BLOCK = 4_000_000  # stored values split at a time
+
+
+def split_counts(counts, theta: np.ndarray, rng: np.random.Generator, epsilon: float = EPSILON,
+                 block: int = SPLIT_BLOCK) -> tuple[sp.csr_matrix, sp.csr_matrix]:
     """Negative binomial count splitting (Neufeld et al. 2024, Algorithm 2, two
     folds): each count X goes to the training half as Binomial(X, p), p drawn from
     Beta(epsilon * theta, (1 - epsilon) * theta) for its gene; the rest is the
-    test half. theta = THETA_MAX is Poisson splitting (p = epsilon)."""
-    M = sp.csr_matrix(counts, dtype=np.float64, copy=True)
-    M.sum_duplicates()
-    x = np.rint(M.data).astype(np.int64)
-    t = theta[M.indices]
-    p = np.full(x.size, epsilon)
-    nb = t < THETA_MAX
-    p[nb] = rng.beta(epsilon * t[nb], (1 - epsilon) * t[nb])
-    train = rng.binomial(x, p).astype(np.float32)
-    test = (x - train).astype(np.float32)
+    test half. theta = THETA_MAX is Poisson splitting (p = epsilon).
+
+    In blocks of ``block`` stored values, with the draws in the order one pass over all of
+    them makes (every Beta, then every Binomial), so the halves do not depend on ``block``.
+    Whole, the working arrays came to about 60 bytes per stored value beside the counts
+    (6.2 GB for 102M values); now the two halves and the Beta draws, about 24."""
+    M = counts if sp.isspmatrix_csr(counts) and counts.has_canonical_format else None
+    if M is None:
+        M = sp.csr_matrix(counts, copy=True)
+        M.sum_duplicates()
+    nnz = int(M.nnz)
+    spans = [(i, min(i + block, nnz)) for i in range(0, nnz, block)]
+    p_nb = []  # the Beta draws, for the stored values of overdispersed genes, in order
+    for i, j in spans:
+        t = theta[M.indices[i:j]]
+        t = t[t < THETA_MAX]
+        p_nb.append(rng.beta(epsilon * t, (1 - epsilon) * t))
+    p_nb = np.concatenate(p_nb) if p_nb else np.empty(0)
+    train = np.empty(nnz, dtype=np.float32)
+    test = np.empty(nnz, dtype=np.float32)
+    at = 0
+    for i, j in spans:
+        x = np.rint(M.data[i:j]).astype(np.int64)
+        nb = theta[M.indices[i:j]] < THETA_MAX
+        p = np.full(j - i, epsilon)
+        n = int(nb.sum())
+        p[nb] = p_nb[at:at + n]
+        at += n
+        tr = rng.binomial(x, p)
+        train[i:j] = tr
+        test[i:j] = x - tr
+    del p_nb
     shape = M.shape
     a = sp.csr_matrix((train, M.indices.copy(), M.indptr.copy()), shape=shape)
-    b = sp.csr_matrix((test, M.indices, M.indptr), shape=shape)
+    b = sp.csr_matrix((test, M.indices.copy(), M.indptr.copy()), shape=shape)
     a.eliminate_zeros()
     b.eliminate_zeros()
     return a, b
@@ -622,6 +647,15 @@ def _stage_key(adata, p: Plan) -> str:
     h.update(np.ascontiguousarray(p.codes).tobytes())
     h.update("\x00".join(p.names).encode())
     return h.hexdigest()
+
+
+def memory_need(adata, p: Plan) -> int:
+    """Estimated peak of the merge check in bytes (``hvg_sensitivity.recluster_need``: the
+    split's two halves and the training half's re-clustering); 0 when its tests are kept
+    from an earlier run (nothing is computed again)."""
+    if _stage_key(adata, p) in _stages:
+        return 0
+    return hs.recluster_need(adata, p.rec.n_top_genes)
 
 
 # ---------------------------------------------------------------------------

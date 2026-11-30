@@ -171,12 +171,17 @@ async def run_cnv(
         raise HTTPException(status_code=400, detail=str(exc))
     fingerprint = await asyncio.to_thread(adaptor.cells_fingerprint)
     del adata, adaptor
+    # Its estimate is reserved here (a 507 before the stream) and held while it runs.
+    need = preflight.cnv_need(plan.n_cells, len(plan.genes), int(plan.W.shape[1]))
+    what = working_copy.subject(dm, dataset_id, need, "Copy number inference")
+    await dm.reserve(dataset_id, need, what=what, strict=True)
 
     async def events():
         if dataset_id in _running:  # another request started between the check and here
             yield _sse("error", {"error": "Copy number is already running on this dataset."})
             return
         _running.add(dataset_id)
+        release = working_copy.hold(dm, dataset_id, need, what)
         stop = threading.Event()
         watchdog = RunWatchdog()
         control = RunControl(watchdog=watchdog, before_step=None)
@@ -194,6 +199,7 @@ async def run_cnv(
                 fut.exception()  # retrieved: a stopped run is not an error
             gen.close()
             watchdog.stop()
+            release()
             _running.discard(dataset_id)
 
         try:

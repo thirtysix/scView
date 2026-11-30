@@ -1,5 +1,7 @@
 """Metadata endpoints – obs column info, values, and summaries."""
 
+import asyncio
+import logging
 from typing import Literal
 
 import numpy as np
@@ -10,13 +12,14 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from scview.dependencies import get_dataset_manager
-from scview.core import category_order, cell_ontology, label_qualifiers, large_layout
+from scview.core import category_order, cell_ontology, label_qualifiers, large_layout, preflight, working_copy
 from scview.core.dataset_manager import DatasetManager
 from scview.core.arrow_serializer import series_to_arrow_ipc
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.core.uns_keys import enrichment_key, markers_key
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 ARROW_CONTENT_TYPE = "application/vnd.apache.arrow.stream"
 
@@ -234,6 +237,26 @@ def _rename_is_labels_only(adaptor, column: str, old: str, new: str) -> bool:
     return old in cats and new not in cats and label_qualifiers.read(adata, column) is None
 
 
+def _merge_markers_need(adaptor, column: str, old: str, new: str) -> int:
+    """Memory a rename that merges two categories adds by working the column's markers out
+    again (``preflight.markers_need``, as the markers route holds); 0 for a new name alone,
+    a column with no markers, or a large dataset (its markers go and are computed later).
+    Unheld, the merge added 0.5 GB on a 39,934-cell dataset in memory beside whatever the
+    page had asked for (QA round 9: Data Assessment and a merge reached 99.5% of 6 GB)."""
+    try:
+        adata = adaptor.adata
+        if getattr(adaptor, "is_large", False) or column not in adata.obs.columns:
+            return 0
+        col = adata.obs[column]
+        cats = list(col.cat.categories) if col.dtype.name == "category" else list(pd.unique(col.dropna()))
+        if old not in cats or new not in cats or new == old or not _marker_keys(adata, column):
+            return 0
+        return preflight.markers_need(adaptor, len(cats) - 1)
+    except Exception as e:  # never block the rename on its estimate
+        logger.warning("No memory estimate for the markers of '%s' after a merge: %s", column, e)
+        return 0
+
+
 class RenameCategoryBody(BaseModel):
     old: str
     new: str
@@ -295,14 +318,23 @@ async def rename_obs_category(
             save_edit(adaptor, adata, output_path, before,
                       uns_removed=[k for k in had if k not in adata.uns])
 
-        try:
-            # Markers may be recomputed on a merge: seconds, so in a worker thread.
-            await held.run(_run)
-        except HTTPException:
-            raise  # raised before anything changed
-        except Exception as exc:
-            dm.evict(dataset_id)  # may hold a rename that was never saved
-            raise HTTPException(status_code=500, detail=f"Could not save the rename: {exc!s}")
+        # A merge works the column's markers out again: held in the memory budget while it
+        # runs (a backed dataset's read-in is held by ``edit_room``), a 507 before anything
+        # changed when it cannot fit.
+        need = await asyncio.to_thread(_merge_markers_need, adaptor, column, body.old, new)
+        if need:
+            logger.info("Marker genes for '%s' after a merge (%s): holding %.2f GB while they run",
+                        column, dataset_id, need / 1024**3)
+        what = working_copy.subject(dm, dataset_id, need, f"Marker genes for '{column}' after the merge")
+        async with working_copy.reading(dm, dataset_id, need, what) as read:
+            try:
+                # Markers may be recomputed on a merge: seconds, so in a worker thread.
+                await read.run_with(held, _run)
+            except HTTPException:
+                raise  # raised before anything changed
+            except Exception as exc:
+                dm.evict(dataset_id)  # may hold a rename that was never saved
+                raise HTTPException(status_code=500, detail=f"Could not save the rename: {exc!s}")
         if backed:
             dm.evict(dataset_id)
             await dm.load_dataset(dataset_id)

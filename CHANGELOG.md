@@ -6,6 +6,36 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-11-30
+
+Memory fixes: checks and scores that reserved no memory, one of which could stop the server on its own.
+
+### Fixed
+- "New dataset..." from chosen cells, and the batch-mixing score of a joint dataset, could work on the copy of
+  the dataset from before a run or edit that finished while they waited for it. Both now take the dataset
+  again once the wait is over. The other 49 places that edit a dataset already did; a test now checks all of
+  them.
+- A run that was refused (large-dataset mode needs a yes, or no memory) was written to the server log as an
+  error with a traceback. It is one information line now.
+- Renaming a category to a name the column already has (a merge) works the column's marker genes out again,
+  and that memory was not reserved: 0.3 to 0.5 GB on a 39,934-cell dataset, beside whatever else the page had
+  asked for, and kept after the rename ended. On a 116,313-cell dataset, a merge while Data Assessment opened
+  took the server to 99.5% of a 6 GB limit. The merge now reserves that memory while it runs, hands it back
+  when it ends, and is refused with a clear message before anything changes when it cannot fit.
+- The count-split marker check, the merge check and the variable-gene check reserved no memory. On a
+  39,934-cell dataset (102 million stored values) the count-split check took 6.2 GB beside the dataset, and that
+  one request stopped a server with an 8 GB limit. All three now reserve an estimate before they start (within
+  7 to 19% above what was measured on two datasets), wait or are refused with a clear message when it cannot
+  fit, and hold it until they end.
+- Count splitting itself (the count-split check and the merge check) now works through the counts in blocks,
+  with the same random draws and so the same two halves: the count-split check's peak fell from 6.2 to 3.1 GB
+  on that dataset, the merge check's from 5.9 to 3.0 GB.
+- The DE audit kept memory after it ended (0.9 GB after one audit of a 39,934-cell dataset). It hands it back now.
+- Scoring a gene set on a dataset held in memory reserved nothing: 1.5 GB for 20 genes on a 39,934-cell dataset
+  with the default method, 0.8 GB with AUCell, 1.0 GB with ssGSEA, 1.8 GB for the comparison of methods. Each
+  now reserves an estimate while it runs and is refused with a clear message when it cannot fit. Copy-number
+  inference reserves its estimate the same way (0.9 GB on that dataset).
+
 ## [0.87.0] - 2026-11-28
 
 Fixes for datasets kept on disk (files over 2 GB) and datasets run in large-dataset mode: views that read the

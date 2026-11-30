@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from scview.core import merge_check as mc
 from scview.core import split_markers as sm
+from scview.core import working_copy
 from scview.core.dataset_manager import DatasetManager
 from scview.core.sse import keepalive
 from scview.dependencies import get_dataset_manager
@@ -94,6 +95,13 @@ async def run_split_markers(
         raise HTTPException(status_code=422, detail=str(exc))
     if dataset_id in _running:
         raise HTTPException(status_code=409, detail="A count-split check is already running on this dataset.")
+    # Its memory is reserved here (a 507 before the stream starts) and held once the stream
+    # starts, until its last thread has ended: unheld, one check took 6 GB beside the dataset
+    # and stopped an 8 GB server.
+    need = await asyncio.to_thread(sm.memory_need, adata, p)
+    what = working_copy.subject(dm, dataset_id, need, "The count-split check")
+    if need:
+        await dm.reserve(dataset_id, need, what=what, strict=True)
 
     async def events():
         if dataset_id in _running:  # another request started between the check and here
@@ -101,6 +109,7 @@ async def run_split_markers(
             return
         _running.add(dataset_id)
         stop = threading.Event()
+        release = working_copy.hold(dm, dataset_id, need, what)
         gen = sm.iter_split_markers(adata, p, stop=stop.is_set)
         pending: asyncio.Future | None = None
 
@@ -108,6 +117,7 @@ async def run_split_markers(
             if fut is not None and not fut.cancelled():
                 fut.exception()  # retrieved: a cancelled run is not an error
             gen.close()
+            release()
             _running.discard(dataset_id)
 
         try:

@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import sys
 import types
-from pathlib import Path
 
 import anndata as ad
 import numpy as np
@@ -22,7 +21,6 @@ import scipy.sparse as sp
 
 from scview.config import Settings
 from scview.core import chunked, large_run, provenance
-from scview.core import marker_randomness as MR
 from scview.core import pipeline as P
 from scview.core.pipeline import PipelineParams, run_pipeline
 

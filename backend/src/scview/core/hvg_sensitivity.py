@@ -380,6 +380,42 @@ def _counts(adata):
         return None, None
 
 
+# Memory a re-clustering from the counts adds to the dataset as held: copies of the counts
+# (the dataset's own genes cut from .raw, the normalised log, a split's halves) per stored
+# value, and the scaled variable genes and their PCs per cell and variable gene. Fitted
+# 2026-11-29 on two datasets in memory (39,934 x 24,551 with 102M values; 39,176 x 35,469 with
+# 77M; 2,000 variable genes): the merge check +2.93 / +2.53 GiB, the variable-gene check
+# +3.12 / +2.72, the count-split check +3.02 / +2.81 (research/v088/notes.md section 6).
+# The line through them is 17.2 bytes a value and 16.5 a cell and gene; these say 7-19% more.
+RECLUSTER_BYTES_PER_VALUE = 20
+RECLUSTER_BYTES_PER_CELL_GENE = 20
+
+
+def recluster_need(adata, n_top_genes: int, per_value: int = RECLUSTER_BYTES_PER_VALUE) -> int:
+    """Estimated peak, in bytes, of one re-clustering of ``adata`` from its counts with
+    ``n_top_genes`` variable genes (the settings run one after the other); 0 when the dataset
+    keeps no counts (the check refuses it). Reads no matrix."""
+    try:
+        counts, _ = normalization.find_counts(adata, read_only=True)
+    except ValueError:
+        return 0
+    n_cells, n_genes = (int(x) for x in counts.shape)
+    if sp.issparse(counts):
+        nnz = int(counts.nnz)
+    elif hasattr(counts, "group"):  # a sparse matrix on disk (a backed dataset)
+        nnz = int(counts.group["data"].shape[0])
+    else:
+        nnz = n_cells * n_genes
+    return int(nnz * per_value + n_cells * min(int(n_top_genes), n_genes) * RECLUSTER_BYTES_PER_CELL_GENE)
+
+
+def memory_need(adata, settings: list, rec) -> int:
+    """Estimated peak of the variable-gene check over ``settings`` (``recluster_need`` of the
+    largest: the settings run one after the other)."""
+    tops = [int(s.n_top_genes) for s in settings] + [int(rec.n_top_genes)]
+    return recluster_need(adata, max(tops))
+
+
 def flavors_available(adata) -> dict[str, str | None]:
     """Each flavour, and why it can't run on this dataset (None when it can)."""
     counts, _ = _counts(adata)
