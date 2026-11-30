@@ -6,6 +6,10 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.88.0] - 2026-11-30
+
+Memory fixes: checks and scores that reserved no memory, one of which could stop the server on its own.
+
 ### Fixed
 - "New dataset..." from chosen cells, and the batch-mixing score of a joint dataset, could work on the copy of
   the dataset from before a run or edit that finished while they waited for it. Both now take the dataset
