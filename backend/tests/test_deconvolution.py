@@ -735,3 +735,45 @@ def test_weighted_sums_float32_holds_one_block_not_a_copy():
     assert out.sum() == n * per_row
     assert whole > 30 * 2**20  # 4M values as float64
     assert peak < whole / 3, (peak, whole)  # blocks of 200k values
+
+
+@pytest.mark.parametrize("layout", ["raw_csr", "raw_csc", "x_csr", "x_dense"])
+def test_weighted_sums_of_a_matrix_on_disk(tmp_path, monkeypatch, layout):
+    """A backed dataset's ``.raw.X`` / X is anndata's on-disk matrix: before 0.89 it went to
+    numpy whole and the product failed (the self-check was a 500)."""
+    from scview.core import deconvolution as dc
+
+    M, W = _counts_and_weights(2)
+    W = sp.csr_matrix(W[:, :M.shape[0]])
+    W[:, 200:400] = 0  # a span with no used cell: not read
+    W.eliminate_zeros()
+    want = (W @ M.astype(np.float64)).toarray()
+    obs = pd.DataFrame(index=[f"c{i}" for i in range(M.shape[0])])
+    var = pd.DataFrame(index=[f"G{i}" for i in range(M.shape[1])])
+    stored = {"raw_csr": M, "raw_csc": M.tocsc(), "x_csr": M, "x_dense": M.toarray()}[layout]
+    a = ad.AnnData(X=stored if layout.startswith("x") else np.log1p(M.toarray()), obs=obs, var=var)
+    if layout.startswith("raw"):
+        a.raw = ad.AnnData(X=stored, obs=obs, var=var)
+    path = tmp_path / "d.h5ad"
+    a.write_h5ad(path)
+    b = ad.read_h5ad(path, backed="r")
+    try:
+        disk = b.raw.X if layout.startswith("raw") else b.X
+        assert not sp.issparse(disk) and not isinstance(disk, np.ndarray)
+        for block in (1, 37, 10**9):
+            monkeypatch.setattr(dc, "PRODUCT_BLOCK_VALUES", block)
+            np.testing.assert_array_equal(dc.weighted_sums(disk, W), want)
+    finally:
+        b.file.close()
+
+
+def test_self_check_on_a_backed_dataset_equals_in_memory(tmp_path):
+    a, _, _ = synthetic(n_donors=4, sd_noisy=0.8, seed=5)
+    want = dc.check(a, celltype_column="cell_type", donor_column="donor", n_mixtures=4, seed=1)
+    a.write_h5ad(tmp_path / "s.h5ad")
+    b = ad.read_h5ad(tmp_path / "s.h5ad", backed="r")
+    try:
+        got = dc.check(b, celltype_column="cell_type", donor_column="donor", n_mixtures=4, seed=1)
+    finally:
+        b.file.close()
+    pd.testing.assert_frame_equal(got.points, want.points)
