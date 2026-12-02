@@ -141,9 +141,33 @@ def _excluded(name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# Stored values per row block when an in-memory matrix is not float64. In one product
+# scipy casts the WHOLE matrix to float64 first: a float32 counts layer of 65.7M values
+# (Papalexi, 19,249 cells) took a 0.5 GB copy on each call, with no memory reserved.
+PRODUCT_BLOCK_VALUES = 4_000_000
+
+
+def _row_spans(M, n_rows: int):
+    """(start, stop) row spans of about ``PRODUCT_BLOCK_VALUES`` stored values each."""
+    if sp.issparse(M):
+        indptr = np.asarray(M.indptr)
+        start = 0
+        while start < n_rows:
+            stop = int(np.searchsorted(indptr, indptr[start] + PRODUCT_BLOCK_VALUES, side="right")) - 1
+            stop = min(n_rows, max(stop, start + 1))
+            yield start, stop
+            start = stop
+    else:
+        step = max(1, PRODUCT_BLOCK_VALUES // max(1, M.shape[1]))
+        for start in range(0, n_rows, step):
+            yield start, min(n_rows, start + step)
+
+
 def weighted_sums(M, W: sp.csr_matrix) -> np.ndarray:
     """``W @ M`` (k x genes) for a cells x genes matrix in memory or on disk
-    (a large dataset's counts, read by row blocks)."""
+    (a large dataset's counts, read by row blocks). An in-memory CSR or dense matrix
+    that is not float64 is multiplied a row block at a time, so only one block is ever
+    held as float64."""
     W = sp.csr_matrix(W)
     if hasattr(M, "row_blocks"):
         out = np.zeros((W.shape[0], M.shape[1]), dtype=np.float64)
@@ -153,7 +177,21 @@ def weighted_sums(M, W: sp.csr_matrix) -> np.ndarray:
             if part.nnz:
                 out += np.asarray((sp.csr_matrix(part) @ sp.csr_matrix(block)).toarray(), dtype=np.float64)
         return out
-    prod = W @ (M if sp.issparse(M) else np.asarray(M))
+    dense = not sp.issparse(M)
+    if dense:
+        M = np.asarray(M)
+    if M.dtype != np.float64 and (dense or M.format == "csr"):
+        out = np.zeros((W.shape[0], M.shape[1]), dtype=np.float64)
+        Wc = sp.csc_matrix(W)
+        for start, stop in _row_spans(M, M.shape[0]):
+            part = Wc[:, start:stop]
+            if not part.nnz:
+                continue
+            block = M[start:stop].astype(np.float64)
+            prod = sp.csr_matrix(part) @ block
+            out += prod.toarray() if sp.issparse(prod) else np.asarray(prod)
+        return out
+    prod = W @ M
     return np.asarray(prod.toarray() if sp.issparse(prod) else prod, dtype=np.float64)
 
 
