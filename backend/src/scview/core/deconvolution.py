@@ -147,22 +147,6 @@ def _excluded(name: str) -> bool:
 PRODUCT_BLOCK_VALUES = 4_000_000
 
 
-def _row_spans(M, n_rows: int):
-    """(start, stop) row spans of about ``PRODUCT_BLOCK_VALUES`` stored values each."""
-    if sp.issparse(M):
-        indptr = np.asarray(M.indptr)
-        start = 0
-        while start < n_rows:
-            stop = int(np.searchsorted(indptr, indptr[start] + PRODUCT_BLOCK_VALUES, side="right")) - 1
-            stop = min(n_rows, max(stop, start + 1))
-            yield start, stop
-            start = stop
-    else:
-        step = max(1, PRODUCT_BLOCK_VALUES // max(1, M.shape[1]))
-        for start in range(0, n_rows, step):
-            yield start, min(n_rows, start + step)
-
-
 def _stored_values(M) -> int:
     """Values stored in an on-disk matrix (anndata's backed sparse dataset: its data
     array's length, read from the file header); every cell x gene when it cannot say."""
@@ -221,21 +205,9 @@ def weighted_sums(M, W: sp.csr_matrix) -> np.ndarray:
             if part.nnz:
                 out += np.asarray((sp.csr_matrix(part) @ sp.csr_matrix(block)).toarray(), dtype=np.float64)
         return out
-    dense = not sp.issparse(M)
-    if dense:
-        M = np.asarray(M)
-    if M.dtype != np.float64 and (dense or M.format == "csr"):
-        out = np.zeros((W.shape[0], M.shape[1]), dtype=np.float64)
-        Wc = sp.csc_matrix(W)
-        for start, stop in _row_spans(M, M.shape[0]):
-            part = Wc[:, start:stop]
-            if not part.nnz:
-                continue
-            block = M[start:stop].astype(np.float64)
-            prod = sp.csr_matrix(part) @ block
-            out += prod.toarray() if sp.issparse(prod) else np.asarray(prod)
-        return out
-    prod = W @ M
+    from scview.core.sparse_sums import left_product
+
+    prod = left_product(W, M, PRODUCT_BLOCK_VALUES)
     return np.asarray(prod.toarray() if sp.issparse(prod) else prod, dtype=np.float64)
 
 

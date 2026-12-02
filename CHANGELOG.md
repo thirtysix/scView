@@ -13,6 +13,10 @@ All notable changes to scView are documented here. The format is based on
 - The bulk deconvolution self-check failed (an internal error) on a dataset opened from disk whose counts are
   in `.raw` or X, as a large upload that has not been run yet is. It now reads the counts in spans as they
   are stored, with the same results as in memory.
+- Per-group and per-sample sums no longer cast the whole matrix to float64 at once. This covers pseudobulk
+  DE, the pseudobulk sample QC, the sex check, the study planner and other group summaries. On a
+  19,249-cell dataset with float32 counts the peak fell from 0.5 GB to 80 MB (study planner: 1.0 GB to
+  120 MB). Results are unchanged.
 
 ## [0.88.0] - 2026-11-30
 

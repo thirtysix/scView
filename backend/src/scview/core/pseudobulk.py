@@ -244,12 +244,14 @@ def raw_counts(adata):
 
 
 def _sum_by_sample(M, codes: np.ndarray, n_samples: int) -> sp.csr_matrix:
-    """Sum the rows of ``M`` (cells x genes) into ``n_samples`` rows by ``codes``."""
+    """Sum the rows of ``M`` (cells x genes) into ``n_samples`` rows by ``codes`` (float64;
+    a float32 or integer M is never cast whole: ``sparse_sums.left_product``)."""
+    from scview.core.sparse_sums import left_product
+
     S = sp.csr_matrix(
         (np.ones(len(codes)), (codes, np.arange(len(codes)))), shape=(n_samples, len(codes))
     )
-    M = M if sp.issparse(M) else np.asarray(M)
-    return sp.csr_matrix(S @ M)
+    return sp.csr_matrix(left_product(S, M if sp.issparse(M) else np.asarray(M)))
 
 
 # Cells per read of a counts matrix on disk (a large dataset's counts file: at most
