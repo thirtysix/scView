@@ -17,6 +17,9 @@ All notable changes to scView are documented here. The format is based on
   DE, the pseudobulk sample QC, the sex check, the study planner and other group summaries. On a
   19,249-cell dataset with float32 counts the peak fell from 0.5 GB to 80 MB (study planner: 1.0 GB to
   120 MB). Results are unchanged.
+- chromVAR's memory estimate was up to 11% under what a run used, so a run could be admitted without room for
+  it. The estimate now takes the larger of the run's two phases; checked on PBMC 10k and a mouse E18 brain,
+  it is 3-6% over the largest use measured (0.79 GB said for 0.76 GB used, 0.83 GB for 0.78 GB).
 
 ## [0.88.0] - 2026-11-30
 

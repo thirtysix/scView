@@ -317,9 +317,15 @@ REPLAY_CODE = (background_peaks, deviation_kernel, Model, make_model, deviations
 
 _OPS_SECONDS = 0.92e-9  # per addition at 2 threads: PBMC 10k 591 s (98.9M values), mouse E18 240 s (41.7M)
 _PREP_SECONDS = 30.0
-_BASE_BYTES = 300 * 1024**2  # the child: numpy, scipy, h5py, numba and its compiled kernel
-_PER_DRAW_BYTES = 4 + 8 + 4 + 4  # the draws and their sort, then who drew each peak
-_PER_HIT_BYTES = 4 + 4  # the hit lists
+# The child's peak is in one of two phases, never both (tracemalloc per stage, 2026-12-02: PBMC 10k and mouse E18
+# within 3 MiB of the sums below). make_model: the draws (4 B) and, per motif hit, the hit list (4), the float64
+# weights np.repeat makes for each bincount (8) and bincount's int64 copy of the int32 indices (8). Deviations: the
+# model (who drew each peak 4 + 4, both hit lists 4 + 4, three peak pointers) and a block of counts (~48 B per value
+# read, as stored, mapped, copied for the kernel) with its deviations and z.
+_BASE_BYTES = 360 * 1024**2  # the child's interpreter, numpy, h5py, numba + kernel; the server's side of the stream
+_MODEL_DRAW_BYTES, _MODEL_HIT_BYTES = 4, 4 + 8 + 8
+_DEV_DRAW_BYTES, _DEV_HIT_BYTES, _DEV_PEAK_BYTES = 4 + 4, 4 + 4, 8 * 3
+_BLOCK_VALUE_BYTES = 48
 
 
 def estimate_seconds(nnz: int, n_iterations: int, mean_hits: float) -> float:
@@ -327,9 +333,14 @@ def estimate_seconds(nnz: int, n_iterations: int, mean_hits: float) -> float:
 
 
 def estimate_bytes(n_cells: int, n_peaks: int, n_motifs: int, n_iterations: int, mean_hits: float) -> int:
+    """Anon memory the run adds to the server's cgroup: the child's base and the larger of its two phases.
+    Measured rise 2026-12-02 (14 GB, 2 cores): PBMC 10k 0.68-0.76 GB (this says 0.79), mouse E18 0.78 GB (0.83)."""
+    draws, hits = n_peaks * n_iterations, n_peaks * mean_hits
+    model = draws * _MODEL_DRAW_BYTES + hits * _MODEL_HIT_BYTES
     block_cells = min(n_cells, 1500)
-    return int(_BASE_BYTES + n_peaks * n_iterations * _PER_DRAW_BYTES + n_peaks * mean_hits * _PER_HIT_BYTES
-               + block_cells * n_motifs * 16 + BLOCK_VALUES * 16 + THREADS * n_motifs * n_iterations * 8)
+    dev = (draws * _DEV_DRAW_BYTES + hits * _DEV_HIT_BYTES + n_peaks * _DEV_PEAK_BYTES + BLOCK_VALUES * _BLOCK_VALUE_BYTES
+           + block_cells * n_motifs * 16 + THREADS * n_motifs * n_iterations * 8)
+    return int(_BASE_BYTES + max(model, dev))
 
 
 def estimate_disk_bytes(n_cells: int, n_motifs: int) -> int:
