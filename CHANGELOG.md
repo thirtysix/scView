@@ -6,6 +6,11 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-03
+
+Memory fixes: group sums and bulk deconvolution no longer copy the whole matrix, and a fix for the
+deconvolution self-check on datasets opened from disk.
+
 ### Fixed
 - Bulk deconvolution (the self-check and a bulk run) no longer copies the whole counts matrix: a float32
   counts layer was cast to float64 in one product, with no memory set aside (0.5 GB on a 19,249-cell
