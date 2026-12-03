@@ -7,6 +7,7 @@ dataset and an 8 GB backend was killed by that one request (POST sweep, 2026-11-
 
 from __future__ import annotations
 
+import anndata as ad
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -130,3 +131,23 @@ async def test_scoring_that_cannot_fit_is_refused(client, dataset_manager, monke
     r = await client.post(f"{API}/datasets/{did}/{route}", json={"gene_set": genes, **extra})
     assert r.status_code == 507, r.text
     assert r.json()["detail"].startswith(what) and "30.0 GB" in r.json()["detail"]
+
+
+def test_score_genes_estimate_adds_the_shifted_log_on_counts():
+    """score_genes scores the shifted log of counts: that copy is counted, log values are not."""
+    from types import SimpleNamespace
+
+    from scview.api.v1 import genesets
+    from scview.core import preflight
+
+    rng = np.random.default_rng(0)
+    counts = sp.csr_matrix(rng.poisson(1.0, size=(200, 300)).astype(np.float32))
+    a = ad.AnnData(X=counts)
+    adaptor = SimpleNamespace(is_large=False, adata=a)
+    per = genesets.SCORE_BYTES_PER_VALUE["score_genes"] + preflight.SHIFTED_LOG_BYTES_PER_VALUE
+    assert genesets._scoring_need(adaptor, "score_genes") == counts.nnz * per
+    assert genesets._scoring_need(adaptor, "aucell") == counts.nnz * genesets.SCORE_BYTES_PER_VALUE["aucell"]
+    logged = ad.AnnData(X=counts.copy())
+    logged.X.data = np.log1p(logged.X.data) * 0.7
+    adaptor = SimpleNamespace(is_large=False, adata=logged)
+    assert genesets._scoring_need(adaptor, "score_genes") == counts.nnz * genesets.SCORE_BYTES_PER_VALUE["score_genes"]

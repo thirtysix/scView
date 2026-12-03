@@ -6,6 +6,13 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- Gene set scoring with score_genes (the default), the dissociation-stress score, cell-cycle scoring and the
+  built-in marker-set scores no longer copy the whole expression matrix. scanpy copied it twice to average
+  each gene; scView now takes the same averages straight from the matrix. On a 44,721-cell dataset (43M
+  stored values) scoring 20 genes peaked at 25 MB instead of 657 MB. Scores are bit for bit the same as
+  scanpy's, and the memory set aside for a scoring request is lowered to match.
+
 ## [0.89.0] - 2026-12-03
 
 Memory fixes: group sums and bulk deconvolution no longer copy the whole matrix, and a fix for the
