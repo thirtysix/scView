@@ -90,6 +90,22 @@ def graph_umap_seconds(n_cells: int, metric: str = "euclidean", exact_below: int
     return secs + import_seconds() if secs else 0.0
 
 
+# Memory the same compile and import add to the process, once (anon rise of a route's first run
+# in a fresh backend minus its second, 2 CPUs, 2026-12-03): WNN 375-397 MiB (PBMC multiome, E18,
+# PBMC CITE; no search of its own to compile), the ATAC run (cosine search) 570-664 MiB on PBMC
+# multiome re-runs; the ATAC run after the pipeline's euclidean graph rose 175 MiB more than a warm one.
+LIBRARY_BYTES = 450 * 1024**2
+OTHER_METRIC_BYTES = 200 * 1024**2
+
+
+def library_bytes(metric: str | None = None) -> int:
+    """The import and compile memory still to come before a neighbour graph and UMAP:
+    ``LIBRARY_BYTES`` until umap-learn's graph code is compiled here, plus ``OTHER_METRIC_BYTES``
+    while the pynndescent search for ``metric`` (if the work searches) is not."""
+    search = OTHER_METRIC_BYTES if metric is not None and metric not in search_metrics() else 0
+    return search + (0 if graph_compiled() else LIBRARY_BYTES)
+
+
 def layout_compiled() -> bool:
     """umap-learn's layout (one epoch of the embedding's optimisation)."""
     return _compiled("umap.layouts", "_nb_optimize_layout_euclidean_single_epoch")

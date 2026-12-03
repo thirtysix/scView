@@ -235,9 +235,9 @@ def _score_genes(adata, genes_found: list[str], gene_set: list[str], score_key: 
     file's ``.raw`` often holds the raw COUNTS (CELLxGENE), and scores of counts follow
     depth (Liu 2021: a maximum of 31 on data whose log values top out at 8.5)."""
     import anndata as ad
-    import scanpy as sc
 
     from scview.core.activity import lognorm_matrix
+    from scview.core.score_genes import score_genes
 
     # A light AnnData on the chosen matrix, so the score column is not written into the
     # dataset (a backed one is read in first by the endpoint, core/working_copy.py).
@@ -248,7 +248,7 @@ def _score_genes(adata, genes_found: list[str], gene_set: list[str], score_key: 
     gene_list = [g for g in genes_found if g in present]
     if gene_list:
         try:
-            sc.tl.score_genes(work, gene_list=gene_list, score_name=score_key, use_raw=False)
+            score_genes(work, gene_list, score_name=score_key, use_raw=False)
         except Exception as inner_err:  # noqa: BLE001 - too few genes to bin: said below
             logger.warning("score_genes failed on the %s: %s", source, inner_err)
         else:
@@ -306,10 +306,12 @@ def _aucell(adata, gene_set: list[str], max_rank: int | None):
 
 # Memory scoring one gene set adds to a dataset in memory, in bytes per stored value of the
 # matrix scored. Measured 2026-11-29 on two datasets in memory (102M and 77M values,
-# research/v088/notes.md section 7): score_genes 15.4 / 14.9 (scanpy copies the matrix for
-# the gene means and cuts columns from it), AUCell 8.6 / 8.0, ssGSEA 10.1 / 6.7, the method
-# comparison 18.1 / 18.5. GSVA was not measured: the comparison's figure.
-SCORE_BYTES_PER_VALUE = {"score_genes": 17, "aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
+# research/v088/notes.md section 7): AUCell 8.6 / 8.0, ssGSEA 10.1 / 6.7, the method
+# comparison 18.1 / 18.5. GSVA was not measured: the comparison's figure. score_genes was
+# 15.4 / 14.9 with scanpy's copies; core/score_genes.py (v0.90) takes 0.6 / 1.8 (43M and
+# 9.7M values, research/v090/notes.md section 2), plus the shifted log's copy when the
+# matrix scored is counts (``preflight.SHIFTED_LOG_BYTES_PER_VALUE``).
+SCORE_BYTES_PER_VALUE = {"score_genes": 2, "aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
 
 
 def _scoring_need(adaptor, method: str) -> int:
@@ -318,14 +320,17 @@ def _scoring_need(adaptor, method: str) -> int:
     (scored from its gene store) or when it cannot be estimated. Reads no matrix."""
     import scipy.sparse as sp
 
+    from scview.core import preflight
     from scview.core.activity import lognorm_source
 
     try:
         if adaptor.is_large:
             return 0
         adata = adaptor.adata
+        counts = False
         try:
-            M = lognorm_source(adata).M
+            choice = lognorm_source(adata)
+            M, counts = choice.M, choice.counts
         except ValueError:
             M = adata.raw.X if adata.raw is not None else adata.X
         if sp.issparse(M):
@@ -334,7 +339,10 @@ def _scoring_need(adaptor, method: str) -> int:
             nnz = int(M.group["data"].shape[0])
         else:
             nnz = int(M.shape[0]) * int(M.shape[1])
-        return int(working_copy.copy_bytes(adaptor) + nnz * SCORE_BYTES_PER_VALUE[method])
+        per_value = SCORE_BYTES_PER_VALUE[method]
+        if method == "score_genes" and counts:
+            per_value += preflight.SHIFTED_LOG_BYTES_PER_VALUE
+        return int(working_copy.copy_bytes(adaptor) + nnz * per_value)
     except Exception as e:  # never block a score on its estimate
         logger.warning("No memory estimate for %s scoring: %s", method, e)
         return 0

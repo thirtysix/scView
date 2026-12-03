@@ -6,6 +6,35 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-03
+
+Memory: scoring without whole-matrix copies, memory estimates refitted for ATAC, WNN and spot composition
+(one was too low), and memory given back after edits, spot composition and reference mapping.
+
+### Changed
+- Gene set scoring with score_genes (the default), the dissociation-stress score, cell-cycle scoring and the
+  built-in marker-set scores no longer copy the whole expression matrix. scanpy copied it twice to average
+  each gene; scView now takes the same averages straight from the matrix. On a 44,721-cell dataset (43M
+  stored values) scoring 20 genes peaked at 25 MB instead of 657 MB. Scores are bit for bit the same as
+  scanpy's, and the memory set aside for a scoring request is lowered to match.
+- Memory estimates refitted for the ATAC analysis, WNN (RNA + protein, RNA + ATAC) and spot composition. They
+  set aside 2-4 times what a run uses, so a small memory limit refused runs that would have fit. The memory
+  for loading and compiling the graph and UMAP libraries is now counted only until the server has built a
+  graph: a WNN run on 7,281 cells is estimated at 218 MB instead of 680 MB once it has (it uses 176-184 MB).
+  Spot composition counts one copy of the reference's counts instead of two and a half.
+
+### Fixed
+- The ATAC analysis's memory estimate was too low when gene activity comes from the peaks (the default
+  without a fragments file): that memory grows with the peak matrix, which the estimate left out. On PBMC
+  10k multiome the run used 1.43 GB in a newly started server against 0.95 GB set aside; it is now
+  estimated at 1.79 GB.
+- Spot composition and reference mapping now give back the memory they read when they end. A spot
+  composition run against a 44,721-cell reference left about 1 GB held afterwards.
+- An edit that reads a dataset opened from disk into memory (merging two labels, for example) now gives that
+  memory back when it ends. Before, the copy could stay held until something else asked for room: two merges
+  on a 44,721-cell dataset left 0.7 GB held, and the memory gauge counted it as in use. Nothing was refused
+  because of it, since scView frees such memory before refusing a request.
+
 ## [0.89.0] - 2026-12-03
 
 Memory fixes: group sums and bulk deconvolution no longer copy the whole matrix, and a fix for the

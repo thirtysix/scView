@@ -278,7 +278,9 @@ async def run_label_transfer(
                 fut.exception()  # retrieved: a stopped run is not an error
             if gen is not None:
                 gen.close()
-            release()
+            # What the run read sits in reference cycles and glibc's pages: given back before
+            # the hold ends (a spot run on a 44,721-cell reference left 1.0 GiB held).
+            working_copy.give_back(est["peak_bytes"], release)
             watchdog.stop()
             _running.discard(dataset_id)
 

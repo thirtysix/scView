@@ -43,6 +43,7 @@ from scview.core import (
     uns_history,
 )
 from scview.core.run_watchdog import RunCancelled, RunControl, cancelled_reason
+from scview.core import score_genes as score_genes_mod
 from scview.core.anndata_adaptor import per_cell_qc
 from scview.core.cell_cycle import near_zero_phase_calls
 from scview.core.llm import busy_retry, chat_extra, reply_room, sync_client
@@ -394,14 +395,15 @@ def _attach_specificity(adata: ad.AnnData, rgg: Any, col: str) -> None:
 
 def _score_genes(adata: ad.AnnData, genes, *, score_name: str, use_raw=None,
                  ctrl_size: int = 50, random_state: int = 0) -> None:
-    """``sc.tl.score_genes``; in a large-dataset run the same scores by row blocks."""
+    """``sc.tl.score_genes`` (``core/score_genes.py``: no whole-matrix copy); in a
+    large-dataset run the same scores by row blocks."""
     backend = _LARGE.get()
     if backend is not None:
         backend.score_genes(adata, genes, score_name=score_name, ctrl_size=ctrl_size,
                             random_state=random_state)
     else:
-        sc.tl.score_genes(adata, genes, score_name=score_name, use_raw=use_raw,
-                          ctrl_size=ctrl_size, random_state=random_state)
+        score_genes_mod.score_genes(adata, genes, score_name=score_name, use_raw=use_raw,
+                                    ctrl_size=ctrl_size, random_state=random_state)
 
 
 # Ordered list of all steps
@@ -1578,7 +1580,7 @@ def _run_cell_cycle(adata: ad.AnnData, params: PipelineParams) -> dict[str, Any]
         if backend is not None:
             backend.score_genes_cell_cycle(adata, s_genes=s_present, g2m_genes=g2m_present)
         else:
-            sc.tl.score_genes_cell_cycle(
+            score_genes_mod.score_genes_cell_cycle(
                 adata, s_genes=s_present, g2m_genes=g2m_present, use_raw=use_raw
             )
         logger.info("Cell cycle scored (%s; %d S genes, %d G2M genes)",

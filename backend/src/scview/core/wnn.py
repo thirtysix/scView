@@ -126,7 +126,11 @@ STAGES = (
 FIRST_RUN_SECONDS = 35.0
 _SECONDS_PER_CELL = 2.2e-3  # neighbour stages (both searches, bandwidths, joint neighbours)
 _PROTEIN_GRAPH_SECONDS_PER_CELL = 3e-4  # the protein UMAP's 15-NN graph (preflight's neighbours)
-BASE_BYTES = 500 * 1024**2  # numba, umap-learn and pynndescent loaded and compiled
+# Beyond what the import and compile add once (``numba_warm.library_bytes``): allocator slack and
+# the stages' small arrays. Warm runs (anon, 2 CPUs, 2026-12-03) rose 237 MiB (ATAC + RNA, PBMC
+# multiome 11,208 cells; said 267), 171 (E18 4,494; 180), 175 (CITE PBMC 7,281; 210); in a fresh
+# process 612 / 568 / 558 (said 717 / 630 / 660). v0.89 said 742 / 680 for 202 / 156 warm.
+BASE_BYTES = 60 * 1024**2
 _KEPT_BYTES_PER_CELL = 2_000  # k-wide neighbour arrays, the graph twice (one for the UMAP), layouts
 _KNN_BYTES_PER_CELL = 1_500  # the neighbour stages' blocks and indexes beyond what is kept
 
@@ -585,18 +589,18 @@ def first_run_seconds(n_cells: int) -> float:
 
 
 def estimate_bytes(n_cells: int, d_rna: int = 50, d_protein: int = MAX_PROTEIN_PCS) -> int:
-    """What a run holds beyond the loaded dataset at its peak: the libraries, what it
+    """What a run holds beyond the loaded dataset at its peak: the libraries still to load, what it
     keeps for every cell (its input copies, the k-wide neighbour arrays, the graph, the
     layouts), and the largest of its stages beyond that: the neighbour stages, a UMAP
     (the pipeline's model, ``core/preflight.py``) or the Leiden child (likewise)."""
-    from scview.core import preflight
+    from scview.core import numba_warm, preflight
 
     n = max(0, int(n_cells))
     kept = n * (_KEPT_BYTES_PER_CELL + 28 * (int(d_rna) + int(d_protein)))
     size = max(1.0, n / 88_640)
     umap = n * preflight.UMAP_BYTES_PER_CELL * size ** preflight.UMAP_MEMORY_EXPONENT
     leiden = 60 * 1024**2 + n * 9_000  # preflight's clustering step: the child and its graph
-    return int(BASE_BYTES + kept + max(_KNN_BYTES_PER_CELL * n, umap, leiden))
+    return int(numba_warm.library_bytes() + BASE_BYTES + kept + max(_KNN_BYTES_PER_CELL * n, umap, leiden))
 
 
 def plan(adata, protein_pcs: int | None = None, resolution: float | None = None) -> WnnPlan:

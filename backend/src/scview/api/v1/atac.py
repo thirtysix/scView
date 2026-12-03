@@ -251,7 +251,8 @@ async def run_atac(dataset_id: str, body: RunRequest, dm: DatasetManager = Depen
     except atac.AtacError as e:
         raise _http(e)
     fingerprint = await asyncio.to_thread(adaptor.cells_fingerprint)
-    need = atac.estimate_bytes(p.n_cells, p.n_peaks, n_lsi=p.n_lsi, fragments=p.activity and p.activity_source == "fragments")
+    need = atac.estimate_bytes(p.n_cells, p.n_peaks, n_lsi=p.n_lsi, fragments=p.activity and p.activity_source == "fragments",
+                               nnz=p.nnz, activity=p.activity)
     await dm.reserve(dataset_id, need, what=_WHAT["run"])
     store = await asyncio.to_thread(atac.open_store, adata, dm.data_dir, dataset_id)
     rows = await asyncio.to_thread(atac.cell_rows, store, adata)
