@@ -696,8 +696,9 @@ def test_wnn_estimate_is_within_20_percent_of_the_measured_runs(monkeypatch, cel
 
 
 def test_run_memory_follows_the_process_and_the_activity_source(monkeypatch):
-    # v0.90 refit (anon, PBMC multiome 11,208 cells, 143,887 peaks, 98.0M values): fragments warm
-    # 343-364 MiB (said 1,226 before), peak activity warm 895 MiB (said 909: under in a fresh process).
+    # v0.90 refit (anon, PBMC multiome 11,208 cells, 143,887 peaks, 98.0M values): peak activity warm
+    # 895 MiB (said 909: under in a fresh process). v0.91: fragments warm after a give-back 491-525 MiB
+    # (v0.90 said 386, fitted on re-runs that reused pages glibc kept).
     from scview.core import numba_warm
 
     MiB = 2**20
@@ -708,7 +709,7 @@ def test_run_memory_follows_the_process_and_the_activity_source(monkeypatch):
     def est(**kw):
         return atac.estimate_bytes(11_208, 143_887, nnz=97_980_766, **kw)
 
-    assert 364 * MiB < est(fragments=True) < 1.3 * 364 * MiB
+    assert 525 * MiB < est(fragments=True) < 1.3 * 525 * MiB
     assert 895 * MiB < est() < 1.3 * 895 * MiB
     assert est(activity=False) < est(fragments=True)
     state["metrics"] = {"euclidean"}  # after the pipeline: the cosine search still to compile

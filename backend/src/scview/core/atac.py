@@ -404,9 +404,11 @@ _ACTIVITY_SECONDS_PER_VALUE = 2.2e-7
 # 2.40 GB 107.8 s (44.9 s/GB); peak +0.8 / +1.0 GB of container memory over the whole run. v0.79
 # (2026-11-14): kidney 59.0 s (46.9 s per GiB), PBMC 101.8 s (45.5 s per GiB).
 FRAGMENT_SECONDS_PER_GB = 48.0  # per GiB of the file
-# Its memory (anon, 2 CPUs, 2026-12-03, warm process): the whole run rose 343-364 MiB on PBMC 10k re-runs
-# (2.4 GB file; 298 the first time) and 302 on E18 (1.1 GB): bounded by its blocks, not the file.
-FRAGMENT_PASS_BYTES = 360 * 1024**2  # text blocks, parsed arrays, the open genes' pairs, a write's rows
+# Its memory (anon, 2 CPUs): the run peaks in this pass, bounded by its blocks, not the file. After a give-back
+# (gc + malloc_trim, 2026-12-04) the whole run rose 491-525 MiB on PBMC 10k (2.4 GB file) and 521-550 on E18
+# (1.1 GB). Re-runs with no give-back rise less (264-494 PBMC, 302-396 E18): they reuse pages glibc kept from
+# the run before, which is what v0.90's 360 MB was fitted on (too low by ~150 MiB).
+FRAGMENT_PASS_BYTES = 580 * 1024**2  # text blocks, parsed arrays, the open genes' pairs, a write's rows
 _DA_SECONDS_PER_VALUE = 3.5e-7
 _DA_SECONDS_PER_VALUE_GROUP = 1.4e-8
 _DA_LR_SECONDS_PER_VALUE = 1.5e-7
@@ -458,9 +460,9 @@ def estimate_bytes(n_cells: int, n_peaks: int, *, n_lsi: int = N_LSI, fragments:
     block with the SVD's Lanczos basis (cells) and a step's two sides, a UMAP, the Leiden child
     and the gene activity (a fragments pass, or ``nnz`` stored peak values).
 
-    Measured (anon, 2 CPUs, 2026-12-03; said by this / by v0.89): PBMC 10k 11,208 cells with
-    fragments, re-runs, warm 343-364 MiB (386 / 1,226), fresh process 934-1,007 (1,036); E18 4,494
-    cells warm 302 (370), fresh 520 (1,020); peak activity PBMC warm 895 (1,054 / 909), fresh 1,360
+    Measured (anon, 2 CPUs, 2026-12-03/04; said by this / by v0.89): PBMC 10k 11,208 cells with
+    fragments, warm after a give-back 491-525 MiB (606 / 1,226), fresh process 934-1,007 (1,256); E18
+    4,494 cells warm after a give-back 521-550 (590), fresh 520 (1,240); peak activity PBMC warm 895 (1,054 / 909), fresh 1,360
     (1,704). After the pipeline only (cosine still to compile): v0.89 PBMC 473 (586)."""
     from scview.core import numba_warm, preflight
 
