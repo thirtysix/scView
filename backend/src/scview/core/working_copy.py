@@ -53,12 +53,12 @@ RELEASE_AFTER_BYTES = 256 * 1024**2
 _releasing: set = set()  # the running give-backs (kept from the garbage collector)
 
 
-def _give_back_then(need: int, release):
+def _give_back_then(need: int, release, always: bool = False):
     """End a held read of ``need`` bytes: ``release`` (its reservation and pins) at once for a
-    small one, after the memory has been given back in a worker thread for a large one, whose
-    future is returned (``release`` has run by the time an await of it resumes). Call on the
-    event loop."""
-    if need < RELEASE_AFTER_BYTES:
+    small one, after the memory has been given back in a worker thread for a large one (or any,
+    ``always``), whose future is returned (``release`` has run by the time an await of it
+    resumes). Call on the event loop."""
+    if need < RELEASE_AFTER_BYTES and not always:
         release()
         return None
     task = asyncio.get_running_loop().run_in_executor(None, memory_budget.release_memory)
@@ -72,6 +72,18 @@ def _give_back_then(need: int, release):
 
     task.add_done_callback(_done)
     return task
+
+
+def _end_read_in(need: int, release) -> None:
+    """End an edit's held read-in: given back whatever its size (``_give_back_then``): an
+    edit takes seconds, so the collection's ~0.2 s is nothing there, and the header estimate
+    can sit under ``RELEASE_AFTER_BYTES`` while the read-in is not (160,675 x 313 Xenium: rose
+    389 MiB, 428 kept). Released at once if no event loop runs here (``DatasetEdit._end``
+    swallows errors, and the hold must never outlive it)."""
+    try:
+        _give_back_then(need, release, always=True)
+    except RuntimeError:
+        release()
 
 
 def _backed(adaptor) -> bool:
@@ -140,7 +152,11 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
         await dm.reserve(dataset_id, copy, extra=max(0, then),
                          what="Reading this dataset into memory")
         if edit is not None:  # no await between the reserve and the hold
-            edit.on_end(dm.hold_read(dataset_id, copy, "Reading this dataset into memory"))
+            release = dm.hold_read(dataset_id, copy, "Reading this dataset into memory")
+            # The edit ends after the caller reloads the dataset backed: the copy read in is
+            # garbage then, in reference cycles and pages glibc keeps. Given back as
+            # ``reading`` does: two merges on a 44,721 x 24,505 file left 0 and 731 MiB held.
+            edit.on_end(lambda: _end_read_in(copy, release))
     elif then > 0:
         await dm.free_memory_for(then, keep=dataset_id)
     return backed

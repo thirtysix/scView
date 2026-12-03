@@ -378,7 +378,45 @@ async def test_make_room_holds_the_copy_until_the_edit_ends(dataset_manager, bac
         assert dataset_manager.outstanding(1 * GB) == 2 * GB
         await held.run(lambda: None)
         assert dataset_manager.outstanding(1 * GB) == 2 * GB  # until the edit ends, not the thread
+    await _given_back()
     assert dataset_manager.outstanding(1 * GB) == 0
+
+
+async def _given_back():
+    for _ in range(200):
+        if not working_copy._releasing:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the give-back never ended")
+
+
+async def test_an_edits_read_in_is_given_back_before_its_hold_ends(dataset_manager, backed, monkeypatch):
+    # v0.90: the edit ended with the copy read in left as garbage (the caller reloads the
+    # dataset backed); two merges on a 44,721 x 24,505 file kept 0 and 731 MiB afterwards.
+    from scview.core.obs_writes import dataset_edit
+
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    order: list[str] = []
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *a, **k: memory_budget.MemoryBudget(8 * GB, 1 * GB, True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory",
+                        lambda: order.append(f"given back, held {dataset_manager.outstanding(1 * GB)}"))
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: 2 * GB)
+    async with dataset_edit(did):
+        await working_copy.make_room(dataset_manager, did, adaptor)
+        assert order == []
+    await _given_back()
+    assert order == [f"given back, held {2 * GB}"]  # collected before the hold is let go
+    assert dataset_manager.outstanding(1 * GB) == 0
+
+    order.clear()  # a small copy too: its header estimate can be well under what it read in
+    small = working_copy.RELEASE_AFTER_BYTES - 1
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: small)
+    async with dataset_edit(did):
+        await working_copy.make_room(dataset_manager, did, adaptor)
+    await _given_back()
+    assert order == [f"given back, held {small}"] and dataset_manager.outstanding(1 * GB) == 0
 
 
 async def test_the_hold_is_let_go_when_the_edit_fails(dataset_manager, backed, monkeypatch):
@@ -394,6 +432,7 @@ async def test_the_hold_is_let_go_when_the_edit_fails(dataset_manager, backed, m
         async with dataset_edit(did):
             await working_copy.make_room(dataset_manager, did, adaptor)
             raise ValueError("the work failed")
+    await _given_back()
     assert dataset_manager.outstanding(1 * GB) == 0
 
 

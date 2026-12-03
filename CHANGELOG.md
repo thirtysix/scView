@@ -13,6 +13,12 @@ All notable changes to scView are documented here. The format is based on
   stored values) scoring 20 genes peaked at 25 MB instead of 657 MB. Scores are bit for bit the same as
   scanpy's, and the memory set aside for a scoring request is lowered to match.
 
+### Fixed
+- An edit that reads a dataset opened from disk into memory (merging two labels, for example) now gives that
+  memory back when it ends. Before, the copy could stay held until something else asked for room: two merges
+  on a 44,721-cell dataset left 0.7 GB held, and the memory gauge counted it as in use. Nothing was refused
+  because of it, since scView frees such memory before refusing a request.
+
 ## [0.89.0] - 2026-12-03
 
 Memory fixes: group sums and bulk deconvolution no longer copy the whole matrix, and a fix for the
