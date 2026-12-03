@@ -74,16 +74,22 @@ def _give_back_then(need: int, release, always: bool = False):
     return task
 
 
-def _end_read_in(need: int, release) -> None:
-    """End an edit's held read-in: given back whatever its size (``_give_back_then``): an
-    edit takes seconds, so the collection's ~0.2 s is nothing there, and the header estimate
-    can sit under ``RELEASE_AFTER_BYTES`` while the read-in is not (160,675 x 313 Xenium: rose
-    389 MiB, 428 kept). Released at once if no event loop runs here (``DatasetEdit._end``
-    swallows errors, and the hold must never outlive it)."""
+def give_back(need: int, release, always: bool = False) -> None:
+    """End a held read of ``need`` bytes with its memory given back first (``_give_back_then``),
+    for holds taken with ``dm.hold_read`` directly (a stream's ``finish``); released at once if no
+    event loop runs here, so the hold never outlives its work. ``always``: whatever its size."""
     try:
-        _give_back_then(need, release, always=True)
+        _give_back_then(need, release, always=always)
     except RuntimeError:
         release()
+
+
+def _end_read_in(need: int, release) -> None:
+    """End an edit's held read-in: given back whatever its size: an edit takes seconds, so the
+    collection's ~0.2 s is nothing there, and the header estimate can sit under
+    ``RELEASE_AFTER_BYTES`` while the read-in is not (160,675 x 313 Xenium: rose 389 MiB, 428
+    kept). ``DatasetEdit._end`` swallows errors, so ``give_back`` never raises."""
+    give_back(need, release, always=True)
 
 
 def _backed(adaptor) -> bool:

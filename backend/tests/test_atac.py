@@ -693,3 +693,25 @@ def test_wnn_estimate_is_within_20_percent_of_the_measured_runs(monkeypatch, cel
     monkeypatch.setattr(numba_warm, "import_seconds", lambda: 0.0)  # umap-learn imported by the pipeline
     est = atac.estimate_wnn_seconds(cells)
     assert abs(est / measured - 1) < 0.2, (est, measured)
+
+
+def test_run_memory_follows_the_process_and_the_activity_source(monkeypatch):
+    # v0.90 refit (anon, PBMC multiome 11,208 cells, 143,887 peaks, 98.0M values): fragments warm
+    # 343-364 MiB (said 1,226 before), peak activity warm 895 MiB (said 909: under in a fresh process).
+    from scview.core import numba_warm
+
+    MiB = 2**20
+    state = {"graph": True, "metrics": {"euclidean", "cosine"}}
+    monkeypatch.setattr(numba_warm, "graph_compiled", lambda: state["graph"])
+    monkeypatch.setattr(numba_warm, "search_metrics", lambda: state["metrics"])
+
+    def est(**kw):
+        return atac.estimate_bytes(11_208, 143_887, nnz=97_980_766, **kw)
+
+    assert 364 * MiB < est(fragments=True) < 1.3 * 364 * MiB
+    assert 895 * MiB < est() < 1.3 * 895 * MiB
+    assert est(activity=False) < est(fragments=True)
+    state["metrics"] = {"euclidean"}  # after the pipeline: the cosine search still to compile
+    assert est() - 895 * MiB > numba_warm.OTHER_METRIC_BYTES
+    state["graph"], state["metrics"] = False, set()  # a fresh process, measured: 1,360 and 934-1,007
+    assert est() > 1_360 * MiB and est(fragments=True) > 1_007 * MiB

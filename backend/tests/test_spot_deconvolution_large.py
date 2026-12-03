@@ -177,7 +177,7 @@ def test_the_estimate_of_a_large_side_counts_a_block_not_the_matrix():
     spots = header(False, 4000, 4000 * 5000)
     in_memory = sd.need_bytes(header(False, 10**6, atlas), spots, ref_open=False)
     large = sd.need_bytes(header(True, 10**6, atlas), spots, ref_open=False)
-    assert in_memory > 2.5 * atlas * 8 and large < 2 * 2**30, (in_memory, large)
+    assert in_memory > sd.NEED_REF_COPIES * atlas * 8 and large < 2 * 2**30, (in_memory, large)
     # A block of the pass, not the counts: twice the stored values cost the same.
     assert sd.need_bytes(header(True, 10**6, 2 * atlas), spots, ref_open=False) == large
     # The self-check holds the drawn cells' rows (10,000 cells of 2,000 values).

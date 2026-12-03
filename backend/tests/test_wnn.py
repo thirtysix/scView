@@ -572,3 +572,17 @@ def test_an_unrecorded_run_is_not_replayed():
     provenance.record_step(a, step="wnn", tool="scview.wnn", params={"proteins": ["P0"]})
     assert [d["status"] for d in replay_script.describe(a)] == ["not_replayable"]
     compile(replay_script.build_script(a), "replay.py", "exec")
+
+
+def test_memory_counts_the_libraries_only_in_a_process_that_has_not_built_a_graph(monkeypatch):
+    # v0.90: 500 MB of libraries on every run made a warm run's estimate 3-4x its rise (anon):
+    # CITE PBMC 7,281 cells rose 175 MiB warm and 558 in a fresh process.
+    from scview.core import numba_warm
+
+    MiB = 2**20
+    monkeypatch.setattr(numba_warm, "library_bytes", lambda metric=None: 0)
+    warm = wnn.estimate_bytes(7_281, 50, 13)
+    monkeypatch.setattr(numba_warm, "library_bytes", lambda metric=None: numba_warm.LIBRARY_BYTES)
+    cold = wnn.estimate_bytes(7_281, 50, 13)
+    assert 175 * MiB < warm < 1.3 * 175 * MiB
+    assert 558 * MiB < cold < 1.3 * 558 * MiB

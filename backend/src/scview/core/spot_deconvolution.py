@@ -171,8 +171,15 @@ SECONDS_PER_SPOT_GENE_TYPE2 = 7.5e-10
 # Bins hold few counts and settle faster, and the near-empty ones are not fitted.
 SECONDS_PER_BIN = 5.8e-4
 SECONDS_PER_BIN_GENE_TYPE2 = 8.05e-10
-NEED_FIXED = 400 * 1024 * 1024
-NEED_COUNTS_COPIES = 2.5
+# Anon rise of a run (2 CPUs, 2026-12-03; said by this / by v0.89): Visium lymph node 3,928 spots with
+# the reference read from its file: CITE PBMC 739 MiB (1,027 / 1,413), Kang 719 (1,068 / 1,430), a
+# 44,721-cell blood atlas 1,473 (1,989 / 2,733); CytAssist mouse brain vs E18 720 (979 / 1,402);
+# reference open: 377 (686 / 1,072), 254 (548 / 971). The reference's file read dominates; its counts
+# cost about one copy. The spots' copies stay at 2.5 (unseparated by these runs, Visium HD bins not
+# measured): more than a large spot side's two copies and a block (``need_bytes``).
+NEED_FIXED = 150 * 1024 * 1024
+NEED_REF_COPIES = 1.0
+NEED_SPOT_COPIES = 2.5
 # A large side (core/large_mode.py) is never read whole: one pass over its counts by row
 # blocks (the reference's self-check a second), each block (MAX_READ_BYTES / 32 values,
 # float32 + int64 index) held about LARGE_BLOCK_COPIES times; the reference's profiles
@@ -999,11 +1006,11 @@ def need_bytes(ref_header, spot_header, ref_open: bool, check: bool = False) -> 
             need += 2 * 12 * stored_values(ref_header) * drawn // max(n, 1)
     else:
         need += 0 if ref_open else preflight.estimate_load(ref_header, ingest=False).peak_bytes
-        need += NEED_COUNTS_COPIES * preflight._lt_counts_bytes(ref_header)
+        need += NEED_REF_COPIES * preflight._lt_counts_bytes(ref_header)
     if spot_header.large:
         need += _large_pass_bytes(spot_header) + 2 * preflight._lt_counts_bytes(spot_header)
     else:
-        need += NEED_COUNTS_COPIES * preflight._lt_counts_bytes(spot_header)
+        need += NEED_SPOT_COPIES * preflight._lt_counts_bytes(spot_header)
     return int(need + NEED_FIXED)
 
 

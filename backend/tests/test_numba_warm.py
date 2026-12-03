@@ -181,3 +181,18 @@ def test_real_search_signatures_name_the_distance():
     X = np.random.default_rng(0).normal(size=(300, 5)).astype(np.float32)
     NNDescent(X, metric="cosine", n_neighbors=5, random_state=0)
     assert "cosine" in nw.search_metrics()
+
+
+def test_library_memory_is_counted_until_the_graph_and_the_distance_are_compiled(monkeypatch):
+    # v0.90: WNN and the ATAC run counted 500-600 MB of libraries on every run; a warm process
+    # rose 171-364 MiB in all (anon), a fresh one 375-664 MiB more.
+    state = {"graph": False, "metrics": set()}
+    monkeypatch.setattr(nw, "graph_compiled", lambda: state["graph"])
+    monkeypatch.setattr(nw, "search_metrics", lambda: state["metrics"])
+    assert nw.library_bytes() == nw.LIBRARY_BYTES
+    assert nw.library_bytes("cosine") == nw.LIBRARY_BYTES + nw.OTHER_METRIC_BYTES  # its search too
+    state["graph"] = True
+    assert nw.library_bytes() == 0
+    assert nw.library_bytes("cosine") == nw.OTHER_METRIC_BYTES  # the pipeline's euclidean only
+    state["metrics"] = {"euclidean", "cosine"}
+    assert nw.library_bytes("cosine") == 0
