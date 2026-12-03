@@ -6,6 +6,11 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.90.0] - 2026-12-03
+
+Memory: scoring without whole-matrix copies, memory estimates refitted for ATAC, WNN and spot composition
+(one was too low), and memory given back after edits, spot composition and reference mapping.
+
 ### Changed
 - Gene set scoring with score_genes (the default), the dissociation-stress score, cell-cycle scoring and the
   built-in marker-set scores no longer copy the whole expression matrix. scanpy copied it twice to average
