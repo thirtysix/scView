@@ -580,7 +580,10 @@ _TESTED_SECONDS_PER_PEAK = 1.03e-8  # a tested pair's background draw, per peak 
 _TESTED_SECONDS_PER_VALUE = 5.55e-7  # its background's correlations, per value of the mean peak
 _TESTED_SHARE = {"variable": 0.093, "list": 0.093, "all": 0.036}
 DOWNLOAD_SECONDS = 120.0  # about 800 MB
-_BASE_BYTES = 600 * 1024**2  # scanpy and friends loaded
+# Allocator slack and the libraries a run touches. v0.91 (anon, 2 CPUs, 2026-12-03, 0.90.0 image): PBMC 10k
+# multiome 2,000 variable genes rose 487 MiB in a fresh process, 418 after; E18 475 / 405-407. The 600 MB this
+# was (said 838 / 843 MiB) counted libraries a links run barely loads (a fresh process adds ~70 MiB).
+_BASE_BYTES = 300 * 1024**2
 
 
 def cis_pairs(genes: pd.DataFrame, chrom, start, end, distance: int = DISTANCE) -> int:
@@ -619,8 +622,9 @@ def estimate_seconds(nnz: int, n_peaks: int, n_genes: int, *, mode: str = "varia
 def estimate_bytes(nnz: int, n_peaks: int, n_genes: int, n_cells: int) -> int:
     """What a run holds beyond the loaded dataset at its peak: the libraries, a block of the store with its by-peak
     copy, a batch of genes, a slice of peaks, one chromosome's features and backgrounds. The by-peak copy itself is
-    file-backed and droppable, so it is not counted. PBMC 10k: 0.82 GiB against 0.72-0.77 GiB of cgroup anon; mouse
-    E18 with its 0.34 GiB of tables in memory: 0.84 GiB against 0.74-0.78."""
+    file-backed and droppable, so it is not counted. v0.91 (anon rise of the request): PBMC 10k 538 MiB said against
+    418-487 MiB; mouse E18 542 against 405-475 (the budget's own view, with the by-peak copy's dirty pages, is
+    about 0.5 GiB higher while it runs)."""
     return int(_BASE_BYTES + LINK_BLOCK_VALUES * 24 + RNA_BATCH_BYTES + PRODUCT_VALUES * 16 + n_peaks * 160)
 
 

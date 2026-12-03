@@ -418,7 +418,11 @@ _DA_LR_SECONDS_PER_VALUE_GROUP = 1.0e-8
 # between this laptop's PBMC run (240.7 s) and the earlier ones (281 s at 24 groups, 311 s at 21).
 _DA_LR_SECONDS_PER_CELL_FIT = 8.3e-8
 _DA_LR_SCALE_CELLS = 11_898  # the cell cost above at this many cells; below, x sqrt(cells / it), at least 0.5
-_BASE_BYTES = 600 * 1024**2  # scanpy, numba, umap-learn and pynndescent loaded (differential peaks)
+# Differential peaks only. Not libraries (no numba here): the first run on a dataset rises 0.9-1.25 GiB (anon,
+# 2 CPUs, v0.91: PBMC multiome 13 groups Wilcoxon 1,187-1,251 MiB, LR 1,457; E18 18 groups 894-1,063, LR 1,401),
+# later runs on the same dataset 0.5-0.7 GiB less (reads it leaves cached). Kept at 600 MB: said 1,526-1,624 MiB,
+# 1.07-1.5x the first run.
+_BASE_BYTES = 600 * 1024**2
 # Peak-based gene activity holds about 10 B per stored value (warm runs: PBMC 10k 98.0M values
 # 898 MiB, E18 38.4M 303 MiB, the SVD's share then larger); 11 leaves room.
 ACTIVITY_PEAK_BYTES_PER_VALUE = 11

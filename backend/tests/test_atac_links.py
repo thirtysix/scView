@@ -770,3 +770,12 @@ def test_cis_pairs_counts_what_the_run_would_correlate():
     # a: 3 peaks within 500 kb on chr1 (not the one at 1.6 Mb); b: none; c: 3 on chr2; d: one peak only (never tested);
     # the unplaced contig is no candidate
     assert atac_links.cis_pairs(genes, chrom, start, end) == 3 + 3
+
+
+def test_memory_estimate_sits_just_above_the_measured_rise():
+    # v0.91 (anon, 2 CPUs): PBMC 10k 2,000 variable genes rose 418-487 MiB, E18 405-475; the 600 MB base said 838 / 843.
+    from scview.core import atac_links as links
+
+    MiB = 2**20
+    assert 487 * MiB < links.estimate_bytes(0, 143_887, 2000, 11_208) < 1.25 * 487 * MiB
+    assert 475 * MiB < links.estimate_bytes(0, 172_193, 2000, 4_494) < 1.25 * 475 * MiB

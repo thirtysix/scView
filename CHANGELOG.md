@@ -6,6 +6,10 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- Peak-gene links set aside less memory: about 0.56 GB instead of 0.88 GB on PBMC 10k multiome (2,000 genes),
+  which used 0.36-0.51 GB. The estimate counted libraries that a links run barely loads.
+
 ## [0.90.0] - 2026-12-03
 
 Memory: scoring without whole-matrix copies, memory estimates refitted for ATAC, WNN and spot composition
