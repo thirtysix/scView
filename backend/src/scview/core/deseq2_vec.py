@@ -56,6 +56,15 @@ the same gene-wise estimator, seeded from the counts). R DESeq2 uses neither
 Kang null + spiked low-df tasks the rules change nothing in calibration or
 FDR, since the prior mostly sits on its 0.25 floor, and add power only where
 the spread is large (label-swap paired nulls).
+
+No LFC shrinkage here: log2fc, lfc_se and p all come from the fit on the
+outlier-replaced counts, as in R's ``results()``. If shrinkage is added, fit
+it on the replaced counts (``Yr`` above) for the refitted genes. R
+``lfcShrink(type="apeglm"|"normal")`` before DESeq2 1.55.1 and pydeseq2's
+``lfc_shrink()`` up to at least 0.7.0 shrink the ORIGINAL counts against the
+refit dispersions, which can flip the sign of refitted genes (DESeq2 GitHub
+issue #136; pydeseq2 PR #554). The same holds for Milo if it ever shrinks
+through pydeseq2.
 """
 
 from __future__ import annotations

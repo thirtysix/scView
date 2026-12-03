@@ -34,14 +34,75 @@ def onehot(codes: np.ndarray, k: int) -> sp.csr_matrix:
                          shape=(k, codes.size))
 
 
+# Stored values per block when an in-memory matrix that is not float64 meets a float64
+# left factor. In one product scipy casts the WHOLE matrix to float64 first: a float32
+# counts layer of 65.7M values (Papalexi, 19,249 cells) took a 0.5 GB copy per call.
+PRODUCT_BLOCK_VALUES = 4_000_000
+
+
+def row_spans(M, n_rows: int, values: int = PRODUCT_BLOCK_VALUES):
+    """(start, stop) row spans of an in-memory CSR or dense ``M`` of about ``values`` stored
+    values each (at least one row)."""
+    if sp.issparse(M):
+        indptr = np.asarray(M.indptr)
+        start = 0
+        while start < n_rows:
+            stop = int(np.searchsorted(indptr, indptr[start] + values, side="right")) - 1
+            stop = min(n_rows, max(stop, start + 1))
+            yield start, stop
+            start = stop
+    else:
+        step = max(1, values // max(1, M.shape[1]))
+        for start in range(0, n_rows, step):
+            yield start, min(n_rows, start + step)
+
+
+def left_product(W, M, values: int = PRODUCT_BLOCK_VALUES):
+    """``W @ M`` as float64 for a k x cells ``W`` and an in-memory cells x genes ``M``,
+    without a float64 copy of M: sparse M gives a CSR matrix, dense M an ndarray. M that is
+    not float64 is cast one block of about ``values`` stored values at a time (row spans
+    of a CSR or dense M, column spans of a CSC one); a CSC M is multiplied through its
+    transpose (no CSR copy). Sums of whole numbers equal the one-step product exactly;
+    other values differ by float64 rounding (blocks are added in order)."""
+    W = sp.csr_matrix(W, dtype=np.float64)
+    dense = not sp.issparse(M)
+    if dense:
+        M = np.asarray(M)
+    elif M.format not in ("csr", "csc"):
+        M = sp.csr_matrix(M)
+    csc = not dense and M.format == "csc"
+    if M.dtype == np.float64:
+        out = (M.T @ W.T).T if csc else W @ M
+        return sp.csr_matrix(out) if not dense else np.asarray(out, dtype=np.float64)
+    if csc:
+        from scview.core.anndata_adaptor import column_spans
+
+        parts = [sp.csr_matrix((M[:, j0:j1].astype(np.float64).T @ W.T).T)
+                 for j0, j1 in column_spans(M, values)]
+        return sp.csr_matrix(sp.hstack(parts, format="csr")) if parts else sp.csr_matrix(
+            (W.shape[0], M.shape[1]), dtype=np.float64)
+    Wc = W.tocsc()
+    out = (np.zeros((W.shape[0], M.shape[1])) if dense
+           else sp.csr_matrix((W.shape[0], M.shape[1]), dtype=np.float64))
+    for start, stop in row_spans(M, M.shape[0], values):
+        part = Wc[:, start:stop]
+        if not part.nnz:
+            continue
+        prod = sp.csr_matrix(part) @ M[start:stop].astype(np.float64)
+        if dense:
+            out += np.asarray(prod)
+        else:
+            out = out + prod
+    return np.asarray(out) if dense else sp.csr_matrix(out)
+
+
 def group_sums(M, codes: np.ndarray, k: int) -> np.ndarray:
-    """k x genes, float64: ``M``'s rows summed by ``codes`` (0..k-1, -1: left out). A CSC
-    matrix is summed through its transpose (CSR on the same arrays), a CSR one as it is, a
-    dense one by a dense product; one on disk (a backed dataset) a span at a time: columns of
-    a CSC, rows otherwise."""
+    """k x genes, float64: ``M``'s rows summed by ``codes`` (0..k-1, -1: left out). In
+    memory by ``left_product`` (a CSC matrix through its transpose, never cast whole); one on
+    disk (a backed dataset) a span at a time: columns of a CSC, rows otherwise."""
     oh = onehot(codes, k)
     if sp.issparse(M) or isinstance(M, np.ndarray):
-        out = (M.T @ oh.T).T if sp.issparse(M) and M.format == "csc" else oh @ M
+        out = left_product(oh, M)
         return np.asarray(out.toarray() if sp.issparse(out) else out, dtype=np.float64)
     from scview.core.anndata_adaptor import ROW_BLOCK_VALUES, column_spans, stored_values
 

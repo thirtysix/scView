@@ -1014,6 +1014,20 @@ def _sample_sums(M, rows: np.ndarray, codes: np.ndarray, n_samples: int
     n_genes = M.shape[1]
     S1 = np.zeros((n_samples, n_genes))
     S2 = np.zeros((n_samples, n_genes))
+    if sps.issparse(M) and M.format == "csr":
+        # Cells read a span at a time: never M's rows whole, nor a float64 copy of them.
+        from scview.core.sparse_sums import PRODUCT_BLOCK_VALUES
+
+        per_row = max(1.0, M.nnz / max(1, M.shape[0]))
+        step = max(1, int(PRODUCT_BLOCK_VALUES // per_row))
+        for start in range(0, len(rows), step):
+            r, c = rows[start:start + step], codes[start:start + step]
+            part = sps.csr_matrix(M[r], dtype=np.float64)
+            ind = sps.csr_matrix((np.ones(len(c)), (c, np.arange(len(c)))), shape=(n_samples, len(c)))
+            S1 += (ind @ part).toarray()
+            part.data **= 2
+            S2 += (ind @ part).toarray()
+        return S1, S2
     if sps.issparse(M):
         sub = sps.csr_matrix(M[rows]) if len(rows) < M.shape[0] else sps.csr_matrix(M)
         ind = sps.csr_matrix((np.ones(len(codes)), (codes, np.arange(len(codes)))),

@@ -247,12 +247,13 @@ def test_matrix_name_is_the_stores():
 
 
 def test_estimates_are_within_20_percent_of_what_was_measured():
-    # Through the server at 2 cores, 118 hits per peak: PBMC 10k 591 s (98.9M values, 143,887 peaks, 11,208 cells,
-    # 0.64 GB of cgroup anon over what the server held), mouse E18 234 s (38.4M, 172,193, 4,494, 0.72 GB).
+    # Through the server at 2 cores, 118 hits per peak: PBMC 10k 591 s (98.9M values, 143,887 peaks, 11,208 cells),
+    # mouse E18 234 s (38.4M, 172,193, 4,494). Memory = the largest cgroup anon rise over what the server held
+    # (2026-12-02, three runs): PBMC 0.76 GB, E18 0.78 GB. The estimate admits a run, so it must not be under.
     assert abs(cv.estimate_seconds(98_917_327, 50, 118.6) / 591 - 1) < 0.2
     assert abs(cv.estimate_seconds(38_400_000, 50, 117.7) / 234 - 1) < 0.2
-    assert abs(cv.estimate_bytes(11_208, 143_887, 879, 50, 118.6) / 0.64e9 - 1) < 0.2
-    assert abs(cv.estimate_bytes(4_494, 172_193, 879, 50, 117.7) / 0.72e9 - 1) < 0.2
+    assert 1.0 <= cv.estimate_bytes(11_208, 143_887, 879, 50, 118.6) / 0.762e9 < 1.2
+    assert 1.0 <= cv.estimate_bytes(4_494, 172_193, 879, 50, 117.7) / 0.777e9 < 1.2
 
 
 def test_child_process_writes_its_result(tmp_path):

@@ -141,10 +141,62 @@ def _excluded(name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# Stored values per row block when an in-memory matrix is not float64. In one product
+# scipy casts the WHOLE matrix to float64 first: a float32 counts layer of 65.7M values
+# (Papalexi, 19,249 cells) took a 0.5 GB copy on each call, with no memory reserved.
+PRODUCT_BLOCK_VALUES = 4_000_000
+
+
+def _stored_values(M) -> int:
+    """Values stored in an on-disk matrix (anndata's backed sparse dataset: its data
+    array's length, read from the file header); every cell x gene when it cannot say."""
+    group = getattr(M, "group", None)
+    try:
+        return int(group["data"].shape[0])
+    except (TypeError, KeyError, AttributeError):
+        return int(M.shape[0]) * int(M.shape[1])
+
+
+def _on_disk_sums(M, W: sp.csr_matrix) -> np.ndarray:
+    """``W @ M`` for a matrix in an open h5ad (a backed dataset's ``.raw.X`` or X:
+    anndata's on-disk CSR / CSC, or an h5py dense array), read in spans of about
+    ``PRODUCT_BLOCK_VALUES`` values as it is stored: row spans that W uses, or, for a
+    matrix stored by columns, column spans. Before 0.89 such a matrix was handed to
+    numpy whole and the product failed (the self-check was a 500)."""
+    n_rows, n_cols = int(M.shape[0]), int(M.shape[1])
+    per_value = max(1, _stored_values(M))
+    out = np.zeros((W.shape[0], n_cols), dtype=np.float64)
+
+    def as64(block):
+        return sp.csr_matrix(block, dtype=np.float64) if sp.issparse(block) else np.asarray(block, dtype=np.float64)
+
+    if getattr(M, "format", None) == "csc":
+        step = max(1, PRODUCT_BLOCK_VALUES * n_cols // per_value)
+        for lo in range(0, n_cols, step):
+            hi = min(n_cols, lo + step)
+            prod = W @ as64(M[:, lo:hi])
+            out[:, lo:hi] = prod.toarray() if sp.issparse(prod) else np.asarray(prod)
+        return out
+    Wc = sp.csc_matrix(W)
+    used = np.flatnonzero(np.diff(Wc.indptr))  # the cells W sums
+    step = max(1, PRODUCT_BLOCK_VALUES * n_rows // per_value)
+    for lo in range(0, n_rows, step):
+        hi = min(n_rows, lo + step)
+        if np.searchsorted(used, lo) == np.searchsorted(used, hi):
+            continue  # no cell of this span is used: not read
+        prod = sp.csr_matrix(Wc[:, lo:hi]) @ as64(M[lo:hi])
+        out += prod.toarray() if sp.issparse(prod) else np.asarray(prod)
+    return out
+
+
 def weighted_sums(M, W: sp.csr_matrix) -> np.ndarray:
     """``W @ M`` (k x genes) for a cells x genes matrix in memory or on disk
-    (a large dataset's counts, read by row blocks)."""
+    (a large dataset's counts, read by row blocks; a backed dataset's matrix, read in
+    spans). An in-memory CSR or dense matrix that is not float64 is multiplied a row
+    block at a time, so only one block is ever held as float64."""
     W = sp.csr_matrix(W)
+    if not (hasattr(M, "row_blocks") or sp.issparse(M) or isinstance(M, np.ndarray)):
+        return _on_disk_sums(M, W)
     if hasattr(M, "row_blocks"):
         out = np.zeros((W.shape[0], M.shape[1]), dtype=np.float64)
         Wc = sp.csc_matrix(W)
@@ -153,7 +205,9 @@ def weighted_sums(M, W: sp.csr_matrix) -> np.ndarray:
             if part.nnz:
                 out += np.asarray((sp.csr_matrix(part) @ sp.csr_matrix(block)).toarray(), dtype=np.float64)
         return out
-    prod = W @ (M if sp.issparse(M) else np.asarray(M))
+    from scview.core.sparse_sums import left_product
+
+    prod = left_product(W, M, PRODUCT_BLOCK_VALUES)
     return np.asarray(prod.toarray() if sp.issparse(prod) else prod, dtype=np.float64)
 
 

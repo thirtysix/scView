@@ -6,6 +6,26 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.89.0] - 2026-12-03
+
+Memory fixes: group sums and bulk deconvolution no longer copy the whole matrix, and a fix for the
+deconvolution self-check on datasets opened from disk.
+
+### Fixed
+- Bulk deconvolution (the self-check and a bulk run) no longer copies the whole counts matrix: a float32
+  counts layer was cast to float64 in one product, with no memory set aside (0.5 GB on a 19,249-cell
+  dataset). The sums are now made a block of cells at a time; results are unchanged.
+- The bulk deconvolution self-check failed (an internal error) on a dataset opened from disk whose counts are
+  in `.raw` or X, as a large upload that has not been run yet is. It now reads the counts in spans as they
+  are stored, with the same results as in memory.
+- Per-group and per-sample sums no longer cast the whole matrix to float64 at once. This covers pseudobulk
+  DE, the pseudobulk sample QC, the sex check, the study planner and other group summaries. On a
+  19,249-cell dataset with float32 counts the peak fell from 0.5 GB to 80 MB (study planner: 1.0 GB to
+  120 MB). Results are unchanged.
+- chromVAR's memory estimate was up to 11% under what a run used, so a run could be admitted without room for
+  it. The estimate now takes the larger of the run's two phases; checked on PBMC 10k and a mouse E18 brain,
+  it is 3-6% over the largest use measured (0.79 GB said for 0.76 GB used, 0.83 GB for 0.78 GB).
+
 ## [0.88.0] - 2026-11-30
 
 Memory fixes: checks and scores that reserved no memory, one of which could stop the server on its own.

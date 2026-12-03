@@ -677,3 +677,103 @@ def test_largest_donor_share_skips_small_donors():
         cell_donor=np.zeros(1, dtype=int))
     # d2 (5 cells, all A) is left out: A at most 90% (d0), B at most 20% (d1).
     np.testing.assert_allclose(ref.type_share_max, [0.9, 0.2])
+
+
+# ---------------------------------------------------------------------------
+# weighted_sums: no whole-matrix float64 copy (v0.89)
+# ---------------------------------------------------------------------------
+
+
+def _counts_and_weights(seed: int = 0):
+    rng = np.random.default_rng(seed)
+    M = sp.random(600, 80, density=0.2, format="csr", random_state=seed,
+                  data_rvs=lambda n: rng.integers(1, 50, n)).astype(np.float32)
+    W = sp.csr_matrix((rng.integers(1, 3, 900).astype(float),
+                       (rng.integers(0, 7, 900), rng.integers(0, 600, 900))), shape=(7, 600))
+    return M, W
+
+
+@pytest.mark.parametrize("block", [1, 7, 1000, 10**9])
+@pytest.mark.parametrize("kind", ["csr32", "dense32", "csc32", "csr64", "dense64"])
+def test_weighted_sums_equal_one_product(monkeypatch, block, kind):
+    from scview.core import deconvolution as dc
+
+    M, W = _counts_and_weights()
+    want = (W @ M.astype(np.float64)).toarray()
+    m = {"csr32": M, "dense32": M.toarray(), "csc32": M.tocsc(),
+         "csr64": M.astype(np.float64), "dense64": M.toarray().astype(np.float64)}[kind]
+    monkeypatch.setattr(dc, "PRODUCT_BLOCK_VALUES", block)
+    got = dc.weighted_sums(m, W)
+    assert got.dtype == np.float64
+    np.testing.assert_array_equal(got, want)  # integer counts: exact in float64
+
+
+def test_weighted_sums_float32_holds_one_block_not_a_copy():
+    import tracemalloc
+
+    from scview.core import deconvolution as dc
+
+    rng = np.random.default_rng(1)
+    n, g, per_row = 20_000, 2_000, 200  # 4M values: 16 MB of float32 data, a float64 copy 32 MB more
+    indices = np.sort(rng.integers(0, g, (n, per_row)), axis=1).ravel().astype(np.int32)
+    M = sp.csr_matrix((np.ones(n * per_row, np.float32), indices, np.arange(0, n * per_row + 1, per_row)),
+                      shape=(n, g))
+    W = sp.csr_matrix((np.ones(n), (rng.integers(0, 5, n), np.arange(n))), shape=(5, n))
+    tracemalloc.start()
+    W @ M  # what one product does: the whole matrix cast to float64 first
+    _, whole = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    old = dc.PRODUCT_BLOCK_VALUES
+    dc.PRODUCT_BLOCK_VALUES = 200_000
+    try:
+        tracemalloc.start()
+        out = dc.weighted_sums(M, W)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    finally:
+        dc.PRODUCT_BLOCK_VALUES = old
+    assert out.sum() == n * per_row
+    assert whole > 30 * 2**20  # 4M values as float64
+    assert peak < whole / 3, (peak, whole)  # blocks of 200k values
+
+
+@pytest.mark.parametrize("layout", ["raw_csr", "raw_csc", "x_csr", "x_dense"])
+def test_weighted_sums_of_a_matrix_on_disk(tmp_path, monkeypatch, layout):
+    """A backed dataset's ``.raw.X`` / X is anndata's on-disk matrix: before 0.89 it went to
+    numpy whole and the product failed (the self-check was a 500)."""
+    from scview.core import deconvolution as dc
+
+    M, W = _counts_and_weights(2)
+    W = sp.csr_matrix(W[:, :M.shape[0]])
+    W[:, 200:400] = 0  # a span with no used cell: not read
+    W.eliminate_zeros()
+    want = (W @ M.astype(np.float64)).toarray()
+    obs = pd.DataFrame(index=[f"c{i}" for i in range(M.shape[0])])
+    var = pd.DataFrame(index=[f"G{i}" for i in range(M.shape[1])])
+    stored = {"raw_csr": M, "raw_csc": M.tocsc(), "x_csr": M, "x_dense": M.toarray()}[layout]
+    a = ad.AnnData(X=stored if layout.startswith("x") else np.log1p(M.toarray()), obs=obs, var=var)
+    if layout.startswith("raw"):
+        a.raw = ad.AnnData(X=stored, obs=obs, var=var)
+    path = tmp_path / "d.h5ad"
+    a.write_h5ad(path)
+    b = ad.read_h5ad(path, backed="r")
+    try:
+        disk = b.raw.X if layout.startswith("raw") else b.X
+        assert not sp.issparse(disk) and not isinstance(disk, np.ndarray)
+        for block in (1, 37, 10**9):
+            monkeypatch.setattr(dc, "PRODUCT_BLOCK_VALUES", block)
+            np.testing.assert_array_equal(dc.weighted_sums(disk, W), want)
+    finally:
+        b.file.close()
+
+
+def test_self_check_on_a_backed_dataset_equals_in_memory(tmp_path):
+    a, _, _ = synthetic(n_donors=4, sd_noisy=0.8, seed=5)
+    want = dc.check(a, celltype_column="cell_type", donor_column="donor", n_mixtures=4, seed=1)
+    a.write_h5ad(tmp_path / "s.h5ad")
+    b = ad.read_h5ad(tmp_path / "s.h5ad", backed="r")
+    try:
+        got = dc.check(b, celltype_column="cell_type", donor_column="donor", n_mixtures=4, seed=1)
+    finally:
+        b.file.close()
+    pd.testing.assert_frame_equal(got.points, want.points)
