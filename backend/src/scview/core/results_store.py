@@ -143,7 +143,7 @@ ADDITIVE_STEPS = frozenset({
 # result goes stale after one only when it named a column whose labels changed (a DE by
 # ``mixscape_class`` after Mixscape re-ran, a Mixscape run after the guides were re-assigned).
 LABEL_STEPS = frozenset({"label_cells", "undo_label_cells", "combine_columns", "import_labels", "hashing_demux",
-                         "hashing_samples", "crispr_assign", "mixscape"})
+                         "hashing_samples", "crispr_assign", "mixscape", "rename_category"})
 HASHING_PROTEIN = "hashing_demux_protein"
 
 # Wilson 2022: a neighbours rebuild and a new annotation column marked all 20 DE,

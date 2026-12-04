@@ -12,7 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from scview.dependencies import get_dataset_manager
-from scview.core import category_order, cell_ontology, label_qualifiers, large_layout, preflight, working_copy
+from scview.core import category_order, cell_ontology, label_qualifiers, large_layout, preflight, provenance, working_copy
 from scview.core.dataset_manager import DatasetManager
 from scview.core.arrow_serializer import series_to_arrow_ipc
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
@@ -313,6 +313,11 @@ async def rename_obs_category(
             category_order.follow_rename(adata, column, body.old, new, merge)
             cell_ontology.follow_rename(adata, column, body.old, new, merge)
             label_qualifiers.follow_rename(adata, column, large=large_layout.is_large(adata))
+            try:  # in History and the replay script (QA round 10: a merge was in neither)
+                provenance.record_step(adata, step="rename_category", tool="scView label rename",
+                                       params={"column": column, "old": body.old, "new": new, "merge": merge})
+            except Exception as e:  # provenance must never block the edit
+                logger.warning("Could not record the rename in provenance: %s", e)
             # A new name alone: obs and the uns entries it replaced. Otherwise a full write
             # (markers worked out again), beside the file then swapped in.
             save_edit(adaptor, adata, output_path, before,
