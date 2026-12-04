@@ -29,7 +29,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import ConfigDict, model_validator
 from starlette.types import Receive, Scope, Send
 
-from scview.mcp import api, checks, files, modalities, params, spatial, tools, trajectory  # noqa: F401 - these register their tools
+from scview.mcp import (  # noqa: F401 - these register their tools
+    api, bulk, checks, files, modalities, params, spatial, tools, trajectory,
+)
 
 INSTRUCTIONS = """\
 scView: single-cell RNA-seq analysis running locally; these tools call the same routes as its browser UI.

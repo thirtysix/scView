@@ -16,7 +16,7 @@ from tests.test_mcp import _register as _register_mcp
 from tests.test_merge_check import _processed, _types
 
 NEW_TOOLS = {"cnv", "get_cnv", "count_split_check", "merge_check", "variable_gene_check", "rename_category",
-             "coexpression"}
+             "coexpression", "deconvolution", "deconvolution_check", "get_deconvolution"}
 
 
 async def _done(r: dict) -> dict:
@@ -138,3 +138,52 @@ async def test_coexpression_over_all_cells_and_one_group(client, dataset_manager
     assert r["n_cells"] == 240 and r["scope"] == "selection"
     text = await _call("coexpression", {"dataset_id": did, "gene": "NOPE"}, error=True)
     assert "NOPE" in text
+
+
+# --- bulk deconvolution -----------------------------------------------------------------------------
+
+async def test_deconvolution_from_a_server_path_rerun_and_read_back(client, dataset_manager, tmp_path,
+                                                                    monkeypatch):
+    import gzip
+
+    from scview.mcp import api
+    from tests.test_deconvolution import TYPES, _bulk_file, synthetic
+    from tests.test_deconvolution import _register as _register_dc
+
+    a, bulk, names = synthetic()
+    did = _register_dc(dataset_manager, a, "mdc")
+    empty = await _call("get_deconvolution", {"dataset_id": did})
+    assert empty["available"] is False and empty["defaults"]["n_donors"] == 4
+    text = await _call("deconvolution", {"dataset_id": did}, error=True)
+    assert "No earlier deconvolution" in text
+    share = tmp_path / "share"
+    share.mkdir()
+    (share / "bulk.tsv.gz").write_bytes(gzip.compress(_bulk_file(bulk, names)))
+    text = await _call("deconvolution", {"dataset_id": did, "path": str(share / "bulk.tsv.gz")}, error=True)
+    assert "MCP_IMPORT_DIRS" in text  # off until the server allows a folder
+    monkeypatch.setattr(api.settings(), "MCP_IMPORT_DIRS", str(share))
+    text = await _call("deconvolution", {"dataset_id": did, "path": str(tmp_path / "x.tsv")}, error=True)
+    assert "does not exist" in text
+    r = await _call("deconvolution", {"dataset_id": did, "path": str(share / "bulk.tsv.gz")})
+    assert r["method"] == "weighted" and r["n_samples"] == 3 and r["filename"] == "bulk.tsv.gz"
+    cols = r["cell_fractions"]["columns"]
+    assert cols[1:1 + len(TYPES)] == TYPES
+    s1 = dict(zip(cols, r["cell_fractions"]["rows"][0]))
+    assert s1["sample"] == "s1" and abs(s1["B cell"] - 0.4) < 0.05 and s1["converged"] is True
+    again = await _call("deconvolution", {"dataset_id": did, "method": "nnls"})
+    assert again["method"] == "nnls" and again["filename"] == "bulk.tsv.gz"
+    last = await _call("get_deconvolution", {"dataset_id": did})
+    assert last["result_id"] == again["result_id"]
+
+
+async def test_deconvolution_check_is_a_job(client, dataset_manager):
+    from tests.test_deconvolution import _register as _register_dc
+    from tests.test_deconvolution import synthetic
+
+    a, _, _ = synthetic(seed=2)
+    did = _register_dc(dataset_manager, a, "mdc2")
+    r = await _done(await _call("deconvolution_check", {"dataset_id": did, "n_mixtures": 5, "seed": 3}))
+    assert r["methods"] == ["weighted", "nnls"] and r["n_donors"] == 4 and r["overall"]["n_total"] == 2
+    assert "points" not in r and r["per_type"]["n_total"] >= 4
+    last = await _call("get_deconvolution", {"dataset_id": did, "kind": "check"})
+    assert last["result_id"] == r["result_id"]

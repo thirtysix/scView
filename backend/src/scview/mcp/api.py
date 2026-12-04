@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -69,10 +70,11 @@ def _detail(status: int, body: bytes) -> RouteError:
     return RouteError(status, text or f"The request failed ({status}).")
 
 
-def _scope(method: str, path: str, query: dict[str, Any] | None, body: bytes) -> dict[str, Any]:
+def _scope(method: str, path: str, query: dict[str, Any] | None, body: bytes,
+           content_type: str = "application/json") -> dict[str, Any]:
     qs = urlencode({k: v for k, v in (query or {}).items() if v is not None}, doseq=True)
     headers = [(b"host", b"127.0.0.1"), (b"accept-encoding", b"identity"),
-               (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]
+               (b"content-type", content_type.encode()), (b"content-length", str(len(body)).encode())]
     token = settings().ACCESS_TOKEN
     if token:
         headers.append((b"authorization", f"Bearer {token}".encode()))
@@ -84,9 +86,10 @@ def _scope(method: str, path: str, query: dict[str, Any] | None, body: bytes) ->
 
 async def _call(method: str, path: str, query: dict[str, Any] | None, body: Any,
                 on_chunk: Callable[[bytes], Awaitable[None]] | None,
-                disconnect: asyncio.Event | None) -> tuple[int, dict[str, str], bytes]:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = _scope(method, API + path, query, payload)
+                disconnect: asyncio.Event | None,
+                content_type: str = "application/json") -> tuple[int, dict[str, str], bytes]:
+    payload = body if isinstance(body, bytes) else b"" if body is None else json.dumps(body).encode()
+    scope = _scope(method, API + path, query, payload, content_type)
     sent = False
     status = 0
     headers: dict[str, str] = {}
@@ -137,6 +140,25 @@ async def get(path: str, **query: Any) -> Any:
 async def post(path: str, body: Any = None, **query: Any) -> Any:
     _, data = await request("POST", path, query, body if body is not None else {})
     return json.loads(data)
+
+
+async def post_form(path: str, fields: dict[str, str], files: dict[str, tuple[str, bytes]]) -> Any:
+    """POST a multipart form (an upload route: ``files`` name -> (file name, bytes)); its JSON answer."""
+    boundary = uuid.uuid4().hex
+    parts = []
+    for name, value in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+                     + value.encode() + b"\r\n")
+    for name, (filename, data) in files.items():
+        safe = filename.replace('"', "_").replace("\r", "_").replace("\n", "_")
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{safe}"\r\n'
+                     "Content-Type: application/octet-stream\r\n\r\n".encode() + data + b"\r\n")
+    body = b"".join(parts) + f"--{boundary}--\r\n".encode()
+    status, _, out = await _call("POST", path, None, body, None, None,
+                                 content_type=f"multipart/form-data; boundary={boundary}")
+    if status >= 400:
+        raise _detail(status, out)
+    return json.loads(out)
 
 
 async def stream(path: str, body: Any, on_event: EventFn,
