@@ -535,7 +535,7 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
         from_disk = _ranks_on_disk(adaptor)
 
         def _run_aucell() -> GeneSetScoreResponse:
-            data = adata if from_disk else working_copy.in_memory(adaptor)
+            data = adata if from_disk or not adata.isbacked else working_copy.in_memory(adaptor)
             scores, m, rk = _aucell(data, body.gene_set, body.max_rank)
             return GeneSetScoreResponse(
                 score_name=body.score_name,
