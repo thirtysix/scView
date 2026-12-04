@@ -99,3 +99,13 @@ def test_batch_hint_skips_columns_scview_writes():
     # vdj_status matched "status": the hint asked to integrate across V(D)J chain status.
     assert "vdj_status" not in build_insight(_adaptor(_processed_with("vdj_status"))).insight
     assert "split by stim" in build_insight(_adaptor(_processed_with("stim"))).insight
+
+
+def test_batch_hint_skips_tumour_subtypes():
+    # QA round 10: a breast tumour atlas was offered integration across its histological subtypes.
+    a = _processed_with("stim")
+    a.obs["disease"] = pd.Categorical(["invasive ductal carcinoma"] * 20 + ["invasive lobular carcinoma"] * 20)
+    del a.obs["stim"]
+    assert "split by disease" not in build_insight(_adaptor(a)).insight
+    a.obs["disease"] = pd.Categorical(["normal"] * 20 + ["invasive ductal carcinoma"] * 20)
+    assert "split by disease" in build_insight(_adaptor(a)).insight

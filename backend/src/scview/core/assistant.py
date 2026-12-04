@@ -1343,6 +1343,14 @@ def _looks_like_celltype_col(name: str) -> bool:
     return "celltype" in n or "cell_type" in n or name.endswith(_ANNO_SUFFIX)
 
 
+def _all_tumour_types(values) -> bool:
+    """Every value names a cancer (e.g. ductal vs lobular carcinoma): no normal group to align to."""
+    from scview.core.disease_context import CANCER_RE
+
+    vals = [str(v) for v in values]
+    return bool(vals) and all(CANCER_RE.search(v) for v in vals)
+
+
 def build_insight(adaptor) -> DatasetInsight:
     """One deterministic "I notice…" line when a dataset opens — what to do next.
 
@@ -1452,6 +1460,9 @@ def build_insight(adaptor) -> DatasetInsight:
             except Exception:  # pragma: no cover
                 continue
             k = int((vc > 0).sum())
+            if _all_tumour_types(vc[vc > 0].index):
+                # Histological subtypes of a tumour atlas are biology, not a batch (QA round 10, v0.92)
+                continue
             if 2 <= k <= 8 and vc.iloc[: min(k, 4)].min() >= max(20, 0.02 * n):
                 vals = ", ".join(map(str, vc.index[:4]))
                 return DatasetInsight(
