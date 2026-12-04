@@ -158,7 +158,8 @@ def disease_caution(adata, column: str, entry: dict) -> str:
     if n_high and column in adata.obs.columns:
         labels = adata.obs[column].astype(str).to_numpy()[high]
         counts = pd.Series(labels).value_counts()
-        top = ", ".join(f"{lab} ({n:,})" for lab, n in counts.head(2).items())
+        common = counts[counts >= 0.05 * n_high].head(2)  # a stray few cells are noise, not a call
+        top = ", ".join(f"{lab} ({n:,})" for lab, n in (common if len(common) else counts.head(1)).items())
         text += (f" {n_high:,} of {adata.n_obs:,} cells are CNV-high in the copy-number result; all of them got a "
                  f"normal label of this model, most often {top}.")
     else:

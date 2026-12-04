@@ -234,6 +234,14 @@ def test_celltypist_healthy_model_on_a_tumour_dataset_is_cautioned():
     assert "trained on healthy tissue: it has no class for malignant cells" in c
     assert "60 of 300 cells are CNV-high in the copy-number result; all of them got a normal label of this " \
            "model, most often LumHR (60)" in c
+    # Only labels with 5% or more of the CNV-high cells are named
+    a = _with_cnv(_tumour_like())
+    _celltypist_on(a)
+    a.obs["ct"] = a.obs["ct"].cat.add_categories(["Stray"])
+    a.obs.loc[a.obs_names[(a.obs["cluster"] == "tumour").to_numpy()][:2], "ct"] = "Stray"
+    from scview.core import celltypist_fit as fit
+    c = fit.summarize(a, "ct")["cautions"][0]
+    assert "most often LumHR (58)." in c and "Stray" not in c
     # Without a copy-number result: run it
     c = _celltypist_on(_tumour_like())[0]
     assert "Run Copy number" in c and "CNV-high" not in c
