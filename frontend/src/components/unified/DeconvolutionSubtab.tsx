@@ -326,7 +326,15 @@ export function DeconvolutionSubtab() {
                       {t}
                     </th>
                   ))}
-                  <th className="px-1 py-1 text-right font-medium" title="Share of the sample's variation the fit explains (R²)">
+                  <th
+                    className="px-1 py-1 text-right font-medium"
+                    title={
+                      "How well the reference profiles, mixed in the estimated amounts, match the sample's genes: " +
+                      "1 is a perfect match, 0 no better than the genes' mean, below 0 worse (marked !). It is taken " +
+                      "without the weighted fit's weights, so a few very high genes can pull it below 0 while the " +
+                      "fractions are still close."
+                    }
+                  >
                     Fit R²
                   </th>
                 </tr>
@@ -354,10 +362,18 @@ export function DeconvolutionSubtab() {
                         );
                       })}
                       <td
-                        className="px-1 py-0.5 text-right tabular-nums text-slate-500"
-                        title={s.converged ? `${s.iterations} rounds` : "did not settle; the last estimate is shown"}
+                        className={`px-1 py-0.5 text-right tabular-nums ${
+                          s.r2 != null && s.r2 < 0 ? "bg-amber-50 font-medium text-amber-700" : "text-slate-500"
+                        }`}
+                        title={
+                          (s.r2 != null && s.r2 < 0
+                            ? "Below 0: the mixed profiles match this sample's genes less well than their mean. "
+                            : "") + (s.converged ? `${s.iterations} rounds` : "did not settle; the last estimate is shown")
+                        }
+                        data-negative-r2={s.r2 != null && s.r2 < 0 ? true : undefined}
                       >
                         {s.r2 == null ? "–" : s.r2.toFixed(2)}
+                        {s.r2 != null && s.r2 < 0 ? " !" : ""}
                         {s.converged ? "" : " *"}
                       </td>
                     </tr>
