@@ -6,6 +6,11 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.93.0] - 2026-12-04
+
+Follow-ups from v0.92.0: saves of datasets opened from disk without reading them in, the header names long
+computations, and the variable-gene check names hand edits.
+
 ### Added
 - The header says when a long computation works on the dataset ("running: Copy number", with how long it has
   run in its tooltip) instead of "ready". `GET /datasets/{id}/activity` lists them in `compute`: copy number,
@@ -18,6 +23,8 @@ All notable changes to scView are documented here. The format is based on
   guide assignment, Mixscape, V(D)J, hashing, DSB, fragment QC, the merge check, PAGA and pseudotime. On a
   50,000-cell dataset at 3 GB the save's peak fell from 1.7-1.9 GB to 0.4-0.5 GB, and pseudotime went from
   25.5 s to 2.6 s.
+- Saving a merge-check result no longer needs the dataset's raw counts (the save merges labels only), so a
+  check made before the counts were dropped can still be saved.
 
 ### Fixed
 - The variable-gene check says when the clustering it compares with was edited by hand after clustering
