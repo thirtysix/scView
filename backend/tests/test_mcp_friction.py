@@ -161,6 +161,33 @@ async def test_the_common_names_are_taken_and_others_name_the_argument_meant(cli
     assert "Unknown argument 'column'" in text
 
 
+# --- get_dataset: how the matrices are held ------------------------------------------------------
+
+async def test_get_dataset_says_in_memory_backed_or_large_and_what_that_allows(client, dataset_manager,
+                                                                             monkeypatch):
+    from scview.core import anndata_adaptor, large_mode
+    from tests.large_fixture import counts_adata, make_large
+
+    did = _register(dataset_manager)
+    s = (await _call("get_dataset", {"dataset_id": did}))["storage"]
+    assert s["state"] == "in_memory" and "copy-number inference" in s["if_converted"]
+    assert "available_gb" in s and "read_in_gb" not in s
+
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    did_b = _register_adata(dataset_manager, _many_samples(), "mbacked")
+    s = (await _call("get_dataset", {"dataset_id": did_b}))["storage"]
+    assert s["state"] == "backed" and s["read_in_gb"] >= 0 and s["read_in_fits_now"] is True
+    assert "read_in_gb" in s["text"] and "if_converted" in s
+
+    folder = Path(dataset_manager.data_dir) / "uploads" / "mlarge"
+    make_large(folder, counts_adata())
+    (folder / "metadata.json").write_text(json.dumps({"id": "mlarge", "name": "mlarge", "status": "ready"}))
+    d = await _call("get_dataset", {"dataset_id": "mlarge"})
+    assert d["large_mode"] is True and d["storage"]["state"] == "large_mode"
+    assert d["storage"]["off_in_large_mode"] == list(large_mode.OFF_IN_LARGE_MODE)
+    assert "if_converted" not in d["storage"]
+
+
 @pytest.fixture(autouse=True)
 def _no_jobs_left():
     yield

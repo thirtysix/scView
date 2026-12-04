@@ -142,7 +142,10 @@ async def get_dataset(dataset_id: DatasetId) -> str:
     type and number of values, always all of them), the values of the small categorical
     columns (30 or fewer values, as many as fit; describe_column gives the rest), expression
     layers, active clustering, large-dataset mode, other modalities present, and whether RNA
-    velocity counts (spliced and unspliced) are attached."""
+    velocity counts (spliced and unspliced) are attached. storage says how the matrices are
+    held (in memory, backed: read from the file, or large-dataset mode) and what that allows:
+    the memory a whole-matrix tool needs to read a backed dataset in, and what large-dataset
+    mode turns off (for good, once a run converts the dataset)."""
     d = await _get(_ds(dataset_id))
     cols, values = [], {}
     for c in d.get("obs_columns") or []:
@@ -163,6 +166,8 @@ async def get_dataset(dataset_id: DatasetId) -> str:
         for layer in d.get("expression_layers") or []]
     large = d.get("large")
     out["large_mode"] = bool(large) if not isinstance(large, dict) else bool(large.get("large", True))
+    if d.get("status") == "ready":
+        out["storage"] = await _storage(dataset_id, out["large_mode"])
     out["modalities"] = [k for k in ("protein", "atac", "perturbation", "hashing", "spatial") if d.get(k)]
     if await asyncio.to_thread(_velocity_attached, dataset_id):
         out["modalities"].append("velocity")
@@ -2233,6 +2238,50 @@ async def _adaptor(dataset_id: str):
     if adaptor is None:
         raise ToolError("Dataset not found.")
     return adaptor
+
+
+STORAGE_TEXT = {
+    "in_memory": "Matrices in memory: every tool works on it.",
+    "backed": ("Backed: the matrices stay in the file and are read when needed. Tools that need the whole "
+               "matrix in memory (cell-level marker genes and DE, gene-set scoring, an in-memory pipeline "
+               "run) read it in first: read_in_gb beside the tool's own need, against available_gb; when "
+               "that does not fit the tool is refused with the memory it needs, and a run goes to "
+               "large-dataset mode only with allow_large_mode=true. Do the cell-level work first."),
+    "large_mode": ("Large-dataset mode: the matrices stay on disk and are read in blocks; the tools in "
+                   "off_in_large_mode are refused on it for good (pseudobulk DE, marker genes, score_genes "
+                   "scoring and the plots still work)."),
+}
+
+
+@_own_reads
+async def _storage(dataset_id: str, large: bool) -> dict[str, Any]:
+    """How the dataset's matrices are held and what that allows (``STORAGE_TEXT``); the
+    large-mode list is the one preflight names (``large_mode.OFF_IN_LARGE_MODE``)."""
+    from scview.core import large_mode, working_copy
+
+    mem = await _get("/system/memory")
+    avail = mem.get("available_bytes")
+    out: dict[str, Any] = {}
+    adaptor = api.dataset_manager().get_dataset(dataset_id)
+    if large:
+        out["state"] = "large_mode"
+        out["off_in_large_mode"] = list(large_mode.OFF_IN_LARGE_MODE)
+    elif adaptor is not None and working_copy._backed(adaptor):
+        out["state"] = "backed"
+        need = await asyncio.to_thread(working_copy.copy_bytes, adaptor)
+        out["read_in_gb"] = round(need / 2**30, 3)
+        if isinstance(avail, (int, float)):
+            out["read_in_fits_now"] = bool(need <= avail)
+    else:
+        out["state"] = "in_memory"
+    if isinstance(avail, (int, float)):
+        out["available_gb"] = round(avail / 2**30, 2)
+    out["text"] = STORAGE_TEXT[out["state"]]
+    if not large:
+        out["if_converted"] = ("A run that does not fit in memory converts it to large-dataset mode for good "
+                               "(preflight says so first): then off: " + "; ".join(large_mode.OFF_IN_LARGE_MODE)
+                               + ".")
+    return out
 
 
 @tool(READ)
