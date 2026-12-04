@@ -243,3 +243,31 @@ def test_annotator_asks_again_when_the_model_is_busy(monkeypatch):
     fit = P._annotate_llm(a, P.PipelineParams(), "cluster", "cell_type")
     assert calls["n"] == 2 and fit["llm_busy_retries"] == 1
     assert a.obs["cell_type"].astype(str).iloc[0] == "Monocytes"
+
+
+@pytest.mark.parametrize("label,ig,tr", [
+    ("LummHR-SCGB", False, False), ("Mature luminal cells", False, False), ("CD4-Treg", False, True),
+    ("CD8+ T cells", False, True), ("NK cells", False, True), ("Plasma cells", True, False),
+    ("B cells naive", True, False), ("Low-quality cells", False, False),
+])
+def test_immune_receptor_genes_qualify_only_their_own_lineage(label, ig, tr):
+    names = np.array(["IGKV3-20", "IGHG1", "IGKC", "JCHAIN", "TRBV7-2", "TRAC", "SCGB2A2"])
+    ok = dict(zip(names, LQ.lineage_gene_ok(names, label)))
+    assert [ok["IGKV3-20"], ok["IGHG1"], ok["IGKC"], ok["JCHAIN"]] == [ig] * 4
+    assert ok["TRBV7-2"] == tr and ok["TRAC"] == tr and ok["SCGB2A2"]
+
+
+def test_ambient_immunoglobulin_never_qualifies_an_epithelial_label():
+    """QA round 10 (breast tumours): 'LummHR-SCGB (IGKV3-20+ IGKV3-15+)', ambient plasma RNA."""
+    names = np.array(["IGKV3-20", "SCGB2A2", "ACTB"])
+    # two clusters of one label; cluster a detects IGKV3-20 and SCGB2A2 far more than b
+    sums = np.array([[90.0, 60.0, 100.0], [5.0, 5.0, 100.0]])
+    detected = np.array([[40.0, 30.0, 40.0], [2.0, 2.0, 40.0]])
+    sizes = np.array([40.0, 40.0])
+    todo = {"a": ("same_label", ["b"])}
+    lum = LQ.qualifiers(sums, detected, sizes, names, ["a", "b"], todo, {"a": "LummHR-SCGB", "b": "LummHR-SCGB"})
+    assert lum["a"]["plus"] == ["SCGB2A2"]
+    plasma = LQ.qualifiers(sums, detected, sizes, names, ["a", "b"], todo, {"a": "Plasma cells", "b": "Plasma cells"})
+    assert plasma["a"]["plus"] == ["IGKV3-20", "SCGB2A2"]
+    # without labels (a caller of the old signature): as before
+    assert LQ.qualifiers(sums, detected, sizes, names, ["a", "b"], todo)["a"]["plus"] == ["IGKV3-20", "SCGB2A2"]

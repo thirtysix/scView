@@ -15,7 +15,13 @@ Three checks around the CellTypist annotation step (``pipeline._annotate_celltyp
    another known tissue (the hint, else obs ``tissue``) its cells get the nearest class the model
    has, at high confidence: the immune model on kidney named 25,916 tubule nuclei "Epithelial
    cells" and podocytes "Alveolar macrophages" (QA round 6, v0.80). ``tissue_caution`` says so.
-4. Prediction confidence per label: ``{target}_confidence`` is each cell's highest
+4. Disease (v0.92): most catalog models were trained on healthy tissue. On a dataset that says
+   it is from a disease (obs ``disease``, else its title: ``disease_context.dataset_disease``), or
+   that has CNV-high cells in its copy-number result, ``disease_caution`` says the model has no
+   class for diseased or malignant cells, and how many CNV-high cells got one of its labels. QA
+   round 10 (Wu 2021 breast cancer): the normal-breast model named 17,599 of 24,489 cancer cells
+   mature luminal at median confidence 0.89, and every caution passed.
+5. Prediction confidence per label: ``{target}_confidence`` is each cell's highest
    class probability. CellTypist's probabilities are one-vs-rest (a sigmoid per
    class), and 0.5 (``LOW_CONFIDENCE``) is its own cut for calling a class in
    probability-match mode, so a cell below it fits no class of the model well. A
@@ -30,12 +36,15 @@ follows later renames of the labels.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable
 from typing import Literal
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 RUNS_KEY = "scview_celltypist"
 MIN_OVERLAP = 0.5  # share of the model's genes the dataset must have
@@ -116,6 +125,48 @@ def tissue_caution(model: Iterable[str] | None, dataset: Iterable[str] | None, s
             "tissue, or use the AI or marker-score method.")
 
 
+def disease_caution(adata, column: str, entry: dict) -> str:
+    """A sentence when a model trained on healthy (or non-tumour) tissue labelled a disease dataset
+    or one with CNV-high cells; "" otherwise. With a copy-number result, the CNV-high cells that got
+    one of the model's labels and the commonest of them."""
+    from scview.core import cnv
+    from scview.core.disease_context import dataset_disease, model_condition
+
+    model = str(entry.get("model") or "")
+    condition = entry.get("model_condition") or model_condition(model)
+    if condition == "cancer":
+        return ""
+    disease = dataset_disease(adata)
+    high = cnv.called_cells(adata)
+    n_high = int(high.sum()) if high is not None else 0
+    cancer = n_high > 0 or (disease is not None and disease["kind"] == "cancer")
+    if disease is None and not n_high:
+        return ""
+    if not cancer and condition != "healthy":
+        return ""  # a disease model on a (non-cancer) disease dataset
+    name = f" ({model})" if model else ""
+    if disease is not None:
+        where = f"This dataset is from {disease['text']} ({disease['from']})"
+    else:
+        where = "The copy-number result calls some cells CNV-high"
+    if not cancer:
+        return (f"{where}, and the model{name} was trained on healthy tissue: disease states it has not seen get "
+                "the nearest healthy type, often at high confidence. Read its labels as the nearest healthy type.")
+    text = (f"{where}, and the model{name} was trained on {'non-tumour' if condition == 'disease' else 'healthy'} "
+            "tissue: it has no class for malignant cells, so they get the nearest normal type, often at high "
+            "confidence.")
+    if n_high and column in adata.obs.columns:
+        labels = adata.obs[column].astype(str).to_numpy()[high]
+        counts = pd.Series(labels).value_counts()
+        common = counts[counts >= 0.05 * n_high].head(2)  # a stray few cells are noise, not a call
+        top = ", ".join(f"{lab} ({n:,})" for lab, n in (common if len(common) else counts.head(1)).items())
+        text += (f" {n_high:,} of {adata.n_obs:,} cells are CNV-high in the copy-number result; all of them got a "
+                 f"normal label of this model, most often {top}.")
+    else:
+        text += " Run Copy number (Unified View) to see which cells are likely malignant."
+    return text + " Treat the labels of tumour cells as their nearest normal type, not as normal cells."
+
+
 def gene_overlap(model_genes: Iterable[str], dataset_genes: Iterable[str]) -> dict:
     """How many of the model's genes the dataset has, matched exactly as CellTypist
     matches them."""
@@ -170,6 +221,14 @@ def run_columns(adata) -> list[str]:
     return [c for c in _registry(adata) if c in adata.obs.columns]
 
 
+def _disease_caution_or_none(adata, column: str, entry: dict) -> str:
+    try:
+        return disease_caution(adata, column, entry)
+    except Exception:  # noqa: BLE001 - a caution only: the summary stands
+        logger.warning("CellTypist disease caution skipped", exc_info=True)
+        return ""
+
+
 def summarize(adata, column: str) -> dict | None:
     """The run's record plus a per-label confidence table, or None when ``column``
     has no CellTypist confidence beside it."""
@@ -218,6 +277,7 @@ def summarize(adata, column: str) -> dict | None:
         species_warning(entry.get("model_species", ""), entry.get("dataset_species", "")),
         overlap_caution(entry.get("gene_overlap"), entry.get("n_shared_genes"),
                         entry.get("n_model_genes")),
+        _disease_caution_or_none(adata, column, entry),
     ):
         if text:
             cautions.append(text)

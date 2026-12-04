@@ -138,12 +138,35 @@ describe("CnvSubtab", () => {
     expect(plots).toContain("box:T cell;box:Epithelial");
     expect(screen.getByText("chr7 gain; chr10 loss")).toBeTruthy();
     expect(screen.getByText(/1 cluster with a high score/)).toBeTruthy();
+    expect(screen.queryByText("CNV call")).toBeNull(); // a result saved before the call: no call column
     expect(screen.getByText(/relative to T cell, B cell/)).toBeTruthy();
     fireEvent.click(screen.getByText("CNV cluster"));
     expect(useSettingsStore.getState().colorBy).toBe("cnv_leiden");
     fireEvent.change(screen.getByLabelText("Group the rows by"), { target: { value: "sample" } });
     await waitFor(() => expect(api.getCnvHeatmap).toHaveBeenLastCalledWith("d1", "sample"));
     expect(api.getCnv).toHaveBeenLastCalledWith("d1", "sample");
+  });
+
+  it("shows the per-dataset CNV-high call: a cluster under 2x called, the call column to colour by", async () => {
+    api.getCnv.mockResolvedValue({
+      ...SAVED,
+      clusters: [
+        { ...SAVED.clusters![0]!, called: true },
+        { cluster: "3", n: 40, mean: 0.017, ratio: 1.7, reference_share: 0.01, gains: ["chr8"], losses: [], high: false, called: true },
+        { cluster: "4", n: 30, mean: 0.014, ratio: 1.4, reference_share: 0.02, gains: [], losses: [], high: false, called: false },
+        { ...SAVED.clusters![1]!, called: false },
+      ],
+      call: { version: 1, floor: 1.33, min_floor: 1.2, high_ratio: 2, clusters: ["2", "3"], n_cells: 130 },
+    });
+    render(<CnvSubtab />);
+    await waitFor(() => screen.getByTestId("cnv-call-note"));
+    expect(screen.getByText(/2 clusters called CNV-high \(130 cells\): likely malignant cells/)).toBeTruthy();
+    expect(screen.getAllByText("CNV-high")).toHaveLength(2);
+    expect(screen.getByTestId("cnv-call-note").textContent).toMatch(/not a diagnosis/);
+    fireEvent.click(screen.getByText("CNV call"));
+    expect(useSettingsStore.getState().colorBy).toBe("cnv_call");
+    const t = await hoverTip(screen.getByText("CNV clusters"));
+    expect(t).toMatch(/above every cluster made mostly of reference cells \(1.33x here\)/);
   });
 
   it("explains the form and the result on hover, with no info icons", async () => {

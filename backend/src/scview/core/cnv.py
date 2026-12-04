@@ -38,7 +38,22 @@ The steps:
 Outputs: obsm ``X_cnv`` (cells x windows, float32), obs ``cnv_score`` (a cell's
 mean absolute value over the windows), obs ``cnv_leiden`` (PCA of X_cnv, 50
 components, no centring; 15-neighbour graph; Leiden at resolution 1, all as
-infercnvpy's ``tl.pca``/``pp.neighbors``/``tl.leiden``), uns ``scview_cnv``.
+infercnvpy's ``tl.pca``/``pp.neighbors``/``tl.leiden``), obs ``cnv_call`` (each
+cell's CNV cluster called "CNV-high" or "reference-like", below), uns ``scview_cnv``.
+
+The call (v0.92). A CNV cluster is "high" when its mean score is >= 2x the
+reference cells' and under half its cells are reference cells (``is_high``, the
+strict cut, unchanged). That fixed cut missed 4 tumours of the Wu 2021 breast atlas
+(QA round 10): each tumour's cancer cells formed a one-tumour CNV cluster at 1.65-1.84x,
+and the paper set its thresholds per tumour. The per-dataset call (``is_called``) also
+takes a cluster that scores above every cluster made mostly of reference cells (the
+reference's own spread; ``call_floor``, never under ``CALL_MIN_FLOOR``) and has at least
+one chromosome called gained or lost. On Wu (100,064 cells, 31 CNV clusters, floor 1.33x):
+17 clusters, 24,187 of 24,489 author-cancer cells (98.8%; strict 2x: 79.8%), 44 of 4,355
+author-normal epithelial cells and 139 of 71,220 others (precision 99.2%); CAFs (1.43x)
+and pericytes (1.24x), outside the reference, have no chromosome change and stay out. The
+call is an inference from expression, never a diagnosis: the column says "CNV-high", not
+"malignant". Results saved before v0.92 have no call: they read with the strict cut.
 
 What it cannot say: this is inferred from expression, not measured on DNA. It
 needs a true normal reference from the same samples; a reference of another
@@ -71,6 +86,9 @@ OBSM_KEY = "X_cnv"
 UNS_KEY = "scview_cnv"
 SCORE_COL = "cnv_score"
 CLUSTER_COL = "cnv_leiden"
+CALL_COL = "cnv_call"
+CALL_HIGH = "CNV-high"
+CALL_REFLIKE = "reference-like"
 TAG = "result:cnv"
 VERSION = 1
 
@@ -102,6 +120,8 @@ TARGET_SUM = 1e4
 CHUNK = 1000  # cells per block: a block is dense (cells x genes; ~18 bytes per value at its peak)
 HIGH_RATIO = 2.0  # a group "high" when its mean score is >= this x the reference cells' mean
 CHROM_CALL = 0.3  # chromosome mean >= this x the denoising cut: called a gain / loss
+CALL_MIN_FLOOR = 1.2  # the per-dataset call's floor (``call_floor``) is never below this ratio
+CALL_VERSION = 1
 MAX_HEATMAP_CELLS = 3000
 MAX_HEATMAP_COLS = 500
 
@@ -653,14 +673,25 @@ def save(adata, p: CnvPlan, res: CnvResult, *, resources: dict | None = None,
     adata.obs[SCORE_COL] = res.score.astype(np.float32)
     adata.obs[CLUSTER_COL] = pd.Categorical(np.asarray(res.labels).astype(str),
                                             categories=[str(c) for c in res.labels.categories])
+    rows = cluster_table(adata, info)
+    floor = call_floor(rows)
+    called = [r["cluster"] for r in rows if is_called(r, floor)]
+    labels = adata.obs[CLUSTER_COL].astype(str).to_numpy()
+    high_cells = np.isin(labels, called)
+    info["call"] = {"version": CALL_VERSION, "floor": floor, "min_floor": CALL_MIN_FLOOR,
+                    "high_ratio": HIGH_RATIO, "clusters": called, "n_cells": int(high_cells.sum())}
+    adata.obs[CALL_COL] = pd.Categorical(np.where(high_cells, CALL_HIGH, CALL_REFLIKE),
+                                         categories=[CALL_HIGH, CALL_REFLIKE])
     adata.uns[UNS_KEY] = {
         "info": json.dumps(info),
         "window_chromosome": p.windows["chromosome"].to_numpy(dtype=object).astype(str),
         "window_start": g["start"].to_numpy()[first].astype(np.int64),
         "window_end": g["end"].to_numpy()[last].astype(np.int64),
     }
-    provenance.record_step(adata, step="cnv", tool="scview.cnv", params=replay_params(p),
-                           resources=resources)
+    limit = CHROM_CALL * (info.get("cut") or info.get("noise_sd") or 0.0)
+    params = {**replay_params(p), "call_rule": CALL_VERSION, "call_high_ratio": HIGH_RATIO,
+              "call_min_floor": CALL_MIN_FLOOR, "call_chrom_limit": round(float(limit), 8)}
+    provenance.record_step(adata, step="cnv", tool="scview.cnv", params=params, resources=resources)
     return summary(adata, p.ref_column)
 
 
@@ -769,7 +800,91 @@ def cluster_table(adata, info: dict) -> list[dict[str, Any]]:
 
 
 def is_high(row: dict[str, Any]) -> bool:
+    """The strict cut: mean score >= ``HIGH_RATIO`` x the reference cells' and under half reference cells."""
     return row.get("ratio") is not None and row["ratio"] >= HIGH_RATIO and row.get("reference_share", 0) < 0.5
+
+
+def call_floor(rows: list[dict[str, Any]]) -> float:
+    """The per-dataset call's floor: the highest ratio of a CNV cluster made mostly (>= half) of
+    reference cells, so a called cluster scores above everything the reference itself reaches;
+    never below ``CALL_MIN_FLOOR`` nor above ``HIGH_RATIO``."""
+    ref = [float(r["ratio"]) for r in rows if r.get("ratio") is not None and r.get("reference_share", 0) >= 0.5]
+    return round(min(HIGH_RATIO, max([CALL_MIN_FLOOR, *ref])), 2)
+
+
+def is_called(row: dict[str, Any], floor: float) -> bool:
+    """CNV-high by the per-dataset call: the strict cut, or a score above ``floor`` with under half
+    reference cells and at least one chromosome called gained or lost (``calls``). Stroma outside the
+    reference sits a little above it with a flat profile (Wu 2021: CAFs 1.43x, no chromosome change)."""
+    if is_high(row):
+        return True
+    return (row.get("ratio") is not None and row["ratio"] > floor and row.get("reference_share", 0) < 0.5
+            and bool(row.get("gains") or row.get("losses")))
+
+
+def call_text(info: dict[str, Any]) -> str:
+    """The call's rule in words, for the co-pilot and notes."""
+    call = info.get("call")
+    if not call:
+        return (f"a CNV cluster is high when its mean score is >= {HIGH_RATIO:g}x the reference cells' and "
+                "under half its cells are reference cells")
+    return (f"a CNV cluster is called CNV-high when under half its cells are reference cells and its mean score "
+            f"is >= {HIGH_RATIO:g}x the reference cells', or above every cluster made mostly of reference cells "
+            f"({call['floor']:g}x here) with at least one chromosome gained or lost")
+
+
+def _quick_rows(adata, info: dict) -> list[dict[str, Any]]:
+    """Per CNV cluster: ratio and reference share only (no chromosome means): the strict cut."""
+    labels = adata.obs[CLUSTER_COL].astype(str).to_numpy()
+    score = adata.obs[SCORE_COL].to_numpy(dtype=np.float64)
+    ref_col = info["reference_column"]
+    in_ref = (adata.obs[ref_col].astype(str).isin(set(info["reference_groups"])).to_numpy()
+              if ref_col in adata.obs.columns else np.zeros(adata.n_obs, bool))
+    ref_score = info.get("reference_score") or 0.0
+    out = []
+    for c in pd.unique(labels):
+        m = labels == c
+        out.append({"cluster": str(c), "ratio": _r(score[m].mean() / ref_score, 2) if ref_score > 0 else None,
+                    "reference_share": _r(in_ref[m].mean(), 3)})
+    return out
+
+
+def called_clusters(adata, info: dict | None = None) -> set[str] | None:
+    """The CNV clusters called CNV-high (the saved call; a result saved before v0.92: the strict
+    cut), or None without a result. Reads obs only."""
+    info = info if info is not None else stored(adata)
+    if info is None or CLUSTER_COL not in adata.obs.columns:
+        return None
+    call = info.get("call")
+    if call:
+        return {str(c) for c in call.get("clusters") or []}
+    return {r["cluster"] for r in _quick_rows(adata, info) if is_high(r)}
+
+
+def called_cells(adata) -> np.ndarray | None:
+    """Per cell: in a CNV-high cluster (``called_clusters``); None without a result."""
+    clusters = called_clusters(adata)
+    if clusters is None:
+        return None
+    return adata.obs[CLUSTER_COL].astype(str).isin(clusters).to_numpy()
+
+
+def high_groups(adata, column: str, min_share: float = 0.5) -> dict[str, dict[str, Any]] | None:
+    """{group of ``column``: {n, n_high, share}} for the groups whose cells are at least ``min_share``
+    CNV-high; None without a CNV result (or no such column). What the annotator, cluster evidence and
+    the one-sample note read."""
+    high = called_cells(adata)
+    if high is None or column not in adata.obs.columns:
+        return None
+    s = adata.obs[column]
+    lab = s.astype(str).where(s.notna()).to_numpy(dtype=object)
+    out: dict[str, dict[str, Any]] = {}
+    for g in pd.unique(lab[pd.notna(lab)]):
+        m = lab == g
+        n, k = int(m.sum()), int(high[m].sum())
+        if n and k / n >= min_share:
+            out[str(g)] = {"n": n, "n_high": k, "share": round(k / n, 3)}
+    return out
 
 
 def summary(adata, groupby: str | None = None) -> dict[str, Any]:
@@ -785,8 +900,13 @@ def summary(adata, groupby: str | None = None) -> dict[str, Any]:
         out["by_group"] = None
         out["by_group_error"] = str(exc)
     out["clusters"] = cluster_table(adata, info)
+    called = set((info.get("call") or {}).get("clusters") or [])
     for r in out["clusters"]:
         r["high"] = is_high(r)
+        # The saved per-dataset call; a result saved before v0.92 has none: the strict cut
+        r["called"] = r["cluster"] in called if info.get("call") else r["high"]
+    out["call"] = info.get("call")
+    out["call_rule"] = call_text(info)
     return out
 
 
@@ -907,9 +1027,11 @@ def grounding_lines(adata) -> tuple[list[str], str]:
     high_groups = [g for g in groups if not g["reference"] and g["ratio"] is not None
                    and g["ratio"] >= HIGH_RATIO]
     high_groups.sort(key=lambda g: -g["mean"])
-    clusters = [c for c in cluster_table(adata, info) if is_high(c)]
-    detail = (f"ref: {refs} in {col}; {len(high_groups)} group(s) and {len(clusters)} CNV cluster(s) with "
-              f">= {HIGH_RATIO:g}x the reference score")
+    called = called_clusters(adata, info) or set()
+    clusters = [c for c in cluster_table(adata, info) if c["cluster"] in called]
+    n_cells = sum(c["n"] for c in clusters)
+    detail = (f"ref: {refs} in {col}; {len(high_groups)} group(s) with >= {HIGH_RATIO:g}x the reference score, "
+              f"{len(clusters)} CNV cluster(s) called CNV-high ({n_cells:,} cells)")
     parts = [f"- CNV (inferCNV-style from expression, ref: {refs} in '{col}', {info['n_genes']:,} genes, "
              f"window {info['params']['window']}): reference cells' mean score "
              f"{(info.get('reference_score') or 0):.3f}."]
@@ -923,7 +1045,14 @@ def grounding_lines(adata) -> tuple[list[str], str]:
         def one(c: dict) -> str:
             pat = ", ".join([f"{x} gain" for x in c["gains"][:3]] + [f"{x} loss" for x in c["losses"][:3]])
             return f"cluster {c['cluster']} (n = {c['n']:,}, {c['ratio']:.1f}x ref{'; ' + pat if pat else ''})"
-        parts.append(" High CNV clusters (cnv_leiden): " + "; ".join(one(c) for c in clusters[:5]) + ".")
+        parts.append(f" CNV-high clusters (cnv_leiden; {call_text(info)}): {len(clusters)} cluster(s), "
+                     f"{n_cells:,} cells: " + "; ".join(one(c) for c in clusters[:5])
+                     + (f"; and {len(clusters) - 5} more" if len(clusters) > 5 else "") + ".")
+        if info.get("call"):
+            parts.append(f" obs '{CALL_COL}' marks their cells '{CALL_HIGH}' and the rest '{CALL_REFLIKE}': "
+                         "likely malignant cells by this inference, not a diagnosis.")
+    else:
+        parts.append(f" No CNV cluster is called CNV-high ({call_text(info)}).")
     if any(str(n).startswith("layers['counts'] holds log values") for n in info.get("notes") or []):
         parts.append(" Caution: the counts layer held log values, so the expression was logged twice and "
                      "the scores understate copy-number changes.")

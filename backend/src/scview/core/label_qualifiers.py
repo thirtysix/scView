@@ -19,7 +19,10 @@ matrix the cluster markers were ranked on (log-normalised):
   says nothing).
 
 A gene must clear every cutoff to stand out; when none does, the cluster keeps its
-plain label rather than a weak qualifier. The record (``uns["<target>_qualifiers"]``,
+plain label rather than a weak qualifier. Immunoglobulin genes qualify only B and plasma
+labels, T-cell receptor genes only T and NK labels (``_IG`` / ``_TR``, v0.92): elsewhere they
+are ambient RNA of plasma or T cells (QA round 10, breast tumours: "LummHR-SCGB (IGKV3-20+
+IGKV3-15+)" on luminal cells and "CD4-Treg (IGKV1-5+ IGKV3-20+)" on T cells). The record (``uns["<target>_qualifiers"]``,
 JSON) keeps each cluster's genes, what it was compared with and the cutoffs.
 """
 
@@ -65,6 +68,13 @@ CUTOFFS = {
 # mouse Gm / Rik models, versioned ids.
 _UNINFORMATIVE = re.compile(
     r"^(?:ENS[A-Z]*G\d|LINC\d|LOC\d|A[CLP]\d{6}|RP\d+-|CT[ABCD]-|Gm\d+$)|-AS\d+$|Rik$|\.\d+$", re.I)
+# Immunoglobulin genes (variable, joining and constant segments, JCHAIN) and T-cell receptor
+# segments; and the labels of the cells that make them (B / plasma; T / NK / ILC).
+_IG = re.compile(r"^(?:IG[HKL][VJ]\d|IG[HKL][VJ]-|IGKC$|IGLC\d|IGH[GAMDE]\d?$|IGLL\d|JCHAIN$)", re.I)
+_TR = re.compile(r"^TR[ABDG](?:[VJ]\d|C\d?$)", re.I)
+_B_LABEL = re.compile(r"\bB\b|\bB[- ]?cells?\b|plasma|plasmablast|\bPC\b|germinal|naive B|memory B", re.I)
+_T_LABEL = re.compile(r"\bT\b|\bT[- ]?cells?\b|T-?reg|\bCD[48]\b|CD[48][+-]|\bNK|\bILC|MAIT|gamma|delta|"
+                      r"thymocyte|\bTh\d|Tfh|\bT[- ]?(?:helper|reg)", re.I)
 # One-cluster labels that call for a qualifier: a mixture, doublets, or no cell type.
 _MIXTURE = re.compile(r"/|\bdoublets?\b|\bmultiplets?\b", re.I)
 _NO_TYPE = {"unknown", "unassigned", "unidentified", "low-quality cells", "low quality cells", "none", "other"}
@@ -80,6 +90,19 @@ def record_key(target: str) -> str:
 
 def informative(gene: str) -> bool:
     return not (is_ribo_mito(gene) or _UNINFORMATIVE.search(gene))
+
+
+def lineage_gene_ok(names: np.ndarray, label: str) -> np.ndarray:
+    """Per gene: may it qualify ``label``? Immunoglobulin genes only on B / plasma labels, T-cell
+    receptor genes only on T / NK labels."""
+    ig = np.fromiter((bool(_IG.match(str(n))) for n in names), dtype=bool, count=names.size)
+    tr = np.fromiter((bool(_TR.match(str(n))) for n in names), dtype=bool, count=names.size)
+    ok = np.ones(names.size, dtype=bool)
+    if not _B_LABEL.search(label):
+        ok &= ~ig
+    if not _T_LABEL.search(label):
+        ok &= ~tr
+    return ok
 
 
 def needs_context(label: str) -> bool:
@@ -125,13 +148,16 @@ def _pick(score: np.ndarray, ok: np.ndarray, names: np.ndarray, n: int) -> list[
 
 
 def qualifiers(sums: np.ndarray, detected: np.ndarray, sizes: np.ndarray, names: np.ndarray,
-               groups: list[str], todo: dict[str, tuple[str, list[str]]]) -> dict[str, dict[str, Any]]:
+               groups: list[str], todo: dict[str, tuple[str, list[str]]],
+               labels: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """Each planned cluster's higher / lower genes from per-group sums of the log matrix
-    and of detection (rows = ``groups``, as ``marker_specificity._group_sums`` gives)."""
+    and of detection (rows = ``groups``, as ``marker_specificity._group_sums`` gives).
+    ``labels``: each cluster's label, for ``lineage_gene_ok``."""
     pos = {g: i for i, g in enumerate(groups)}
-    keep = np.fromiter((informative(str(n)) for n in names), dtype=bool, count=names.size)
+    informative_ = np.fromiter((informative(str(n)) for n in names), dtype=bool, count=names.size)
     out: dict[str, dict[str, Any]] = {}
     for g, (versus, ref) in todo.items():
+        keep = informative_ & lineage_gene_ok(names, labels[g]) if labels and g in labels else informative_
         i, r = pos[g], [pos[x] for x in ref if x in pos]
         n_c, n_r = float(sizes[i]), float(sizes[r].sum()) if r else 0.0
         entry: dict[str, Any] = {"versus": versus, "reference": ref, "n_cells": int(n_c),
@@ -197,7 +223,7 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None) -> dic
         codes = pd.Categorical(adata.obs[groupby].astype(str).to_numpy(), categories=groups).codes.astype(np.int64)
         sums, detected = _group_sums(X, codes, len(groups))
         sizes = np.bincount(codes[codes >= 0], minlength=len(groups)).astype(np.float64)
-        found = qualifiers(sums, detected, sizes, np.asarray(var_names).astype(str), groups, todo)
+        found = qualifiers(sums, detected, sizes, np.asarray(var_names).astype(str), groups, todo, labels)
     except Exception as exc:  # never fail the annotation for a qualifier
         logger.warning("Label qualifiers for '%s' failed: %s", target, exc)
         if on_failure is not None:

@@ -52,8 +52,21 @@ export interface CnvCluster {
   reference_share: number;
   gains: string[];
   losses: string[];
-  /** Score >= high_ratio x the reference and under half reference cells. */
+  /** Score >= high_ratio x the reference and under half reference cells (the strict cut). */
   high: boolean;
+  /** Called CNV-high by the saved per-dataset call (a result saved before v0.92: `high`). */
+  called?: boolean;
+}
+
+/** The per-dataset CNV-high call saved with a run (v0.92; absent on older results). */
+export interface CnvCall {
+  version: number;
+  /** The highest ratio of a cluster made mostly of reference cells (never under min_floor). */
+  floor: number;
+  min_floor: number;
+  high_ratio: number;
+  clusters: string[];
+  n_cells: number;
 }
 
 /** GET /cnv: the saved result (when `available`), whether a run can start, defaults. */
@@ -83,6 +96,9 @@ export interface CnvSummary {
   by_group?: { column: string; groups: CnvGroupScore[] } | null;
   by_group_error?: string;
   clusters?: CnvCluster[];
+  call?: CnvCall | null;
+  /** The call's rule in words. */
+  call_rule?: string;
 }
 
 export interface CnvStart {
