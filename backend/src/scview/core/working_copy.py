@@ -311,7 +311,7 @@ def hold(dm, dataset_id: str, need: int, what: str):
 
 @asynccontextmanager
 async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ...] | list[str] = (),
-                  wait: float = 0):
+                  wait: float = 0, read_in: int = 0, instead: str = ""):
     """Hold room for a read of ``need`` bytes (0: nothing to read, nothing is checked) until
     the block and the threads it started with ``held.run`` have ended, however they end.
     ``DatasetManager.reserve`` first: other open datasets closed, least recently used (never
@@ -319,7 +319,9 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
     ``what`` as the sentence's subject when it cannot fit. The datasets read are pinned
     (``_pin``) for as long, whatever ``need``: their backed files stay open under the read.
     ``wait``: seconds it may also wait while only other requests' reads keep it out
-    (``DatasetManager.reserve``'s ``read_wait``), queued behind them instead of refused."""
+    (``DatasetManager.reserve``'s ``read_wait``), queued behind them instead of refused.
+    ``read_in``: the bytes of ``need`` that read a backed dataset in, and ``instead``, what does
+    the work without that: both said in the refusal (``DatasetMemoryError.explained``)."""
     held = HeldRead()
     ids = (dataset_id, *also)
     release = unpin = _pin(dm, ids)
@@ -327,7 +329,14 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
         try:
             guard = dm.hold_read(ids, 0)  # not dropped to make the room
             try:
-                await dm.reserve(dataset_id, need, what=what, strict=True, read_wait=wait)
+                from scview.core.dataset_manager import DatasetMemoryError
+
+                try:
+                    await dm.reserve(dataset_id, need, what=what, strict=True, read_wait=wait)
+                except DatasetMemoryError as e:
+                    if read_in > 0 and type(e) is DatasetMemoryError:  # not a run's refusal
+                        raise e.explained(read_in, instead) from None
+                    raise
                 hold = dm.hold_read(ids, need, what)
             finally:
                 guard()
@@ -361,15 +370,17 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
 
 
 @asynccontextmanager
-async def read_in(dm, dataset_id: str, adaptor, what: str, then: int = 0):
+async def read_in(dm, dataset_id: str, adaptor, what: str, then: int = 0, instead: str = ""):
     """``reading`` for work that reads ``adaptor``'s dataset into memory whole (``in_memory``
     in a ``held.run`` thread) outside ``dataset_edit``: the copy (``copy_bytes``) and ``then``
-    bytes of work are reserved and held until it ends; nothing for a dataset in memory."""
+    bytes of work are reserved and held until it ends; nothing for a dataset in memory.
+    ``instead``: what does the work without the read-in, said in a refusal."""
     try:
         copy = max(0, await asyncio.to_thread(copy_bytes, adaptor))
     except Exception as e:  # never block the work on the estimate itself
         logger.warning("No in-memory estimate for %s: %s", dataset_id, e)
         copy = 0
     need = copy + max(0, then) if copy else 0
-    async with reading(dm, dataset_id, need, subject(dm, dataset_id, need, what)) as held:
+    async with reading(dm, dataset_id, need, subject(dm, dataset_id, need, what), read_in=copy,
+                       instead=instead) as held:
         yield held

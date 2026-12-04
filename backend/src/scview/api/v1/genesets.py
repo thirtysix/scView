@@ -445,12 +445,28 @@ def _scoring_need(adaptor, method: str) -> int:
         return 0
 
 
+# What scores a backed dataset without reading it in, said when the read-in is refused: AUCell
+# ranks a large dataset's cells from its file (score_genes reads a backed file in blocks anyway).
+_INSTEAD = {"aucell": "In large mode (a pipeline run converts the dataset to it, after asking) AUCell "
+                      "ranks the cells from the file in blocks, without this read."}
+
+
+def _read_in_bytes(adaptor) -> int:
+    try:
+        return max(0, working_copy.copy_bytes(adaptor))
+    except Exception:  # noqa: BLE001 - the estimate itself said so
+        return 0
+
+
 async def _held_score(dm, dataset_id: str, adaptor, method: str, what: str, fn):
     """``fn`` in a worker thread, its estimated memory (``_scoring_need``) held in the budget
-    until it ends; a 507 naming the dataset when it cannot fit. Scoring 20 genes on a
-    39,934-cell dataset in memory added 1.5 GB with nothing reserved."""
+    until it ends; a 507 naming the dataset when it cannot fit (saying when reading a backed
+    dataset in is most of it). Scoring 20 genes on a 39,934-cell dataset in memory added 1.5 GB
+    with nothing reserved."""
     need = await asyncio.to_thread(_scoring_need, adaptor, method)
-    async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what)) as held:
+    copy = await asyncio.to_thread(_read_in_bytes, adaptor) if need else 0
+    async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what),
+                                    read_in=copy, instead=_INSTEAD.get(method, "")) as held:
         return await _in_thread(fn, dataset_id, held)
 
 

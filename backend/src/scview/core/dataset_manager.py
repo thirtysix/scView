@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shutil
+import time
 import dataclasses
 import itertools
 import unicodedata
@@ -78,18 +79,41 @@ class DatasetBusyError(Exception):
         self.dataset_id = dataset_id
 
 
+def _gb_pair(need: int, available: int) -> tuple[str, str]:
+    """Need and free memory in GB, to one decimal unless that shows them equal: "needs about
+    4.3 GB; 4.3 GB free" and refused read as a contradiction (QA round 10: 4.33 vs 4.27)."""
+    gb = 1024**3
+    for digits in (1, 2, 3):
+        a, b = f"{need / gb:.{digits}f}", f"{available / gb:.{digits}f}"
+        if a != b:
+            break
+    return a, b
+
+
 class DatasetMemoryError(Exception):
     """Opening a dataset would need more memory than scView has, even with every
     other dataset closed: refused, instead of the system stopping the backend."""
 
     def __init__(self, dataset_id: str, need: int, available: int, limit: int,
-                 what: str = "Opening this dataset") -> None:
+                 what: str = "Opening this dataset", read_in: int = 0, instead: str = "") -> None:
         gb = 1024**3
+        need_gb, free_gb = _gb_pair(need, available)
+        # ``read_in``: the bytes of that need that read a backed dataset into memory (said when
+        # they are most of it); ``instead``: a sentence on what does the work without the read.
+        cost = (f" Most of that is reading the dataset into memory ({read_in / gb:.1f} GB): it "
+                "opened from its file because it does not fit in memory as a whole."
+                if read_in and read_in * 2 >= need else "")
         super().__init__(
-            f"{what} needs about {need / gb:.1f} GB at its peak; scView has "
-            f"{available / gb:.1f} GB free of its {limit / gb:.1f} GB limit, even with the other "
-            f"datasets closed. {memory_budget.more_memory_advice(limit_bytes=limit)}")
+            f"{what} needs about {need_gb} GB at its peak; scView has "
+            f"{free_gb} GB free of its {limit / gb:.1f} GB limit, even with the other "
+            f"datasets closed.{cost}{' ' + instead if instead else ''} "
+            f"{memory_budget.more_memory_advice(limit_bytes=limit)}")
         self.dataset_id = dataset_id
+        self.args_ = (dataset_id, need, available, limit, what)
+
+    def explained(self, read_in: int, instead: str = "") -> "DatasetMemoryError":
+        """The same refusal, saying the read-in is the cost and what works without it."""
+        return DatasetMemoryError(*self.args_, read_in=read_in, instead=instead)
 
 
 class RunMemoryError(DatasetMemoryError):
@@ -291,6 +315,9 @@ class DatasetManager:
         # like a run's growth, and the datasets they read are not dropped under them.
         self._reads: dict[object, RunReservation] = {}
         self._reading: Counter[str] = Counter()
+        # When a run last ended (``release_run`` / ``mark_idle``, monotonic seconds): a refusal
+        # waits for the memory it may still be freeing only shortly after (``_may_free_soon``).
+        self._run_ended_at = float("-inf")
 
     # ------------------------------------------------------------------
     # Loading
@@ -421,6 +448,18 @@ class DatasetManager:
     def release_run(self, dataset_id: str) -> None:
         """The run on ``dataset_id`` ended (saved, failed or cancelled): its growth is over."""
         self._runs.pop(dataset_id, None)
+        self._run_ended_at = time.monotonic()
+
+    def _may_free_soon(self) -> bool:
+        """Whether memory may come free by itself within ``REFUSAL_WAIT_SECONDS``: a run is
+        running or ended that recently (its copy is let go a moment after), a request's read is
+        held, or a read's memory is being given back (``working_copy._releasing``). Otherwise a
+        refusal is said at once: waiting changes nothing (QA round 10: every gene-set score on
+        an idle backend refused after the full wait, 14.5 s)."""
+        from scview.core import working_copy
+
+        return bool(self._runs or self._busy or self._reads or working_copy._releasing
+                    or time.monotonic() - self._run_ended_at < REFUSAL_WAIT_SECONDS)
 
     def run_reservations(self) -> dict[str, RunReservation]:
         return dict(self._runs)
@@ -620,8 +659,11 @@ class DatasetManager:
             if i >= REFUSAL_WAIT_SECONDS and (i >= REFUSAL_WAIT_SECONDS + read_wait
                                               or not self._reads_hold(need * (1 - band), free)):
                 break
+            if i == 0 and not self._may_free_soon():
+                break
             if i == 0:
-                logger.info("%s (%s) needs about %.1f GB; %.1f GB free: waiting up to %d s for memory",
+                logger.info("%s (%s) needs about %.1f GB; %.1f GB free: waiting up to %d s for the "
+                            "memory a run that ended, or other requests' reads, may still free",
                             what, dataset_id, need / 1024**3, max(0, free or 0) / 1024**3,
                             REFUSAL_WAIT_SECONDS + read_wait)
             await asyncio.sleep(1)
@@ -667,6 +709,8 @@ class DatasetManager:
         self._busy.setdefault(dataset_id, asyncio.Event())
 
     def mark_idle(self, dataset_id: str) -> None:
+        if dataset_id in self._busy:
+            self._run_ended_at = time.monotonic()
         event = self._busy.pop(dataset_id, None)
         if event is not None:
             event.set()
