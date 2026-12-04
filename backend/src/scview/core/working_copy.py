@@ -84,12 +84,44 @@ def give_back(need: int, release, always: bool = False) -> None:
         release()
 
 
-def _end_read_in(need: int, release) -> None:
+def _end_read_in(need: int, release):
     """End an edit's held read-in: given back whatever its size: an edit takes seconds, so the
     collection's ~0.2 s is nothing there, and the header estimate can sit under
     ``RELEASE_AFTER_BYTES`` while the read-in is not (160,675 x 313 Xenium: rose 389 MiB, 428
-    kept). ``DatasetEdit._end`` swallows errors, so ``give_back`` never raises."""
-    give_back(need, release, always=True)
+    kept). Returns the give-back's future (None when no event loop runs: released at once).
+    ``DatasetEdit._end`` swallows errors."""
+    try:
+        return _give_back_then(need, release, always=True)
+    except RuntimeError:
+        release()
+        return None
+
+
+async def reopen_backed(dm, dataset_id: str, adaptor):
+    """After an edit of a backed dataset has saved (``make_room`` read it in): open the saved
+    file backed again. The adaptor's in-memory copy is let go first (``drop_read_in``) and its
+    memory given back and its hold released (``DatasetEdit.give_back_read_ins``), so the
+    reopen is not weighed against the copy it replaces. QA round 10 (100,064 x 28,523 at
+    6 GB): a merge and a copy-number run saved, then the reopen beside the 3.7-4.8 GB copy was
+    refused (507 / "Copy number failed") and the copy stayed held until the next request.
+
+    The edit is saved whatever happens here: a reopen that does not fit now is logged and
+    left to the next request that opens the dataset (``get_or_load_dataset``), never raised.
+    Returns the new adaptor, or None then. Call it inside the ``dataset_edit``."""
+    from scview.core import obs_writes
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    dm.evict(dataset_id)
+    if adaptor is not None:
+        adaptor.drop_read_in()
+    edit = obs_writes.current_edit(dataset_id)
+    if edit is not None:
+        await edit.give_back_read_ins()
+    try:
+        return await dm.load_dataset(dataset_id)
+    except DatasetMemoryError as e:
+        logger.info("Saved %s; opening it again waits for the next request: %s", dataset_id, e)
+        return None
 
 
 def _backed(adaptor) -> bool:
@@ -159,10 +191,20 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
                          what="Reading this dataset into memory")
         if edit is not None:  # no await between the reserve and the hold
             release = dm.hold_read(dataset_id, copy, "Reading this dataset into memory")
-            # The edit ends after the caller reloads the dataset backed: the copy read in is
-            # garbage then, in reference cycles and pages glibc keeps. Given back as
-            # ``reading`` does: two merges on a 44,721 x 24,505 file left 0 and 731 MiB held.
-            edit.on_end(lambda: _end_read_in(copy, release))
+            # Once the saved file is opened again the copy read in is garbage, in reference
+            # cycles and pages glibc keeps. Given back as ``reading`` does: two merges on a
+            # 44,721 x 24,505 file left 0 and 731 MiB held. ``reopen_backed`` ends it before
+            # the reopen; the edit's end does if nothing did.
+            ended = False
+
+            def end_read_in():
+                nonlocal ended
+                if ended:
+                    return None
+                ended = True
+                return _end_read_in(copy, release)
+
+            edit.on_read_in_end(end_read_in)
     elif then > 0:
         await dm.free_memory_for(then, keep=dataset_id)
     return backed

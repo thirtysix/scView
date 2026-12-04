@@ -14,6 +14,7 @@ from scview.core import results_export, results_store, uns_history
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.dependencies import get_dataset_manager
+from scview.core import working_copy
 
 router = APIRouter()
 
@@ -102,8 +103,7 @@ async def restore_result(dataset_id: str, result_id: str,
             dm.evict(dataset_id)  # may hold a restore that was never saved
             raise HTTPException(status_code=500, detail=f"Could not restore the result: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
     # It is the current result now (in the h5ad); the one it replaced took its place here.

@@ -297,8 +297,7 @@ async def _edit(dm: DatasetManager, dataset_id: str, edit, what: str, fingerprin
             logger.error("%s failed for %s: %s", what, dataset_id, exc, exc_info=True)
             raise HTTPException(status_code=500, detail=f"{what} failed: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
     return result, await _adaptor(dm, dataset_id)

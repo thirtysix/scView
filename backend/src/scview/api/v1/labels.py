@@ -27,6 +27,7 @@ from scview.core.user_labels import (
     COMBINE_SEPARATOR, UNASSIGNED, LabelError, combine_columns, label_cells, restore, user_columns,
 )
 from scview.dependencies import get_dataset_manager
+from scview.core import working_copy
 
 logger = logging.getLogger(__name__)
 
@@ -112,8 +113,7 @@ async def _edit_and_save(
             logger.error("Labelling failed for %s: %s", dataset_id, exc, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the labels: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             # The cached dataset is the edited one and now matches the file.
             dm.saved_in_place(dataset_id, adaptor, output_path)

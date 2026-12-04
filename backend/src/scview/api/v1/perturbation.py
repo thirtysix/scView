@@ -150,8 +150,7 @@ async def post_assign(dataset_id: str, body: AssignRequest, dm: DatasetManager =
             logger.error("Guide assignment failed for %s: %s", dataset_id, e, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the guide assignment: {e!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result
@@ -196,8 +195,8 @@ async def _save(dm: DatasetManager, dataset_id: str, result: mixscape.MixscapeRe
             dm.evict(dataset_id)
             raise
         if backed:
-            dm.evict(dataset_id)
-            adaptor = await dm.load_dataset(dataset_id)
+            # None: saved, opened again by the next request (the old adaptor names the same cells)
+            adaptor = await working_copy.reopen_backed(dm, dataset_id, adaptor) or adaptor
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         mixscape.remember(adaptor, result)

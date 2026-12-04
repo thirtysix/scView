@@ -20,6 +20,7 @@ from scview.core import hashing, protein
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.dependencies import get_dataset_manager
+from scview.core import working_copy
 
 logger = logging.getLogger(__name__)
 
@@ -93,8 +94,7 @@ async def _save(dm: DatasetManager, dataset_id: str, edit, what: str):
             logger.error("Hashing %s failed for %s: %s", what, dataset_id, e, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the {what}: {e!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result

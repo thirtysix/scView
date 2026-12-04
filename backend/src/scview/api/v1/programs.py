@@ -135,8 +135,7 @@ async def _save(dm: DatasetManager, dataset_id: str, fit: gp.KFit, inp: gp.Progr
             dm.evict(dataset_id)  # the cached copy may hold programs that were never saved
             raise
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result

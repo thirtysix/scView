@@ -215,8 +215,7 @@ async def keep_resolution(
                          exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the clustering: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             # The cached dataset is the edited one and now matches the file.
             dm.saved_in_place(dataset_id, adaptor, output_path)
@@ -297,8 +296,7 @@ async def subcluster_group(
             logger.error("Sub-clustering failed for %s: %s", dataset_id, exc, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Sub-clustering failed: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result
@@ -682,8 +680,7 @@ async def save_merged(
             logger.error("Saving merged clusters failed for %s: %s", dataset_id, exc, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the merged clustering: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result

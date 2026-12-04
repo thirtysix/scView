@@ -140,8 +140,7 @@ async def _save(dm: DatasetManager, dataset_id: str, plan: cnv.CnvPlan, res: cnv
             dm.evict(dataset_id)  # the cached copy may hold a result that was never saved
             raise
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result
@@ -226,6 +225,11 @@ async def run_cnv(
                     break
                 if item["type"] == "result":
                     resources = watchdog.summary()
+                    # The computation's growth is over (its result is in memory, counted as
+                    # used): its hold goes before the save asks for room to read a backed
+                    # dataset in. Held through the save, 4.2 GB beside a 4.1 GB read-in
+                    # took a 6 GB backend to 92% (QA round 10).
+                    release()
                     result = await _save(dm, dataset_id, plan, item["result"],
                                          {"peak_gb": resources["peak_gb"], "limit_gb": resources["limit_gb"],
                                           "seconds": round(item["result"].seconds, 1)}, fingerprint)

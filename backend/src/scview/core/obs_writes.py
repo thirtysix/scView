@@ -62,9 +62,27 @@ class DatasetEdit:
     def __init__(self) -> None:
         self.tasks: list[asyncio.Future] = []
         self._on_end: list = []
+        self._read_ins: list = []
 
     def on_end(self, fn) -> None:
         self._on_end.append(fn)
+
+    def on_read_in_end(self, fn) -> None:
+        """``fn`` ends a backed dataset's read-in (``working_copy.make_room``): it gives the
+        copy's memory back and releases its hold, returning a future for that or None. It
+        runs at ``give_back_read_ins`` or, if nothing called that, when the edit ends."""
+        self._read_ins.append(fn)
+        self.on_end(fn)
+
+    async def give_back_read_ins(self) -> None:
+        """End the edit's read-ins now, before the edit itself ends: memory given back,
+        then the holds released (``working_copy.reopen_backed``: the saved file is opened
+        again with that room, not beside the copy). Safe to call twice."""
+        fns, self._read_ins = self._read_ins, []
+        for fn in fns:
+            fut = fn()
+            if fut is not None:
+                await fut
 
     def _end(self) -> None:
         fns, self._on_end = self._on_end, []

@@ -219,8 +219,7 @@ async def set_category_order(
             dm.evict(dataset_id)  # may hold an order that was never saved
             raise HTTPException(status_code=500, detail=f"Could not save the order: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
     return {"column": column, "order": order}
@@ -336,8 +335,7 @@ async def rename_obs_category(
                 dm.evict(dataset_id)  # may hold a rename that was never saved
                 raise HTTPException(status_code=500, detail=f"Could not save the rename: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
     return {"column": column, "old": body.old, "new": new}
