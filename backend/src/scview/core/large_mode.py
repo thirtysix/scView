@@ -67,7 +67,7 @@ HELD_PER_CELL = 8 + 8
 # said before a run that would convert it (preflight, the MCP ``run_pipeline`` opt-in).
 OFF_IN_LARGE_MODE = (
     "cell-level differential expression and the DE audit (pseudobulk DE stays)",
-    "AUCell scoring and comparing scoring methods (AUCell)",
+    "comparing scoring methods (AUCell)",
     "TF and pathway activity",
     "upstream TF candidates",
     "ligand-receptor communication",
