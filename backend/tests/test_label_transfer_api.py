@@ -151,3 +151,19 @@ def test_preflight_estimate_grows_with_the_cells_and_celltypist():
     assert preflight.label_transfer_need(h, h, method="celltypist", ref_open=True) > small
     assert preflight.label_transfer_need(h, h, method="projection", ref_open=False) > small
     pd.testing.assert_index_equal(a.var_names, b.var_names)
+
+
+async def test_a_backed_query_s_mapping_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The mapping goes to obs, obsm and uns only: the save copies a backed query's matrices as
+    # they are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    ref, did = _pair(dataset_manager, "b")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    events = await _run(client, did, reference_id=ref, label_column="cell_type", name="Blood ref")
+    assert [e for e, _ in events][-2:] == ["result", "complete"], events[-1]
+    saved = await saved_backed(dataset_manager, did, _query(), obs=["blood_ref_transfer", "blood_ref_unmapped"],
+                               obsm=["X_umap_ref_blood_ref"], uns=[lt.UNS_KEY])
+    assert provenance.read_provenance(saved)["history"][-1]["step"] == "label_transfer"

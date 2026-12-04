@@ -226,3 +226,22 @@ async def test_fragments_of_another_species_say_why_once(client, dataset_manager
     assert r.status_code == 422 and r.json()["detail"] == f"{st['genome_note']} Coverage tracks still work."
     r = await client.get(f"{API}/datasets/{did}/atac/coverage", params={"region": "chr1:49,000-51,000", "bins": 10})
     assert r.status_code == 200 and r.json()["genes"] == [] and r.json()["genes_note"] == st["genome_note"]
+
+
+async def test_a_backed_dataset_s_qc_is_saved_without_reading_it_in(client, dataset_manager, files, seeded,
+                                                                    monkeypatch):
+    # The QC goes to obs and uns only: the save copies a backed dataset's matrices as they are
+    # (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = _adata()
+    did = _register(dataset_manager, a, "fbk")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    await _attach(client, did, files)
+    r = await client.post(f"{API}/datasets/{did}/atac/fragments/qc-stream")
+    assert [e for e, _ in _events(r.text)][-2:] == ["result", "complete"], r.text[-400:]
+    saved = await saved_backed(dataset_manager, did, a, obs=[af.OBS_TSS, af.OBS_NUCLEOSOME, af.OBS_N_FRAGMENTS],
+                               uns=[af.UNS_KEY])
+    assert saved.obs[af.OBS_N_FRAGMENTS].sum() == 3040

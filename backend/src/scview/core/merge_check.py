@@ -157,17 +157,21 @@ def check(adata) -> None:
 
 
 def plan(adata, reference: str | None = None, resolution: float | None = None,
-         method: str | None = None, match_count: bool = True) -> Plan:
+         method: str | None = None, match_count: bool = True, for_save: bool = False) -> Plan:
     """The clustering to check: a column (default the active clustering), or the
-    dataset's graph clustered at ``resolution`` as the sweep shows it."""
-    p = _plan(adata, reference, resolution, method)
+    dataset's graph clustered at ``resolution`` as the sweep shows it. ``for_save``: the plan
+    of a save, which merges labels only: the dataset need not be one the check can re-process
+    (``check``; a backed dataset is saved without being read in)."""
+    p = _plan(adata, reference, resolution, method, for_save)
     p.match_count = bool(match_count)
     return p
 
 
-def _plan(adata, reference: str | None, resolution: float | None, method: str | None) -> Plan:
+def _plan(adata, reference: str | None, resolution: float | None, method: str | None,
+          for_save: bool = False) -> Plan:
     try:
-        check(adata)
+        if not for_save:
+            check(adata)
         if resolution is not None:
             method = method or rs.dataset_method(adata)
             if method not in rs.METHODS:

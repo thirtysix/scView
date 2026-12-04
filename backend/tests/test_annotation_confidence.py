@@ -425,3 +425,22 @@ async def test_endpoint_errors(client, dataset_manager):
     dataset_manager.evict("ds")
     info = (await client.get(url)).json()
     assert info["available"] is False and "PCA" in info["reason"]
+
+
+async def test_a_backed_dataset_s_check_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The check reads obsm and writes obs and uns only: the save copies a backed dataset's
+    # matrices as they are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = _blobs()
+    a.X = np.arange(a.n_obs * 3, dtype=np.float32).reshape(-1, 3)
+    _save(dataset_manager, a)
+    assert (await dataset_manager.get_or_load_dataset("ds")).adata.isbacked
+    forbid_read_in(monkeypatch)
+    r = await client.post("/api/v1/datasets/ds/annotation/confidence", json={"column": "cl", "alpha": 0.05})
+    assert r.status_code == 200, r.text
+    u = await client.post("/api/v1/datasets/ds/annotation/confidence/unknown", json={"column": "cl"})
+    assert u.status_code == 200, u.text
+    await saved_backed(dataset_manager, "ds", a, obs=[*r.json()["columns"].values(), u.json()["unknown_column"]],
+                       uns=[conf.REGISTRY_KEY])

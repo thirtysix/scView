@@ -184,6 +184,9 @@ class Recorded:
     leiden_iterations: int = -1
     # obs columns the scaling step regressed out of the variable genes (core/scaling.py)
     regress_out: list[str] = field(default_factory=list)
+    # Hand edits to the reference since it was clustered (groups merged by renaming, a merged
+    # or sub-clustered column, labels imported into it): the control re-clusters without them
+    reference_edits: list[str] = field(default_factory=list)
 
     @property
     def current(self) -> Setting:
@@ -344,7 +347,45 @@ def recorded(adata, reference: str | None = None) -> Recorded:
         pcs_older=_older_than_this(made_by),
         leiden_iterations=leiden.recorded_iterations(adata, reference),
         regress_out=_recorded_regress_out(adata, history, notes),
+        reference_edits=reference_edits(history, reference),
     )
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def reference_edits(history: list[dict], reference: str) -> list[str]:
+    """What was done to ``reference`` by hand since it was made, oldest first. A re-run of
+    the current setting cannot reproduce these (a 20k-cell tumour subset: the control is
+    ARI 1.0 on the clusters as made, below 1 once groups were merged by renaming).
+
+    Read back to the step that made the column: the last clustering for scView's own
+    clustering columns, else the merge, sub-clustering or label import that wrote it."""
+    out: list[str] = []
+    merged_by_rename = 0
+    for entry in reversed(history):
+        step, p = entry.get("step"), entry.get("params") or {}
+        if step == "clustering" and reference.startswith("scview_") and not reference.endswith(
+                ("_merged", "_sub")):
+            break
+        if step == "rename_category" and p.get("column") == reference and p.get("merge"):
+            merged_by_rename += 1
+        elif step == "merge_clusters" and p.get("target") == reference:
+            out.append(f"made from '{p.get('column')}' by merging "
+                       f"{_plural(len(p.get('merges') or []), 'pair')} of clusters")
+            break
+        elif step == "subcluster" and p.get("target") == reference:
+            out.append(f"group '{p.get('group')}' of '{p.get('column')}' was sub-clustered")
+            if p.get("column") != reference:
+                break
+        elif step == "import_labels" and p.get("column") == reference and p.get("n_changed", 1):
+            out.append("labels were imported into it")
+            if p.get("new_column"):
+                break
+    if merged_by_rename:
+        out.append(f"{_plural(merged_by_rename, 'group')} merged into another by renaming")
+    return list(reversed(out))
 
 
 def _recorded_regress_out(adata, history: list[dict], notes: list[str]) -> list[str]:

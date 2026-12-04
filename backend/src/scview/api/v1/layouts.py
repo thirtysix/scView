@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from scview.core import activity_registry
 from scview.core import layout_stability as ls
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, save_edit, uns_snapshot
@@ -161,7 +162,7 @@ async def run_layouts(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "layout_stability", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

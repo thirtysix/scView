@@ -198,6 +198,9 @@ export function controlMismatchReason(rec: HvgRecorded | null | undefined): stri
   if (rec?.reference_from_file) {
     reasons.push(`“${rec.reference}” came with the file rather than from scView’s clustering`);
   }
+  if (rec?.reference_edits?.length) {
+    reasons.push(`“${rec.reference}” was edited after clustering (${rec.reference_edits.join("; ")})`);
+  }
   if (rec?.pcs_older) {
     const when = [rec.pcs_made_by && `scView ${rec.pcs_made_by}`, rec.pcs_made_on].filter(Boolean).join(", ");
     reasons.push(

@@ -29,10 +29,11 @@ from pydantic import BaseModel, Field
 
 from scview.api.v1 import saved_scores as saved_scores_api
 from scview.config import Settings
+from scview.core import activity_registry
 from scview.core import gene_programs as gp
 from scview.core import large_mode
 from scview.core.dataset_manager import DatasetManager
-from scview.core.obs_writes import dataset_edit, uns_snapshot, write_derived
+from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.core import working_copy
 from scview.core.run_watchdog import RunWatchdog
 from scview.core.sse import keepalive
@@ -118,15 +119,15 @@ async def _save(dm: DatasetManager, dataset_id: str, fit: gp.KFit, inp: gp.Progr
             raise gp.ProgramsError("The dataset's cells changed while the programs ran (a pipeline run "
                                    "or a filter); nothing was saved. Run them again.")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await working_copy.make_room(dm, dataset_id, adaptor)
+        # obsm and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict[str, Any]:
-            data = working_copy.in_memory(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             out = gp.save(data, fit, inp, n_hvg=n_hvg, sweep=sweep, resources=resources,
                           fingerprint=fingerprint)
-            write_derived(data, output_path, adaptor.h5ad_path, before,
-                          obsm_keys=(gp.OBSM_KEY, gp.OBSM_RAW_KEY))
+            save_edit(adaptor, data, output_path, before, obsm_keys=(gp.OBSM_KEY, gp.OBSM_RAW_KEY))
             return out
 
         try:
@@ -233,7 +234,7 @@ async def run_programs(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "gene_programs", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

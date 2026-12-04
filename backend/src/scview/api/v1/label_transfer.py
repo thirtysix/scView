@@ -27,11 +27,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from scview.core import activity_registry
 from scview.core import label_transfer as lt
 from scview.core import large_mode, preflight, working_copy
 from scview.core.anndata_adaptor import opens_backed
 from scview.core.dataset_manager import DatasetManager
-from scview.core.obs_writes import dataset_edit, uns_snapshot, write_derived
+from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.core.run_watchdog import RunWatchdog
 from scview.core.sse import keepalive
 from scview.dependencies import get_dataset_manager
@@ -176,14 +177,15 @@ async def _save(dm: DatasetManager, dataset_id: str, p: lt.Prepared, out: dict, 
             raise lt.LabelTransferError("This dataset's cells changed while the mapping ran (a pipeline "
                                         "run or a filter); nothing was saved. Run it again.", 409)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await working_copy.make_room(dm, dataset_id, adaptor)
+        # obs, obsm and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
         emb = lt.columns_for(summary["prefix"])["embedding"]
 
         def work() -> dict[str, Any]:
-            data = working_copy.in_memory(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             result = lt.save(data, p, out, summary, resources=resources)
-            write_derived(data, output_path, adaptor.h5ad_path, before, obsm_keys=(emb,))
+            save_edit(adaptor, data, output_path, before, obsm_keys=(emb,))
             return result
 
         try:
@@ -339,7 +341,7 @@ async def run_label_transfer(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "reference_mapping", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

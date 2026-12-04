@@ -570,3 +570,21 @@ async def test_a_run_is_watched_as_one_step_against_its_estimate(monkeypatch):
     res = dict(events)["result"]["resources"]
     assert res["steps"]["atac"]["elapsed_s"] >= 2.0  # the whole run, not its last stage
     assert kinds[-1] == "complete" and "watched" not in atac_api._running
+
+
+async def test_metrics_are_attached_to_a_backed_dataset_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The metrics go to obs and uns only: the save copies a backed dataset's matrices as they are
+    # (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    did, _p, _t, a = _register_multiome(dataset_manager, "atb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    frame = pd.DataFrame({"barcode": a.obs_names, "is_cell": 1, "atac_raw_reads": 100, "atac_mitochondrial_reads": 10,
+                          "atac_fragments": 50, "atac_TSS_fragments": 25, "atac_peak_region_fragments": 40})
+    r = await client.post(f"{API}/datasets/{did}/atac/metrics",
+                          files={"file": ("per_barcode_metrics.csv", frame.to_csv(index=False))})
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a, obs=[atac_import.OBS_FRIP])
+    assert np.allclose(saved.obs[atac_import.OBS_FRIP], 0.8)

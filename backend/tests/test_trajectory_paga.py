@@ -377,3 +377,26 @@ def test_a_root_whose_tree_position_rests_on_a_close_tie_is_not_judged_inside():
     got = compute_dpt(a, "grp", "B")
     assert got["root_checks"]["paga"]["close_ties"] == ["A - C over A - B"]
     assert not any("sits inside the PAGA tree" in w for w in got["warnings"])
+
+
+async def test_a_backed_dataset_s_paga_and_pseudotime_are_saved_without_reading_it_in(client, dataset_manager,
+                                                                                      monkeypatch):
+    # PAGA (uns) and pseudotime (obs and uns) read the graph alone: a backed dataset is used as
+    # it is and saved into a copy of its file (v0.93; it was read in whole before).
+    from scview.core.trajectory import DPT_COLUMN
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a, _ = _with_graph()
+    did, _original = _register(dataset_manager, a)
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    r = await client.post(f"{API}/datasets/{did}/trajectory/paga", json={"groupby": "stage"})
+    assert r.status_code == 200, r.text
+    r = await client.post(f"{API}/datasets/{did}/trajectory/dpt", json={"root_column": "stage", "root_value": "early"})
+    assert r.status_code == 200, r.text
+    assert r.json()["n_unreachable"] == N_ISLAND
+    saved = await saved_backed(dataset_manager, did, a, obs=[DPT_COLUMN], uns=[PAGA_KEY])
+    assert json.loads(saved.uns[PAGA_KEY])["groupby"] == "stage"
+    assert not np.isfinite(saved.obs[DPT_COLUMN].to_numpy()[N_PATH:]).any()  # the island: unreachable
+    assert "connectivities" in saved.obsp  # the graph copied with the rest

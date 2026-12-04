@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from scview.core import activity_registry
 from scview.core import deconvolution as dc
 from scview.core import raw_upload, results_store
 from scview.core.dataset_manager import DatasetManager
@@ -346,7 +347,7 @@ async def run_check(dataset_id: str, body: CheckRequest, dm: DatasetManager = De
             else:
                 finish()
 
-    return StreamingResponse(keepalive(events()), media_type="text/event-stream",
+    return StreamingResponse(keepalive(activity_registry.tracked(dataset_id, "deconvolution_check", events())), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

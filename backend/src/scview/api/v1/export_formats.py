@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+from scview.core import activity_registry
 from scview.core import cellxgene_export as cx
 from scview.core import large_mode
 from scview.core import vitessce_export as vx
@@ -273,7 +274,7 @@ async def build_export(
             _running.discard((dataset_id, fmt))
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "export", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

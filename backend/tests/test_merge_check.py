@@ -411,3 +411,40 @@ def test_split_in_blocks_equals_the_split_in_one_pass(block, fmt):
         assert np.array_equal(old.indptr, new.indptr) and np.array_equal(old.indices, new.indices)
         assert np.array_equal(old.data, new.data)
     assert (sp.csr_matrix(before) != sp.csr_matrix(X)).nnz == 0  # the counts are left as they were
+
+
+async def test_a_backed_dataset_s_merged_clustering_is_saved_without_reading_it_in(client, dataset_manager,
+                                                                                  monkeypatch):
+    # The merged column goes to obs and uns only: the save copies a backed dataset's matrices as
+    # they are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = _processed()
+    did = _register(dataset_manager, a, "mcb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    r = await client.post(f"{API}/datasets/{did}/clustering/merge-check/save", json={"pairs": [["0", "1"]]})
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a, obs=["scview_leiden_r2.0_merged"])
+    merged = saved.obs["scview_leiden_r2.0_merged"].astype(str)
+    assert merged[a.obs["scview_leiden_r2.0"].astype(str).isin(["0", "1"]).to_numpy()].nunique() == 1
+    assert provenance.read_provenance(saved)["history"][-1]["step"] == "merge_clusters"
+
+
+async def test_an_in_memory_dataset_without_counts_still_saves_a_merge(client, dataset_manager):
+    # The save merges labels only, so it does not ask for the counts the check splits (v0.93):
+    # a check made before the counts were dropped can still be saved.
+    a = _processed()
+    del a.layers["counts"]
+    a.raw = None
+    X = a.X.toarray() if sp.issparse(a.X) else np.asarray(a.X)
+    a.X = sp.csr_matrix(np.abs(X) + 0.5)
+    with pytest.raises(mc.MergeCheckError, match="raw counts"):
+        mc.plan(a)
+    did = _register(dataset_manager, a, "mcm")
+    assert not (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    r = await client.post(f"{API}/datasets/{did}/clustering/merge-check/save", json={"pairs": [["0", "1"]]})
+    assert r.status_code == 200, r.text
+    merged = (await dataset_manager.get_or_load_dataset(did)).adata.obs["scview_leiden_r2.0_merged"].astype(str)
+    assert merged[a.obs["scview_leiden_r2.0"].astype(str).isin(["0", "1"]).to_numpy()].nunique() == 1

@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from scview.core import milo, milode
+from scview.core import activity_registry, milo, milode
 from scview.core.confounding import recorded_batch_key
 from scview.core.dataset_manager import DatasetManager
 from scview.core.replicates import donor_candidates, pick_donor
@@ -167,7 +167,7 @@ async def milode_run(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "milo_de", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -282,3 +282,21 @@ def test_agreement_through_a_no_type_label_is_flagged():
     assert out["labels"]["Normal"]["no_type"] == []
     assert "Low-quality cells" in out["no_type_note"]
     assert xc.is_no_type(" Unknown ") and not xc.is_no_type("Luminal")
+
+
+async def test_a_backed_dataset_s_consensus_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The consensus goes to obs and uns only: the save copies a backed dataset's matrices as
+    # they are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = _three_way()
+    a.X = np.arange(a.n_obs * a.n_vars, dtype=np.float32).reshape(a.n_obs, -1)
+    _save(dataset_manager, a)
+    assert (await dataset_manager.get_or_load_dataset("ds")).adata.isbacked
+    forbid_read_in(monkeypatch)
+    s = await client.post("/api/v1/datasets/ds/annotation/crosscheck/save",
+                          json={"columns": ["ref", "o1", "o2"], "reference": "ref", "name": "xc"})
+    assert s.status_code == 200, s.text
+    saved = await saved_backed(dataset_manager, "ds", a, obs=["xc_consensus", "xc_agreement"])
+    assert saved.obs["xc_consensus"].iloc[0] == "Unresolved"

@@ -34,7 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from scview.core import large_mode, preflight, working_copy
+from scview.core import activity_registry, large_mode, preflight, working_copy
 from scview.core import spot_deconvolution as sd
 from scview.core.anndata_adaptor import _read_in_keeping_open
 from scview.core.dataset_manager import DatasetManager
@@ -357,10 +357,11 @@ async def _save(dm: DatasetManager, dataset_id: str, p: sd.Prepared, out: dict, 
             raise sd.SpotDeconvolutionError("This dataset's spots changed while the fit ran (a pipeline run or a "
                                             "filter); nothing was saved. Run it again.", 409)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)  # a large dataset: written in place
+        # obs, obsm and uns only: a backed dataset is not read in; a large one is written in place.
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict[str, Any]:
-            data = editable(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             result = sd.save(data, p, out, summary, resources=resources)
             save_edit(adaptor, data, output_path, before, obsm_keys=(sd.OBSM_RNA, sd.OBSM_CELLS))
@@ -380,8 +381,9 @@ async def _save(dm: DatasetManager, dataset_id: str, p: sd.Prepared, out: dict, 
         return result
 
 
-def _stream(dataset_id: str, events_of) -> StreamingResponse:
-    return StreamingResponse(keepalive(events_of()), media_type="text/event-stream",
+def _stream(dataset_id: str, kind: str, events_of) -> StreamingResponse:
+    return StreamingResponse(keepalive(activity_registry.tracked(dataset_id, kind, events_of())),
+                             media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
@@ -491,7 +493,7 @@ async def run_spot_deconvolution(dataset_id: str, body: RunRequest,
     start = {"reference": ref_info["name"], "reference_id": body.reference_id,
              "celltype_column": body.celltype_column, "method": body.method, "estimate": est,
              "min_umi": body.min_umi}
-    return _stream(dataset_id, _events(dm, dataset_id, start, prepare,
+    return _stream(dataset_id, "spot_composition", _events(dm, dataset_id, start, prepare,
                                        lambda p, stop: sd.iter_fit(p, method=body.method, stop=stop),
                                        finish_item, "Spot composition", est["peak_bytes"], body.reference_id))
 
@@ -514,7 +516,7 @@ async def run_check(dataset_id: str, body: CheckRequest, dm: DatasetManager = De
 
     start = {"reference": ref_info["name"], "reference_id": body.reference_id,
              "celltype_column": body.celltype_column, "n_spots": sd.CHECK_SPOTS}
-    return _stream(dataset_id, _events(dm, dataset_id, start, prepare,
+    return _stream(dataset_id, "spot_composition_check", _events(dm, dataset_id, start, prepare,
                                        lambda p, stop: sd.iter_check(p, stop=stop),
                                        finish_item, "The spot composition self-check", est["peak_bytes"],
                                        body.reference_id))

@@ -39,8 +39,19 @@ export interface DatasetActivity {
   dataset_id: string;
   /** The pipeline run working on it; `step` null before its first step and while it saves */
   run: { step: string | null; cancelling: boolean } | null;
-  /** Another change holds the dataset (a label save, markers being computed, copy number) */
+  /** Another change holds the dataset (a label save, markers being computed, a result being saved) */
   edit: boolean;
+  /** Long computations working on it that hold no lock (copy number, the variable-gene check, ...),
+   * earliest first; absent from a backend before v0.93 */
+  compute?: DatasetCompute[];
+}
+
+export interface DatasetCompute {
+  kind: string;
+  /** What the page says: "Copy number" */
+  label: string;
+  /** ISO time it started */
+  started: string;
 }
 
 export function getDatasetActivity(datasetId: string): Promise<DatasetActivity> {

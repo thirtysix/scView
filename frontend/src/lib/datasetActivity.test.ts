@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { bannerText, chipText, isHeld, waitText } from "./datasetActivity";
+import { bannerText, chipText, chipTitle, computeText, isBusy, isHeld, waitText } from "./datasetActivity";
 
 const idle = { dataset_id: "d", run: null, edit: false };
 const run = (step: string | null, cancelling = false) => ({ dataset_id: "d", run: { step, cancelling }, edit: false });
@@ -26,5 +26,33 @@ describe("what a page says while a run or an edit holds the dataset", () => {
       expect(isHeld(a)).toBe(false);
       expect([waitText(a), chipText(a), bannerText(a)]).toEqual([null, null, null]);
     }
+  });
+
+  it("names a long computation that holds no lock in the chip, not in a waiting card", () => {
+    // v0.92 live check: copy number ran for minutes with "ready" in the header.
+    const started = "2026-12-04T10:00:00+00:00";
+    const now = Date.parse("2026-12-04T10:03:30Z");
+    const cnv = { ...idle, compute: [{ kind: "cnv", label: "Copy number", started }] };
+    expect(chipText(cnv)).toBe("running: Copy number");
+    expect(isBusy(cnv) && !isHeld(cnv)).toBe(true);
+    expect(computeText(cnv, now)).toBe(
+      "Running on this dataset: Copy number (3 min). Its result is saved when it ends; other views still answer meanwhile.");
+    expect(chipTitle(cnv, now)).toBe(computeText(cnv, now));
+    // the Data Assessment requests do not wait for it: no banner, no waiting text
+    expect([waitText(cnv), bannerText(cnv)]).toEqual([null, null]);
+
+    const two = { ...cnv, compute: [...cnv.compute, { kind: "merge_check", label: "Merge check", started }] };
+    expect(chipText(two)).toBe("running: Copy number +1");
+    expect(computeText(two, Date.parse(started))).toMatch(/^Running on this dataset: Copy number \(under a minute\), Merge check/);
+  });
+
+  it("puts a run first, and names the computation while an edit is saved", () => {
+    const compute = [{ kind: "cnv", label: "Copy number", started: "2026-12-04T10:00:00Z" }];
+    expect(chipText({ ...run("pca"), compute })).toBe("running: PCA");
+    const saving = { ...idle, edit: true, compute };
+    expect(chipText(saving)).toBe("running: Copy number");
+    expect(chipTitle(saving)).toBe(waitText(saving));
+    expect(bannerText(saving)).toMatch(/^Another change to this dataset is being saved \(running now: Copy number\)\./);
+    expect(isBusy({ ...idle, compute: [] })).toBe(false);
   });
 });

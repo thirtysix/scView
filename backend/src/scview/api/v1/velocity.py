@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from scview.core import preflight, raw_upload, results_store
+from scview.core import activity_registry, preflight, raw_upload, results_store
 from scview.core import velocity as vel
 from scview.core import velocity_direction as vd
 from scview.core import velocity_input as vi
@@ -356,7 +356,7 @@ async def run_velocity(dataset_id: str, body: RunRequest, dm: DatasetManager = D
             else:
                 finish()
 
-    return StreamingResponse(keepalive(events()), media_type="text/event-stream",
+    return StreamingResponse(keepalive(activity_registry.tracked(dataset_id, "velocity", events())), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

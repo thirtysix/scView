@@ -202,6 +202,11 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
                 if ended:
                     return None
                 ended = True
+                # An edit that failed after the read-in (a refused label, a save error) never
+                # reaches ``reopen_backed``: the cached adaptor kept the copy and the give-back
+                # freed nothing (a 50,000-cell file at 3 GB: 1.67 GB held after a 400). The
+                # file is the dataset as saved, so the adaptor opens it backed again.
+                adaptor.drop_read_in()
                 return _end_read_in(copy, release)
 
             edit.on_read_in_end(end_read_in)

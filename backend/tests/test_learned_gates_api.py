@@ -186,3 +186,20 @@ async def test_a_client_going_away_stops_training(dataset_manager, test_settings
         await asyncio.sleep(0.02)
     assert seen["stop"]() is True and did not in api._running
     assert lg.list_gates(dataset_manager.data_dir) == []
+
+
+async def test_saving_a_gate_records_it_on_a_backed_dataset_without_reading_it_in(client, dataset_manager,
+                                                                                  monkeypatch):
+    # Saving records a step in uns only: the save copies a backed dataset's matrices as they are
+    # (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    did = _register(dataset_manager, "lgb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    gate = (await _train(client, did))["gate"]
+    r = await client.post(f"{API}/learned-gates/{gate['id']}/save")
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, _cells())
+    assert provenance.read_provenance(saved)["history"][-1]["step"] == lg.STEP_TRAIN

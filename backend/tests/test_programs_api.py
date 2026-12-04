@@ -164,3 +164,20 @@ async def test_counts_only_and_dense_dataset_run(client, dataset_manager):
     assert events[-1][0] == "complete"
     saved = ad.read_h5ad(next((Path(dataset_manager.data_dir) / "derived" / did).glob("*.h5ad")))
     assert saved.obsm[gp.OBSM_KEY].shape == (a.n_obs, 3)
+
+
+async def test_a_backed_dataset_s_programs_are_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The programs go to obsm and uns only: the save copies a backed dataset's matrices as they
+    # are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a, _usage, _sets = _planted()
+    did = _register(dataset_manager, a, "pgb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    events = await _run(client, did, k=3, seeds=3)
+    assert [e for e, _ in events][-2:] == ["result", "complete"], events[-1]
+    saved = await saved_backed(dataset_manager, did, a, obsm=[gp.OBSM_KEY, gp.OBSM_RAW_KEY], uns=[gp.UNS_KEY])
+    assert saved.obsm[gp.OBSM_KEY].shape == (a.n_obs, 3)
+    assert provenance.read_provenance(saved)["history"][-1]["step"] == "gene_programs"

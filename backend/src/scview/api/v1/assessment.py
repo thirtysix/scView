@@ -1025,10 +1025,13 @@ async def save_qc_state_label(
         if body.column and body.column not in adaptor.adata.obs.columns:
             raise HTTPException(status_code=404, detail=f"Column '{body.column}' not found.")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obs and uns only: a backed dataset is not read in when its per-cell QC is cached (the
+        # states were shown first); otherwise working them out reads the counts, in memory.
+        light = bool(getattr(adaptor, "qc_cached", lambda **_: False)(ribo=True))
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=light)
 
         def _run():
-            work = editable(adaptor)
+            work = editable(adaptor, labels_only=light)
             result, states = qc_states.for_adaptor(adaptor, body.column or None)
             if result.get("column") is None or states is None:
                 raise qc_states.QcStatesError(result.get("note") or "No column to label by.")

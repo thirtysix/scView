@@ -399,3 +399,21 @@ async def test_post_saves_the_label_and_the_library_lists_it(client, dataset_man
     assert r.status_code == 400
     r = await client.post(f"{API}/datasets/{did}/qc/states/label", json={"column": "nope"})
     assert r.status_code == 404
+
+
+async def test_a_backed_dataset_s_label_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # Once the states were shown (per-cell QC cached), the label goes to obs and uns only: the
+    # save copies a backed dataset's matrices as they are (v0.93; it read the whole dataset in).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = _fixture()
+    did = _register(dataset_manager, a, "qcb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    assert (await client.get(f"{API}/datasets/{did}/qc/states")).status_code == 200
+    forbid_read_in(monkeypatch)
+    r = await client.post(f"{API}/datasets/{did}/qc/states/label", json={"column": "cell_type"})
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a, obs=["qc_state"], uns=[qc_states.REGISTRY_KEY])
+    assert int((saved.obs["qc_state"] == qc_states.LOW_RP_HIGH_MT).sum()) == \
+        r.json()["counts"][qc_states.LOW_RP_HIGH_MT]

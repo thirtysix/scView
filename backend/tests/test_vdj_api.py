@@ -111,3 +111,25 @@ async def test_a_contig_table_over_the_json_body_limit_is_accepted(client, datas
     r = await _attach(client, did, path)
     assert r.status_code == 200, r.text
     assert r.json()["attached"]["dropped"]["duplicate"] == len(rows) - len(t_rows()) + 1
+
+
+async def test_a_backed_dataset_s_repertoire_is_saved_without_reading_it_in(client, dataset_manager, tmp_path,
+                                                                           monkeypatch):
+    # Attach, redefine and remove write obs, obsm and uns only: each save copies a backed
+    # dataset's matrices as they are (v0.93; each read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = cells_adata()
+    did = _register(dataset_manager, a, "vb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    assert (await _attach(client, did, write_csv(tmp_path / "all.csv", t_rows() + b_rows()))).status_code == 200
+    r = await client.post(f"{API}/datasets/{did}/vdj/clonotypes", json={"same_v_gene": True})
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a, obs=["clonotype", vdj.STATUS_COL], obsm=[vdj.CHAINS_KEY])
+    assert [h["step"] for h in provenance.read_provenance(saved)["history"]][0] == "vdj_attach"
+    r = await client.delete(f"{API}/datasets/{did}/vdj")
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a)
+    assert "clonotype" not in saved.obs.columns and vdj.CHAINS_KEY not in saved.obsm
