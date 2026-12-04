@@ -454,6 +454,9 @@ interface Decided {
   unchecked: string[];
   /** Of `noted`: cells with at least the typical genes, told the list is unusual, not damaged (v0.92) */
   rich?: string[];
+  /** High mito alone with at least the typical genes: sent to the AI, not labelled Low-quality (v0.92,
+   *  `llm_high_mito_rich_to_ai`) */
+  mitoRich?: string[];
   /** Mostly CNV-high in the copy-number result: sent to the AI as likely tumour cells (v0.92) */
   cnv?: string[];
   /** A cancer dataset annotated without a copy-number result (v0.92) */
@@ -479,10 +482,10 @@ async function lastLlmNotes(datasetId: string, target: string): Promise<{ cut: s
     const d = { lowQuality: ids(p.llm_decided_low_quality), unidentified: ids(p.llm_random_markers),
       noted: ids(p.llm_random_markers_noted), toAi: ids(p.llm_high_mito_type_to_ai),
       unchecked: ids(p.llm_damaged_unchecked_to_ai), rich: ids(p.llm_random_markers_rich),
-      cnv: ids(p.llm_cnv_high_noted),
+      cnv: ids(p.llm_cnv_high_noted), mitoRich: ids(p.llm_high_mito_rich_to_ai),
       cnvSuggestion: typeof p.annotation_cnv_suggestion === "string" ? p.annotation_cnv_suggestion : null };
     const any = d.lowQuality.length || d.unidentified.length || d.noted.length || d.toAi.length || d.unchecked.length
-      || d.cnv.length || d.cnvSuggestion;
+      || d.cnv.length || d.mitoRich.length || d.cnvSuggestion;
     return { cut, decided: any ? d : null };
   } catch {
     return { cut: null, decided: null };
@@ -494,8 +497,9 @@ function DecidedNote({ decided, datasetId }: { decided: Decided; datasetId: stri
   const [showEvidence, setShowEvidence] = useState(false);
   const rich = decided.rich ?? [];
   const cnv = decided.cnv ?? [];
+  const mitoRich = decided.mitoRich ?? [];
   const groups = [...decided.lowQuality, ...decided.unidentified, ...decided.noted, ...decided.toAi,
-    ...decided.unchecked, ...cnv];
+    ...decided.unchecked, ...cnv, ...mitoRich];
   return (
     <div className="mt-2 space-y-0.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-600" data-testid="annotation-decided">
       {decided.lowQuality.length > 0 && (
@@ -535,6 +539,13 @@ function DecidedNote({ decided, datasetId }: { decided: Decided; datasetId: stri
         <p>
           Of these, {clusterList(rich)} {rich.length === 1 ? "has" : "have"} at least the typical number of genes per
           cell, so the AI was told the list is unusual, not damaged.
+        </p>
+      )}
+      {mitoRich.length > 0 && (
+        <p>
+          {clusterList(mitoRich).replace(/^c/, "C")} {mitoRich.length === 1 ? "has" : "have"} high mitochondrial RNA
+          but at least the typical number of genes per cell. Damaged cells lose genes, so the AI was asked, with a note
+          that {mitoRich.length === 1 ? "it" : "they"} may not be damaged.
         </p>
       )}
       {cnv.length > 0 && (

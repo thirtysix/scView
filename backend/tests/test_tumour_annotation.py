@@ -282,3 +282,48 @@ def test_one_sample_note_calls_cnv_high_clusters_tumour_cells_not_batch():
     text = confounding.single_sample_note(found, "leiden", "donor", 4, cnv_high={"t"})
     assert text.startswith("1 leiden cluster is almost all one donor") and "(Harmony)" in text
     assert text.endswith("not a batch effect.") and "(t) is CNV-high" in text
+
+
+def test_high_mito_with_typical_genes_goes_to_the_ai_not_low_quality():
+    # User decision 2026-12-04: damaged cells lose genes. QA round 10 (6-tumour subset, no copy-number
+    # result): two tumour clusters with 2,084-2,734 genes against 1,812 typical and 11-13% mito were
+    # labelled Low-quality cells by the high-mito rule.
+    report = types.SimpleNamespace(typical={"median_genes": 1000}, clusters=[
+        types.SimpleNamespace(group="m", flags=["high_mito"], median_genes=1200, top_donor_share=None),
+        types.SimpleNamespace(group="e", flags=["high_mito"], median_genes=1000, top_donor_share=None),
+        types.SimpleNamespace(group="h", flags=["high_mito"], median_genes=600, top_donor_share=None),
+        types.SimpleNamespace(group="d", flags=["low_quality", "high_mito"], median_genes=1500,
+                              top_donor_share=None),
+        types.SimpleNamespace(group="g", flags=["high_mito", "low_genes"], median_genes=1500,
+                              top_donor_share=None)])
+    check = MR.RandomCheck(checked=5)
+    markers = {g: ["A"] for g in "mehdg"}
+    decided, record = P.decide_clusters(check, report, markers)
+    assert decided == {g: "Low-quality cells" for g in ("d", "g", "h")}
+    assert record[P.HIGH_MITO_RICH] == ["e", "m"]
+    assert record["llm_decided_low_quality"] == ["d", "g", "h"]
+
+    line, label, recorded = CE.decision_line("m", None, record, check)
+    assert label is None and not recorded
+    assert "ask the AI" in line.text and "at least the typical number of genes" in line.text
+    rec = {"record": record, "target": "cell_type", "mapping": {"m": "Hepatocytes"}}
+    line, label, _ = CE.decision_line("m", rec, {}, check)
+    assert label is None and "named it Hepatocytes" in line.text
+
+
+def test_the_ai_is_told_a_gene_rich_high_mito_cluster_may_not_be_damaged(monkeypatch):
+    a = _tumour_like()
+    real = P._annotation_cluster_qc
+
+    def high_mito_tumour(adata, groupby):  # the tumour cluster flagged high_mito, as on the 6-tumour subset
+        rep = real(adata, groupby)
+        for r in rep.clusters:
+            if r.group == "tumour":
+                r.flags = [*r.flags, "high_mito"]
+        return rep
+
+    monkeypatch.setattr(P, "_annotation_cluster_qc", high_mito_tumour)
+    fit, sent = _annotate(monkeypatch, a, "tissue: breast\ntumour: Luminal epithelial cells | CL:none")
+    assert P.HIGH_MITO_RICH_NOTE in _listing(sent[0])["tumour"]
+    assert fit[P.HIGH_MITO_RICH] == ["tumour"] and "llm_decided_low_quality" not in fit
+    assert a.uns["cell_type_llm_mapping"]["tumour"] == "Luminal epithelial cells"

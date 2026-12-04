@@ -330,4 +330,17 @@ describe("AnnotationControl (CellTypist)", () => {
     expect(note.textContent).toContain("never labels it Low-quality cells");
     expect(note.textContent).toContain(suggestion);
   });
+
+  it("says which high-mito clusters went to the AI because their cells kept their genes (v0.92)", async () => {
+    getProvenance.mockResolvedValue({ recorded: { history: [{
+      step: "cell_type_annotation", tool: "t", timestamp: "",
+      params: { annotation_method: "llm", annotation_target: "paul15_clusters_celltypeAnno",
+        llm_high_mito_rich_to_ai: ["5"] },
+    }] } });
+    render(<AnnotationControl onAnnotate={vi.fn().mockResolvedValue(undefined)} running={false} species="human" />);
+    fireEvent.click(screen.getByText("Annotate cell types"));
+    const note = await screen.findByTestId("annotation-decided");
+    expect(note.textContent).toContain("Cluster 5 has high mitochondrial RNA but at least the typical number of genes");
+    expect(note.textContent).not.toContain("Low-quality cells itself");
+  });
 });

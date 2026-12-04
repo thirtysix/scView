@@ -403,6 +403,7 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
     else what ``pipeline.decide_clusters`` would decide now."""
     from scview.core.pipeline import (
         CNV_NOTED,
+        HIGH_MITO_RICH,
         LOW_QUALITY_LABEL,
         RANDOM_NOTED,
         RANDOM_RICH,
@@ -416,6 +417,9 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
     low, unid, noted, to_ai, unchecked, rich, cnv = (_ids(src.get(k)) for k in (
         "llm_decided_low_quality", "llm_random_markers", RANDOM_NOTED, "llm_high_mito_type_to_ai",
         UNCHECKED_TO_AI, RANDOM_RICH, CNV_NOTED))
+    mito_rich = _ids(src.get(HIGH_MITO_RICH))
+    told_mito = ("its cells have high mitochondrial RNA but at least the typical number of genes "
+                 "(damaged cells lose genes), so it may not be damaged")
     label = LOW_QUALITY_LABEL if group in low else UNIDENTIFIED_LABEL if group in unid else None
     told = "its markers do not beat 9 of 10 random gene lists of the same size against the marker databases"
     if group in rich:
@@ -439,6 +443,10 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
             return Line(kind="decision", text=(
                 f"High mito, but its markers best match {best}, a cell type with much mitochondrial RNA by nature, "
                 f"so the AI was asked{f' and named it {named}' if named else ''} in {where}.")), None, True
+        if group in mito_rich:
+            return Line(kind="decision", text=(
+                f"The AI was told that {told_mito}{f', and named it {named}' if named else ''} in {where}.")), \
+                None, True
         if group in unchecked:
             return Line(kind="decision", text=(
                 "Damaged by cluster QC, but the marker databases were not available to read its type, so the AI "
@@ -460,6 +468,9 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
         return Line(kind="decision", text=(
             f"High mito, but its markers best match {best}, a cell type with much mitochondrial RNA by nature: "
             "AI annotation would still ask the AI.")), None, False
+    if group in mito_rich:
+        return Line(kind="decision", text=(
+            f"AI annotation would ask the AI with a note that {told_mito}.")), None, False
     if group in unchecked:
         return Line(kind="decision", text=(
             "Damaged by cluster QC. AI annotation downloads the marker databases first and labels it Low-quality "

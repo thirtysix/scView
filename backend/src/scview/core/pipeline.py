@@ -1920,6 +1920,8 @@ def _annotate_llm(adata: ad.AnnData, params: PipelineParams, groupby: str, targe
     for g in decided_record.get(RANDOM_NOTED, []):
         note = RANDOM_RICH_NOTE if g in rich else RANDOM_NOTE
         qc[g] = f"{qc[g]}; {note}" if g in qc else note
+    for g in decided_record.get(HIGH_MITO_RICH, []):
+        qc[g] = f"{qc[g]}; {HIGH_MITO_RICH_NOTE}" if g in qc else HIGH_MITO_RICH_NOTE
     for g in decided_record.get(CNV_NOTED, []):
         note = cnv_note((cnv_high or {}).get(g, {}), decided_record.get(CNV_ONE_SAMPLE, {}).get(g))
         qc[g] = f"{qc[g]}; {note}" if g in qc else note
@@ -2083,6 +2085,15 @@ RANDOM_RICH = "llm_random_markers_rich"
 RANDOM_RICH_NOTE = ("markers match no cell type of the marker databases well (they do not beat 9 of 10 random "
                     "gene lists of the same size), but its cells have at least the typical number of genes: an "
                     "unusual program, not damaged cells")
+# Clusters flagged high_mito alone (not low_quality, not low_genes) whose cells have at least the typical
+# cluster's genes (v0.92, user decision 2026-12-04): sent to the AI with ``HIGH_MITO_RICH_NOTE`` instead of
+# labelled "Low-quality cells" here. Damaged cells lose genes as they leak; these have not. QA round 10
+# (Wu 2021 breast cancer, 6-tumour subset, no copy-number result): two tumour clusters, 4,237 cells with
+# 2,084-2,734 genes against 1,812 typical and 11-13% mito, were labelled Low-quality cells by this rule.
+HIGH_MITO_RICH = "llm_high_mito_rich_to_ai"
+HIGH_MITO_RICH_NOTE = ("high mitochondrial RNA, but its cells have at least the typical number of genes: "
+                       "damaged cells lose genes, so this may be a cell type or state rich in mitochondria "
+                       "(or tumour cells), not necessarily damaged")
 # Clusters whose cells are mostly CNV-high in scView's copy-number result (core/cnv.py, v0.92): never
 # labelled "Low-quality cells" by scView, sent to the AI with ``cnv_note``.
 CNV_NOTED = "llm_cnv_high_noted"
@@ -2234,7 +2245,9 @@ def _annotation_decided(adata: ad.AnnData, groupby: str, marker_map: dict[str, l
       ``high_mito``, unless its markers best match a type with much mito RNA by nature
       (``_HIGH_MITO_TYPE``): that cluster goes to the AI with its QC note. The marker databases are
       fetched first when missing (the step waits, ~1.5 min once); without them no type can be read,
-      so such clusters go to the AI with their QC note too (record ``UNCHECKED_TO_AI``).
+      so such clusters go to the AI with their QC note too (record ``UNCHECKED_TO_AI``). A cluster
+      flagged ``high_mito`` alone whose cells have at least the typical number of genes goes to the AI
+      with ``HIGH_MITO_RICH_NOTE`` (record ``HIGH_MITO_RICH``): damaged cells lose genes.
     - Markers that do not beat 9 of 10 random gene lists of the same size against the marker
       databases (``core/marker_randomness.py``) are not decided: the cluster goes to the AI with a
       QC note saying so (record ``RANDOM_NOTED``). Damaged wins when both hold. When its cells have
@@ -2282,20 +2295,28 @@ def decide_clusters(check, report, marker_map, cnv_high: dict[str, dict] | None 
     best = {str(g): t for g, t in check.best.items()}
     unchecked = sorted((g for g in damaged if g in in_map), key=str) if getattr(check, "skipped", None) else []
     to_ai = sorted((g for g in damaged if g in in_map and _HIGH_MITO_TYPE.search(best.get(g, ""))), key=str)
-    low = sorted((g for g in damaged if g in in_map and g not in to_ai and g not in unchecked), key=str)
-    noted = sorted((str(g) for g in check.flagged if str(g) in in_map and str(g) not in low
-                    and str(g) not in cnv), key=str)
     rows = {str(r.group): r for r in report.clusters} if report else {}
     typical = (getattr(report, "typical", None) or {}).get("median_genes") if report else None
-    rich = sorted((g for g in noted if g in rows and typical and getattr(rows[g], "median_genes", None) is not None
-                   and rows[g].median_genes >= typical
+
+    def gene_rich(g: str) -> bool:
+        genes = getattr(rows.get(g), "median_genes", None)
+        return bool(typical) and genes is not None and genes >= typical
+
+    mito_rich = sorted((g for g in damaged if g in in_map and g not in to_ai and g not in unchecked
+                        and not set(rows[g].flags) & {"low_quality", "low_genes"} and gene_rich(g)), key=str)
+    low = sorted((g for g in damaged if g in in_map and g not in to_ai and g not in unchecked
+                  and g not in mito_rich), key=str)
+    noted = sorted((str(g) for g in check.flagged if str(g) in in_map and str(g) not in low
+                    and str(g) not in cnv), key=str)
+    rich = sorted((g for g in noted if g in rows and gene_rich(g)
                    and not set(rows[g].flags) & {*_DAMAGE_FLAGS, "low_genes"}), key=str)
     one_sample = {g: rows[g].top_donor_share for g in cnv if g in rows and "one_donor" in rows[g].flags
                   and getattr(rows[g], "top_donor_share", None) is not None}
     decided = {g: LOW_QUALITY_LABEL for g in low}
     record = {k: v for k, v in (("llm_decided_low_quality", low), (RANDOM_NOTED, noted),
                                 ("llm_high_mito_type_to_ai", to_ai), (UNCHECKED_TO_AI, unchecked),
-                                (RANDOM_RICH, rich), (CNV_NOTED, cnv), (CNV_ONE_SAMPLE, one_sample)) if v}
+                                (RANDOM_RICH, rich), (CNV_NOTED, cnv), (CNV_ONE_SAMPLE, one_sample),
+                                (HIGH_MITO_RICH, mito_rich)) if v}
     return decided, record
 
 
