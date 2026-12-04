@@ -139,6 +139,28 @@ async def test_few_asked_genes_keep_every_samples_counts(client, dataset_manager
     assert sum(len(v) for v in g["counts"].values()) == 42 and "asked_genes_note" not in r
 
 
+# --- argument names ----------------------------------------------------------------------------
+
+async def test_the_common_names_are_taken_and_others_name_the_argument_meant(client, dataset_manager):
+    did = _register(dataset_manager)
+    by_col = await _call("crosstab", {"dataset_id": did, "row": "donor_id", "col": "stim"})
+    by_column = await _call("crosstab", {"dataset_id": did, "row": "donor_id", "column": "stim"})
+    assert by_column == by_col
+    r = await _call("sex_check", {"dataset_id": did, "sample_column": "donor_id"})
+    assert r["column"] == "donor_id"
+    # A family name: library_concordance's sample_column given as replicate_key.
+    a = await _call("library_concordance", {"dataset_id": did, "replicate_key": "donor_id"})
+    assert a == await _call("library_concordance", {"dataset_id": did, "sample_column": "donor_id"})
+    text = await _call("cell_ontology_ids", {"dataset_id": did, "colum": "stim"}, error=True)
+    assert "Unknown argument 'colum' for cell_ontology_ids. Did you mean 'column'?" in text
+    text = await _call("memory_status", {"limit": 5}, error=True)
+    assert "Unknown argument 'limit' for memory_status" in text
+    # The tool's own name and an alias both given: refused, never one silently dropped.
+    text = await _call("crosstab", {"dataset_id": did, "row": "donor_id", "col": "stim", "column": "sex"},
+                       error=True)
+    assert "Unknown argument 'column'" in text
+
+
 @pytest.fixture(autouse=True)
 def _no_jobs_left():
     yield

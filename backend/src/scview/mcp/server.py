@@ -16,6 +16,7 @@ each time, as one can run only once (tests start the app many times).
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hmac
 import json
 from collections.abc import AsyncIterator
@@ -25,7 +26,7 @@ from urllib.parse import urlsplit
 from mcp.server.mcpserver import MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import ConfigDict
+from pydantic import ConfigDict, model_validator
 from starlette.types import Receive, Scope, Send
 
 from scview.mcp import api, files, modalities, params, spatial, tools, trajectory  # noqa: F401 - these register their tools
@@ -73,16 +74,57 @@ def build() -> MCPServer:
     return server
 
 
+# Names an agent reaches for that a tool calls otherwise (QA round 10: one wasted call each),
+# taken as the tool's own name when that is not given too. Per tool, and for every tool that
+# has exactly one name of a family of names that mean the same column.
+ALIASES: dict[str, dict[str, str]] = {
+    "crosstab": {"column": "col", "row_column": "row", "col_column": "col"},
+    "sex_check": {"sample_column": "column", "donor_column": "column", "sample_key": "column"},
+}
+SAME_NAMES = (
+    {"sample_column", "sample_key", "replicate_key", "samples_column"},
+    {"groupby", "group_by", "groupby_column"},
+)
+
+
+def resolve_names(tool: str, names: set[str], args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` with each alias renamed to the tool's own name; an unknown name otherwise
+    is refused with the name meant and the tool's arguments (ValueError)."""
+    out = dict(args)
+    for given in [k for k in args if k not in names]:
+        meant = ALIASES.get(tool, {}).get(given)
+        if meant is None:
+            family = next((f for f in SAME_NAMES if given in f), set())
+            own = [n for n in family if n in names]
+            meant = own[0] if len(own) == 1 else None
+        if meant is not None and meant in names and meant not in out:
+            out[meant] = out.pop(given)
+            continue
+        close = difflib.get_close_matches(given, sorted(names), n=1, cutoff=0.5)
+        hint = f" Did you mean '{close[0]}'?" if close else ""
+        raise ValueError(f"Unknown argument '{given}' for {tool}.{hint} Its arguments: "
+                         f"{', '.join(sorted(names))}.")
+    return out
+
+
 def _strict(server: MCPServer) -> None:
     """Every tool refuses arguments it does not have (``additionalProperties: false``):
     the SDK's argument models ignore unknown names, which would make a misspelt
-    argument a call with its default. ``params`` of the run tools gets the
-    pipeline's own parameter schema (checked by the tool, with a hint)."""
+    argument a call with its default. A refusal names the argument meant; the common
+    other names of an argument (``ALIASES``, ``SAME_NAMES``) are taken as it. ``params``
+    of the run tools gets the pipeline's own parameter schema (checked by the tool,
+    with a hint)."""
     for t in server._tool_manager.list_tools():
         base = t.fn_metadata.arg_model
+        names = {f.alias or n for n, f in base.model_fields.items()}
+
+        def renamed(cls, data: Any, _tool: str = t.name, _names: set[str] = names) -> Any:
+            return resolve_names(_tool, _names, data) if isinstance(data, dict) else data
+
         strict = type(base.__name__, (base,), {
             "model_config": ConfigDict(**{**base.model_config, "extra": "forbid"}),
-            "__module__": base.__module__})
+            "__module__": base.__module__,
+            "_names": model_validator(mode="before")(classmethod(renamed))})
         t.fn_metadata.arg_model = strict
         schema = strict.model_json_schema(by_alias=True)
         if t.name == "run_pipeline":
