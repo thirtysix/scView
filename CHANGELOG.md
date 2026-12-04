@@ -30,8 +30,11 @@ cells, 26 tumours) at a 6 GB memory limit.
   with at least the typical number of genes are described to the AI as an unusual program, not damage, and a
   cluster with high mitochondrial RNA but at least the typical number of genes goes to the AI with a note
   instead of being labelled "Low-quality cells" by scView (damaged cells lose genes). A cancer dataset
-  annotated without a copy-number result gets a note to run it first. On the atlas, 0.91.0 labelled 16,622 of
-  24,489 cancer cells "Low-quality cells".
+  annotated without a copy-number result gets a note to run it first. On a tumour dataset the AI is also told
+  to call a cluster malignant only when its own note says CNV-high and to name every other cluster by its
+  lineage, and that cell-cycle genes alone name no lineage: without that, it named a normal luminal cluster
+  "Breast cancer cells" and a cycling T-cell cluster "Proliferating tumour cells". The prompt for other
+  datasets is unchanged. On the atlas, 0.91.0 labelled 16,622 of 24,489 cancer cells "Low-quality cells".
 - CellTypist warns when a model trained on healthy tissue labels a tumour or disease dataset, with how many
   CNV-high cells got a normal label.
 - The one-sample note no longer advises Harmony for CNV-high clusters (one tumour each is expected), the
