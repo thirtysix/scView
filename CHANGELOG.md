@@ -31,6 +31,8 @@ computations, and the variable-gene check names hand edits.
   (groups merged by renaming, a merged or sub-clustered column, imported labels). Re-running the current
   setting cannot reproduce those edits, so its ARI is below 1; the check said the data or the graph had
   changed. On clusters as made, the control reproduces them exactly (ARI 1.0 on a 20,000-cell tumour subset).
+- Pinned `opentelemetry-api` below 1.46: its 1.46.0 release (2026-12-04) changed a call that FastAPI's
+  request telemetry makes, so a backend built from source that day failed requests with a TypeError.
 - An edit of a dataset opened from disk that failed after reading it in (a refused label, a save error) kept
   the copy read in: 1.67 GB stayed held on a 50,000-cell dataset at 3 GB. The dataset now opens from disk
   again.
