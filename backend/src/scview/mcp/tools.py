@@ -326,7 +326,8 @@ async def describe_column(
         "One or two obs columns (e.g. ['sample'] or ['donor_id', 'condition']): summarise a numeric "
         "column per group (n, mean, median, quartiles, IQR) instead of over every cell."))] = None,
     limit: Limit = DEFAULT_LIMIT,
-    offset: Annotated[int, Field(ge=0, description="With groupby: the group row to start from.")] = 0,
+    offset: Annotated[int, Field(ge=0, description=(
+        "The row to start from: a category's values (largest first), or with groupby the group rows."))] = 0,
 ) -> str:
     """One obs column: each value's cell count (largest first) for a category (a category or
     text column in obs, even of numbers such as cluster ids), or a numeric summary (min,
@@ -362,11 +363,15 @@ async def describe_column(
                    mean=float(numeric.mean()))
     else:
         counts = s.astype(str).where(s.notna()).value_counts()
+        page = counts.iloc[offset:offset + clamp(limit)]
         out.update(kind="categories", n_values=int(len(counts)),
-                   counts=[[str(k), int(v)] for k, v in counts.head(clamp(limit)).items()])
-        if len(counts) > clamp(limit):
-            out["n_shown"] = clamp(limit)
-    return dumps(out)
+                   counts=[[str(k), int(v)] for k, v in page.items()])
+        if offset:
+            out["offset"] = offset
+        if len(counts) > offset + clamp(limit):
+            out["n_shown"] = len(page)
+            out["next_offset"] = offset + clamp(limit)
+    return dumps(out, _max_chars(limit))
 
 
 @tool(READ)
@@ -1168,6 +1173,8 @@ async def annotation_crosscheck(
 async def cell_ontology_ids(
     dataset_id: DatasetId,
     column: Annotated[str, Field(description="Obs column of cell-type labels (an annotator's or the author's).")],
+    limit: Limit = 60,
+    offset: Annotated[int, Field(ge=0, description="The label row to start from.")] = 0,
 ) -> str:
     """Each label of a column with its Cell Ontology (CL) id by strict name matching only: the
     same name or exact synonym, or the same once case, plurals, '+'/'positive', hyphens and a
@@ -1176,9 +1183,14 @@ async def cell_ontology_ids(
     'model'). The ontology (a pinned CL release) is downloaded on first use."""
     d = await _get(f"{_ds(dataset_id)}/annotation/ontology", column=column)
     cols = ["label", "cl_id", "cl_name", "how", "source", "n_cells"]
-    return dumps({"dataset_id": dataset_id, "column": column, "version": d.get("version"),
-                  "n_labels": d["n_labels"], "n_matched": d["n_matched"], "columns": cols,
-                  "labels": [[r.get(c) for c in cols] for r in d["labels"]]})
+    n = clamp(limit)
+    page = d["labels"][offset:offset + n]
+    out = {"dataset_id": dataset_id, "column": column, "version": d.get("version"),
+           "n_labels": d["n_labels"], "n_matched": d["n_matched"], "columns": cols,
+           "labels": [[r.get(c) for c in cols] for r in page]}
+    if offset + n < len(d["labels"]):
+        out.update(n_shown=len(page), next_offset=offset + n)
+    return dumps(out, _max_chars(n))
 
 
 @tool(WEB_READ)
@@ -1234,6 +1246,11 @@ async def cluster_evidence(
     dataset_id: DatasetId,
     column: Annotated[str, Field(description=(
         "Grouping column: a clustering or a cell-type column (default: the active clustering)."))] = "",
+    clusters: Annotated[list[str] | None, Field(max_length=200, description=(
+        "Only these groups (e.g. ['3', '12']); default: every group, a page at a time (offset, limit)."))] = None,
+    limit: Limit = DEFAULT_LIMIT,
+    offset: Annotated[int, Field(ge=0, description=(
+        "The group to start the page from (0 = the first); the reply's next_offset gives the next page."))] = 0,
 ) -> str:
     """Why each group of a column was labelled or flagged, in plain words from scView's own rules
     (never a probability): its markers against random genes (best marker-database p vs what 1 in
@@ -1242,12 +1259,56 @@ async def cluster_evidence(
     (80%+ of its cells; the donor and their share of all cells), database types as shares of the
     evidence (named groupings only), and the label scView gave ('Low-quality cells') or would give
     itself in an AI annotation, or the note the AI got. Markers must be computed first; the
-    marker lines need the marker databases (marker_db_check downloads them)."""
+    marker lines need the marker databases (marker_db_check downloads them). all_groups lists
+    every group's label; the evidence comes a page at a time (next_offset), or for clusters=[...]."""
     d = await _get(f"{_ds(dataset_id)}/clusters/evidence", column=column or None)
-    return dumps({"dataset_id": dataset_id, **pick(d, "column", "n_groups", "markers", "typing", "annotation", "notes"),
-                  "clusters": [{"group": c["group"], "n_cells": c["n_cells"], "label": c["label"],
-                                "decided": c["decided"], "evidence": [ln["text"] for ln in c["lines"]]}
-                               for c in d["clusters"]]})
+    every = d.get("clusters") or []
+    if clusters:
+        known = {str(c["group"]) for c in every}
+        missing = [g for g in clusters if str(g) not in known]
+        if missing:
+            raise ToolError(f"No group {', '.join(map(repr, missing))} in '{d.get('column')}'; its groups: "
+                            f"{', '.join(str(c['group']) for c in every[:60])}.")
+        wanted = {str(g) for g in clusters}
+        picked = [c for c in every if str(c["group"]) in wanted]
+    else:
+        picked = every[offset:]
+    out = {"dataset_id": dataset_id, **pick(d, "column", "n_groups", "markers", "typing", "annotation", "notes"),
+           # Every group's label in one line each, so a group past this page is seen and can be asked for.
+           "all_groups": {"columns": ["group", "n_cells", "label", "decided"],
+                          "rows": [[c["group"], c["n_cells"], c["label"], c["decided"]] for c in every]}}
+    rows_ = [{"group": c["group"], "n_cells": c["n_cells"], "label": c["label"], "decided": c["decided"],
+              "evidence": [ln["text"] for ln in c["lines"]]} for c in picked]
+    shown = _fit(out, rows_, clamp(limit), EVIDENCE_CHARS)
+    out["clusters"] = rows_[:shown]
+    if shown < len(rows_):
+        if clusters:
+            out["n_shown"] = f"{shown} of the {len(rows_)} groups asked for (the reply's size)"
+            out["not_shown"] = [r["group"] for r in rows_[shown:]]
+            out["more"] = "ask for the groups in not_shown with clusters=[...]"
+        else:
+            nxt = offset + shown
+            out["n_shown"] = f"{shown} of {len(every)} groups, from offset {offset}"
+            out["next_offset"] = nxt
+            out["more"] = (f"cluster_evidence(dataset_id, column, offset={nxt}) shows the next groups; "
+                           "clusters=[...] picks groups by name")
+    return dumps(out, 10**9)
+
+
+EVIDENCE_CHARS = 14000  # one cluster_evidence page (about 10-15 groups' evidence)
+
+
+def _fit(head: dict[str, Any], rows_: list[Any], limit: int, budget: int) -> int:
+    """How many of ``rows_`` (at most ``limit``, at least one) fit beside ``head`` in about
+    ``budget`` characters: a page never cut mid-way, so its next offset is exact."""
+    used = len(dumps(head, 10**9))
+    n = 0
+    for r in rows_[:limit]:
+        used += len(json.dumps(compact.rounded(r), separators=(",", ":"), default=str)) + 1
+        if n and used > budget:
+            break
+        n += 1
+    return n
 
 
 @tool(WRITE)
@@ -1531,9 +1592,38 @@ async def differential_expression(
                                     for g in comp["groups"][:5] if g.get("flagged")]
     if r.get("gene_filter"):  # pseudobulk: what each filter left out
         out["gene_filter"] = r["gene_filter"]
-    if asked:
-        out["asked_genes"] = r.get("asked_genes") or _asked_rows(asked, r)
-    return dumps(out, _max_chars(limit) + (1500 if asked else 0))
+    if not asked:
+        return dumps(out, _max_chars(limit))
+    # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each
+    # carrying 42 samples' counts): their per-sample counts are summarised when they do not fit.
+    rows_ = r.get("asked_genes") or _asked_rows(asked, r)
+    if len(json.dumps(compact.rounded(rows_), default=str)) > ASKED_CHARS:
+        rows_ = [_counts_summary(g) for g in rows_]
+        out["asked_genes_note"] = (
+            "Each asked gene's per-sample counts are summarised per side (samples, nonzero, median, "
+            "min, max) to fit; per_donor_expression(genes=[...]) gives each sample's values.")
+    head = json.loads(dumps(out, _max_chars(limit)))
+    head["asked_genes"] = compact.rounded(rows_)
+    return json.dumps(head, separators=(",", ":"), default=str)
+
+
+ASKED_CHARS = 6000  # asked genes' rows with every sample's counts up to this size; summarised above it
+
+
+def _counts_summary(g: dict[str, Any]) -> dict[str, Any]:
+    """An asked gene's row with its per-sample counts ({side: {sample: count}}) as a summary per side."""
+    counts = g.get("counts")
+    if not isinstance(counts, dict):
+        return g
+    out = {k: v for k, v in g.items() if k != "counts"}
+    summary = {}
+    for side, per in counts.items():
+        vals = np.asarray([v for v in (per or {}).values() if v is not None], dtype=float)
+        summary[side] = ({"n_samples": int(vals.size), "nonzero": int((vals > 0).sum()),
+                          "median": float(np.median(vals)), "min": float(vals.min()), "max": float(vals.max())}
+                         if vals.size else {"n_samples": 0})
+    out["counts_per_side"] = summary
+    return out
 
 
 def _asked_rows(asked: list[str], r: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2555,7 +2645,7 @@ async def job_status(
     if job is None:
         raise ToolError(f"No job '{job_id}' (jobs are kept in memory and lost when scView restarts).")
     await jobs.wait(job, wait_seconds)
-    return dumps(job.summary())
+    return dumps(job.summary(), job.max_chars)
 
 
 @tool(WRITE)
@@ -2567,4 +2657,4 @@ async def cancel_job(job_id: Annotated[str, Field(description="A running job's i
         raise ToolError(f"No job '{job_id}'.")
     await jobs.cancel(job)
     await jobs.wait(job, 10)
-    return dumps(job.summary())
+    return dumps(job.summary(), job.max_chars)

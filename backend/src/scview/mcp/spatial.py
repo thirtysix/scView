@@ -106,6 +106,7 @@ def _sections_wide(rows: list[dict[str, Any]], key: str, n: int) -> dict[str, An
 
 async def _started(job: jobs.Job, limit: int) -> str:
     """The job's result when it ends within WAIT_SECONDS, else its id to follow."""
+    job.max_chars = _max_chars(limit)
     await jobs.wait(job, WAIT_SECONDS)
     out = job.summary()
     if job.status == "running":
