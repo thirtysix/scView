@@ -122,6 +122,28 @@ describe("AnnotationCrosscheckCard", () => {
     expect(rows[0]!.textContent).toContain("1 (16.7%, → Mono)");
   });
 
+  it("marks agreement that comes through a no-type label (v0.92)", async () => {
+    runCrosscheck.mockResolvedValue({
+      ...RESULT,
+      labels: {
+        ...RESULT.labels,
+        T: { n_cells: 60, mean_agreement: 0.98, disagreeing: [], no_type: ["leiden"], annotators: { leiden: {
+          agreement: 0.98, disagrees: false, no_type_share: 0.68,
+          calls: [{ label: "Low-quality cells", share: 0.68, maps_to: "T", no_type: true }, { label: "0", share: 0.3, maps_to: "T" }] } } },
+      },
+      no_type_note: "Labels with no cell type map like any other.",
+    });
+    render(<AnnotationCrosscheckCard datasetId="d1" />);
+    await waitFor(() => expect((screen.getByLabelText("Reference") as HTMLSelectElement).value).toBe("cell_type_llm"));
+    fireEvent.click(screen.getByRole("button", { name: /Compare/ }));
+    const note = await screen.findByTestId("crosscheck-no-type");
+    expect(note.textContent).toContain("Labels with no cell type map like any other. T: leiden 68.0%.");
+    const rows = within(screen.getByTestId("crosscheck-labels")).getAllByRole("row").slice(1);
+    const t = rows.find((r) => (r as HTMLTableRowElement).cells[0]!.textContent === "T") as HTMLTableRowElement;
+    expect(t.textContent).toContain("Low-quality cells (68.0%, no type)");
+    expect(t.cells[4]!.className).toContain("text-amber-700");
+  });
+
   it("sorts the label table on a header click", async () => {
     render(<AnnotationCrosscheckCard datasetId="d1" />);
     await waitFor(() => expect(getCrosscheckInfo).toHaveBeenCalled());
