@@ -712,10 +712,10 @@ def _protein_pca(inp: WnnInputs) -> np.ndarray:
 
 
 def _umap(holder, neighbors_key: str, key_added: str, min_dist: float) -> np.ndarray:
-    import scanpy as sc
+    from scview.core import umap_gil
 
-    sc.tl.umap(holder, neighbors_key=neighbors_key, key_added=key_added, min_dist=min_dist,
-               random_state=SEED)
+    umap_gil.umap(holder, neighbors_key=neighbors_key, key_added=key_added, min_dist=min_dist,
+                  random_state=SEED)
     return np.asarray(holder.obsm[key_added], dtype=np.float32)
 
 

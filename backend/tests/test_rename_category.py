@@ -65,3 +65,26 @@ async def test_metadata_json_sends_null_for_missing(client, dataset_manager):
     r = await client.get(f"{API}/datasets/{did}/metadata/cell_type", params={"format": "json"})
     assert r.status_code == 200, r.text
     assert r.json()["values"][:4] == [None, None, None, "T"]
+
+
+async def test_a_rename_and_a_merge_are_in_the_recipe_and_replay_to_the_same_labels(client, dataset_manager):
+    """QA round 10: a merge (rename onto an existing label) was in neither History, the recipe
+    nor the replay script, so a replayed analysis kept the two groups apart."""
+    from scview.core import replay_script
+
+    did = _register(dataset_manager)
+    before = (await dataset_manager.get_or_load_dataset(did)).adata.obs[["cell_type"]].copy()
+    for old, new in (("T", "CD4 T"), ("B", "NK")):
+        r = await client.post(f"{API}/datasets/{did}/metadata/cell_type/rename", json={"old": old, "new": new})
+        assert r.status_code == 200, r.text
+    r = await client.get(f"{API}/datasets/{did}/recipe")
+    assert r.status_code == 200, r.text
+    steps = [s for s in r.json()["recipe"] if s["step"] == "rename_category"]
+    assert [s["params"] for s in steps] == [{"column": "cell_type", "old": "T", "new": "CD4 T", "merge": False},
+                                            {"column": "cell_type", "old": "B", "new": "NK", "merge": True}]
+    adata = dataset_manager.get_dataset(did).adata
+    snippets = [replay_script._STEP_CODE["rename_category"](s["params"], None) for s in steps]
+    assert [sn.status for sn in snippets] == ["exact", "exact"]
+    replay = ad.AnnData(obs=before)
+    exec("\n".join(line for sn in snippets for line in sn.code), {"adata": replay})  # noqa: S102
+    pd.testing.assert_series_equal(replay.obs["cell_type"], adata.obs["cell_type"], check_names=False)

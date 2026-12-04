@@ -19,6 +19,7 @@ from scview.core import dsb, results_store
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.dependencies import get_dataset_manager
+from scview.core import working_copy
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +73,8 @@ async def run_dsb(dataset_id: str, body: DsbRequest, dm: DatasetManager = Depend
             logger.error("DSB failed for %s: %s", dataset_id, exc, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not compute DSB: {exc!s}")
         if backed:
-            dm.evict(dataset_id)
-            adaptor = await dm.load_dataset(dataset_id)
+            # None: saved, opened again by the next request (the old adaptor names the same cells)
+            adaptor = await working_copy.reopen_backed(dm, dataset_id, adaptor) or adaptor
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
     results_store.keep(dataset_id, "dsb", dsb.results_value(record), key=dsb.DSB_KEY,

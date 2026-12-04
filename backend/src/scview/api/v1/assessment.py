@@ -546,8 +546,7 @@ async def apply_doublet_threshold(
             logger.error("Doublet threshold failed for %s: %s", dataset_id, e, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the doublet calls: {e!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result
@@ -1048,8 +1047,7 @@ async def save_qc_state_label(
             logger.error("QC state label failed for %s: %s", dataset_id, e, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not save the QC state label: {e!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return saved

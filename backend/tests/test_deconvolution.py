@@ -108,6 +108,22 @@ def test_recovers_known_fractions(method):
     assert r.input_kind == "counts" and r.gene_share == 1.0
 
 
+def test_a_negative_fit_r2_is_said_in_words(monkeypatch):
+    """QA round 10: per-sample R2 of -1.76 and -0.54 beside fractions close to the truth, no word."""
+    a, bulk, names = synthetic()
+    r = dc.run(a, _bulk_file(bulk, names), "bulk.tsv", celltype_column="cell_type", donor_column="donor")
+    assert not any("below 0" in n for n in r.notes)  # a good fit says nothing
+    real = dc._score
+    monkeypatch.setattr(dc, "_score", lambda A, y, u: (-0.54, real(A, y, u)[1]))
+    r = dc.run(a, _bulk_file(bulk, names), "bulk.tsv", celltype_column="cell_type", donor_column="donor")
+    note = [n for n in r.notes if "below 0" in n]
+    assert note == [f"Fit R² is below 0 for {len(TRUTH)} samples ({', '.join(list(TRUTH)[:5])}"
+                    f"{' ...' if len(TRUTH) > 5 else ''}): the reference profiles mixed in the estimated amounts "
+                    "match its genes less well than their mean does. It is taken without the fit's weights, so "
+                    "the few highest-expressed genes, which the weighted fit trusts least, dominate it; the "
+                    "fractions can still be close (the self-check measures them)."]
+
+
 def test_weighted_beats_nnls_when_donors_differ():
     a, bulk, names = synthetic(n_donors=6, sd_noisy=1.2, seed=3)
     raw = _bulk_file(bulk, names)

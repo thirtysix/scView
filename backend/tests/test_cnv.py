@@ -297,6 +297,67 @@ def test_summary_marks_high_groups_and_clusters(saved):
     assert cnv.summary(ad.AnnData(X=np.zeros((3, 3)))) == {"available": False}
 
 
+def _row(cluster, ratio, ref_share, gains=(), losses=()):
+    return {"cluster": cluster, "ratio": ratio, "reference_share": ref_share, "gains": list(gains),
+            "losses": list(losses)}
+
+
+def test_call_takes_clusters_above_the_reference_spread_with_a_chromosome_change():
+    # Shaped like the QA round 10 breast atlas: reference clusters up to 1.33x, a tumour's own
+    # cluster at 1.7x with gains (missed by the 2x cut), stroma outside the reference at 1.43x
+    # with a flat profile, normal epithelium at 1.01x.
+    rows = [_row("ref_a", 1.33, 0.93), _row("ref_b", 0.9, 0.99), _row("tumour_strict", 2.6, 0.0, ["chr1"]),
+            _row("tumour_weak", 1.7, 0.01, ["chr7"], ["chr10"]), _row("stroma", 1.43, 0.04),
+            _row("normal_epi", 1.01, 0.1), _row("ref_with_gain", 0.75, 0.95, ["chr22"]),
+            _row("low_with_gain", 1.25, 0.02, ["chr3"])]
+    floor = cnv.call_floor(rows)
+    assert floor == 1.33
+    called = [r["cluster"] for r in rows if cnv.is_called(r, floor)]
+    assert called == ["tumour_strict", "tumour_weak"]
+    assert [r["cluster"] for r in rows if cnv.is_high(r)] == ["tumour_strict"]
+    # The floor stays between CALL_MIN_FLOOR and the strict cut
+    assert cnv.call_floor([_row("r", 0.9, 1.0)]) == cnv.CALL_MIN_FLOOR
+    assert cnv.call_floor([_row("r", 3.0, 0.8)]) == cnv.HIGH_RATIO
+    assert cnv.call_floor([]) == cnv.CALL_MIN_FLOOR
+
+
+def test_save_writes_the_call_and_old_results_read_with_the_strict_cut(saved):
+    a, _, _ = saved
+    info = cnv.stored(a)
+    call = info["call"]
+    assert call["floor"] >= cnv.CALL_MIN_FLOOR and call["clusters"]
+    col = a.obs[cnv.CALL_COL]
+    assert list(col.cat.categories) == [cnv.CALL_HIGH, cnv.CALL_REFLIKE]
+    epi = (a.obs["cell_type"] == "Epi").to_numpy()
+    assert (col[epi] == cnv.CALL_HIGH).all() and (col[~epi] == cnv.CALL_REFLIKE).all()
+    assert call["n_cells"] == int(epi.sum())
+    s = cnv.summary(a)
+    assert {c["cluster"] for c in s["clusters"] if c["called"]} == set(call["clusters"])
+    assert s["call"] == call and "reference cells" in s["call_rule"]
+    assert np.array_equal(cnv.called_cells(a), epi)
+    groups = cnv.high_groups(a, "cell_type")
+    assert set(groups) == {"Epi"} and groups["Epi"]["share"] == 1.0
+    assert cnv.high_groups(a, "nope") is None
+    lines, detail = cnv.grounding_lines(a)
+    assert "CNV-high clusters" in lines[1] and f"obs '{cnv.CALL_COL}'" in lines[1] and "not a diagnosis" in lines[1]
+    assert "called CNV-high" in detail
+    # A result saved before v0.92: no call in its info, no column. It reads with the strict cut.
+    old = a.copy()
+    entry = dict(old.uns[cnv.UNS_KEY])
+    old_info = json.loads(entry["info"])
+    old_info.pop("call")
+    entry["info"] = json.dumps(old_info)
+    old.uns[cnv.UNS_KEY] = entry
+    del old.obs[cnv.CALL_COL]
+    s_old = cnv.summary(old)
+    assert s_old["call"] is None and all(c["called"] == c["high"] for c in s_old["clusters"])
+    assert cnv.called_clusters(old) == {c["cluster"] for c in s_old["clusters"] if c["high"]}
+    assert np.array_equal(cnv.called_cells(old), epi)
+    assert cnv.called_cells(ad.AnnData(X=np.zeros((3, 3)))) is None
+    assert cnv.high_groups(ad.AnnData(X=np.zeros((3, 3)), obs=pd.DataFrame({"g": list("abc")},
+                                                                         index=list("xyz"))), "g") is None
+
+
 def test_heatmap_decodes_to_sampled_cells_by_genome(saved):
     a, _, _ = saved
     h = cnv.heatmap(a, max_cells=200, max_cols=60)
@@ -340,6 +401,17 @@ def test_replay_script_reproduces_the_saved_profile(saved):
     assert adjusted_rand_score(labels, np.asarray(r.labels)) == 1.0
     snip = replay_script._cnv({"window": 100}, replay_script._Ctx(adata=a))
     assert snip.status == replay_script.NOT_REPLAYABLE
+    # The per-dataset CNV-high call is replayed with the recorded rule
+    assert 'adata.obs["cnv_call"] = pd.Categorical(cnv_call(' in script
+    params = provenance.read_provenance(a)["history"][-1]["params"]
+    call = ns["cnv_call"](r.X, r.score, np.asarray(r.labels).astype(str),
+                          a.obs["cell_type"].astype(str).isin(["T", "B"]).to_numpy(),
+                          p.genes["chromosome"].tolist(), WINDOW, STEP, params["call_chrom_limit"],
+                          params["call_high_ratio"], params["call_min_floor"])
+    assert (call == a.obs[cnv.CALL_COL].astype(str).to_numpy()).all()
+    # A run recorded before the call: no call line
+    old = {k: v for k, v in params.items() if not k.startswith("call_")}
+    assert not any("cnv_call" in ln for ln in replay_script._cnv(old, replay_script._Ctx(adata=a)).code)
 
 
 def test_preflight_need_covers_the_result_and_a_block():

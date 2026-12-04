@@ -973,6 +973,23 @@ async def differential_expression_compare_methods(
                              label=_compare_label(body), **out)
 
 
+def _tested_sizes(donors, mask_a, mask_b) -> dict[str, int]:
+    """Each donor's cells in the samples pseudobulk DE tested: its (donor, side) samples with
+    at least ``pseudobulk.MIN_CELLS_PER_SAMPLE`` cells, the rest left out by the test itself.
+    QA round 10: the few-cells caution named the donors the same call had left out."""
+    import numpy as np
+    import pandas as pd
+
+    from scview.core import pseudobulk
+
+    d = donors.astype(str).where(donors.notna())
+    side = pd.Series(np.where(np.asarray(mask_a), "a", np.where(np.asarray(mask_b), "b", "")), index=d.index)
+    on = (side != "") & d.notna()
+    n = pd.DataFrame({"donor": d[on], "side": side[on]}).value_counts()
+    n = n[n >= pseudobulk.MIN_CELLS_PER_SAMPLE]
+    return {str(k): int(v) for k, v in n.groupby(level="donor").sum().items() if v > 0}
+
+
 async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dataset_id: str, adaptor=None,
                               dm: DatasetManager | None = None):
     """Donor-aware A vs B: per-donor count sums, limma-voom / voomByGroup, edgeR QL
@@ -1075,8 +1092,7 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
     few = few_donors(people, f"'{rep['donor_key']}' values" if rep else "donors")
     if few:
         rep_warnings.append(few)
-    sizes = obs[key][keep].astype(str).value_counts()
-    small = few_cell_donors({str(k): int(v) for k, v in sizes.items() if v > 0}, "donor")
+    small = few_cell_donors(_tested_sizes(obs[key], mask_a, mask_b), "donor")
     if small:
         rep_warnings.append(small)
     caution = pseudobulk.method_caution(res.method, res.n_samples_a, res.n_samples_b)

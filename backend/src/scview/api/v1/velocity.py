@@ -40,6 +40,7 @@ from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit,
 from scview.core.run_watchdog import RunWatchdog
 from scview.core.sse import keepalive
 from scview.dependencies import get_dataset_manager
+from scview.core import working_copy
 
 logger = logging.getLogger(__name__)
 
@@ -227,8 +228,7 @@ async def _attach(dm: DatasetManager, dataset_id: str, files: list[UploadFile]) 
             logger.error("Velocity attach failed for %s: %s", dataset_id, e, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Could not attach the velocity counts: {e!s}")
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
     return {"attached": True, "source": record}
@@ -259,9 +259,8 @@ async def _save(dm: DatasetManager, dataset_id: str, p: vel.Prepared, out: dict,
             dm.evict(dataset_id)  # the cached copy may hold arrays that were never saved
             raise
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
-            adaptor = await _adaptor(dm, dataset_id)
+            # None: saved, opened again by the next request (the old adaptor names the same cells)
+            adaptor = await working_copy.reopen_backed(dm, dataset_id, adaptor) or adaptor
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         vel.remember(adaptor, run, extra["result_id"])
@@ -394,9 +393,8 @@ async def velocity_direction(dataset_id: str, body: DirectionRequest, dm: Datase
             dm.evict(dataset_id)
             raise
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
-            adaptor = await _adaptor(dm, dataset_id)
+            # None: saved, opened again by the next request (the old adaptor names the same cells)
+            adaptor = await working_copy.reopen_backed(dm, dataset_id, adaptor) or adaptor
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         await asyncio.to_thread(vel.remember, adaptor, run, str(result_id), True)

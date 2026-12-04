@@ -40,6 +40,7 @@ from scview.core import (
     step_failures,
     stress,
     targeted_panel,
+    umap_gil,
     uns_history,
 )
 from scview.core.run_watchdog import RunCancelled, RunControl, cancelled_reason
@@ -1085,8 +1086,8 @@ def _run_uncorrected_embedding(adata: ad.AnnData, params: PipelineParams) -> Non
         raise ValueError("PCA must be computed before the uncorrected embedding.")
     key = "uncorrected"
     sc.pp.neighbors(adata, n_neighbors=params.n_neighbors, use_rep="X_pca", key_added=key)
-    sc.tl.umap(adata, min_dist=params.umap_min_dist, neighbors_key=key,
-               key_added="X_umap_uncorrected")
+    umap_gil.umap(adata, min_dist=params.umap_min_dist, neighbors_key=key,
+                  key_added="X_umap_uncorrected")
     # Only the layout is kept; the graph would roughly double the file size.
     for k in (f"{key}_connectivities", f"{key}_distances"):
         adata.obsp.pop(k, None)
@@ -1259,13 +1260,13 @@ def _run_embeddings(adata: ad.AnnData, params: PipelineParams) -> dict:
     three_d = resolve_umap_3d(params.umap_3d, large=False)
     if three_d == "on":
         # 3D UMAP first (stored temporarily in X_umap, then moved)
-        sc.tl.umap(adata, min_dist=params.umap_min_dist, n_components=3)
+        umap_gil.umap(adata, min_dist=params.umap_min_dist, n_components=3)
         adata.obsm["X_umap_3d"] = adata.obsm["X_umap"].copy()
     else:
         adata.obsm.pop("X_umap_3d", None)  # an older run's, from another graph
 
     # 2D UMAP (overwrites X_umap)
-    sc.tl.umap(adata, min_dist=params.umap_min_dist, n_components=2)
+    umap_gil.umap(adata, min_dist=params.umap_min_dist, n_components=2)
     if graph is not None:
         adata.obsp[key] = graph
     logger.info("UMAP computed: 2D%s (min_dist=%.2f)", " and 3D" if three_d == "on" else "",
@@ -1772,6 +1773,9 @@ def _annotate_celltypist(
         details = str((getattr(model, "description", None) or {}).get("details", ""))
         run["model_species"] = celltypist_fit.model_species(model_name, details)
         run["model_organs"] = celltypist_fit.model_organs(model_name, details)
+        from scview.core.disease_context import model_condition
+
+        run["model_condition"] = model_condition(model_name, details)
         run.update(celltypist_fit.gene_overlap(model.features, input_genes))
     except Exception as e:  # no local copy: CellTypist's own load below says why
         logger.warning("CellTypist model %s not loaded for the overlap check: %s", model_name, e)
@@ -1908,15 +1912,25 @@ def _annotate_llm(adata: ad.AnnData, params: PipelineParams, groupby: str, targe
     qc = _annotation_qc_notes(adata, groupby)
     # Damaged cells are decided here, not by the AI; the rest are sent (annotation benchmark arms
     # ox + dq, 2026-11-11), marker lists no better than random ones with a note saying so.
-    decided, decided_record = _annotation_decided(adata, groupby, marker_map, hint)
+    cnv_high = _cnv_high_groups(adata, groupby)
+    decided, decided_record = _annotation_decided(adata, groupby, marker_map, hint, cnv_high)
     from scview.core.marker_randomness import NOTE as RANDOM_NOTE
 
+    rich = set(decided_record.get(RANDOM_RICH, []))
     for g in decided_record.get(RANDOM_NOTED, []):
-        qc[g] = f"{qc[g]}; {RANDOM_NOTE}" if g in qc else RANDOM_NOTE
+        note = RANDOM_RICH_NOTE if g in rich else RANDOM_NOTE
+        qc[g] = f"{qc[g]}; {note}" if g in qc else note
+    for g in decided_record.get(HIGH_MITO_RICH, []):
+        qc[g] = f"{qc[g]}; {HIGH_MITO_RICH_NOTE}" if g in qc else HIGH_MITO_RICH_NOTE
+    for g in decided_record.get(CNV_NOTED, []):
+        note = cnv_note((cnv_high or {}).get(g, {}), decided_record.get(CNV_ONE_SAMPLE, {}).get(g))
+        qc[g] = f"{qc[g]}; {note}" if g in qc else note
     sent = {g: genes for g, genes in marker_map.items() if str(g) not in decided}
     listing = "\n".join(f"{g}: {', '.join(genes)}" + (f" [QC: {qc[str(g)]}]" if str(g) in qc else "")
                         for g, genes in sent.items())
-    prompt = _annotation_prompt(listing, hint, targeted_panel.prompt_line(adata))
+    prompt = _annotation_prompt(listing, hint, targeted_panel.prompt_line(adata),
+                                cnv=any(str(g) in sent for g in decided_record.get(CNV_NOTED, [])),
+                                tumour=_is_tumour_dataset(adata))
     client = sync_client(api_key, settings.llm_base_url)
     clusters = list(sent.keys())
 
@@ -1961,6 +1975,8 @@ def _annotate_llm(adata: ad.AnnData, params: PipelineParams, groupby: str, targe
     tissue = _parse_tissue_line(raw) or hint
     if qc:
         notes["llm_qc_notes"] = len(qc)
+    if cnv_high is None and (suggest := cnv_suggestion(adata)):
+        notes[CNV_SUGGEST] = suggest
     if busy:  # the model answered 429 "busy" and was asked again after a wait
         notes["llm_busy_retries"] = busy
 
@@ -2062,6 +2078,66 @@ UNIDENTIFIED_LABEL = "Unidentified"
 # The step record's key for the clusters sent with that note. A new key, not the old one with a new
 # meaning: records of v0.71.0-v0.74.0 still say their clusters were labelled Unidentified.
 RANDOM_NOTED = "llm_random_markers_noted"
+# The random-noted clusters whose cells have at least the typical cluster's genes and no damage or
+# high-mito flag (v0.92): they are told the list is unusual, not damaged. QA round 10 (Wu 2021 breast
+# cancer): 9 of 13 tumour clusters had random-like markers (a tumour's own program is in no cell-type
+# database) with MORE genes than typical (2,575 vs 1,876), and the AI named them "Low-quality cells".
+RANDOM_RICH = "llm_random_markers_rich"
+RANDOM_RICH_NOTE = ("markers match no cell type of the marker databases well (they do not beat 9 of 10 random "
+                    "gene lists of the same size), but its cells have at least the typical number of genes: an "
+                    "unusual program, not damaged cells")
+# Clusters flagged high_mito alone (not low_quality, not low_genes) whose cells have at least the typical
+# cluster's genes (v0.92, user decision 2026-12-04): sent to the AI with ``HIGH_MITO_RICH_NOTE`` instead of
+# labelled "Low-quality cells" here. Damaged cells lose genes as they leak; these have not. QA round 10
+# (Wu 2021 breast cancer, 6-tumour subset, no copy-number result): two tumour clusters, 4,237 cells with
+# 2,084-2,734 genes against 1,812 typical and 11-13% mito, were labelled Low-quality cells by this rule.
+HIGH_MITO_RICH = "llm_high_mito_rich_to_ai"
+HIGH_MITO_RICH_NOTE = ("high mitochondrial RNA, but its cells have at least the typical number of genes: "
+                       "damaged cells lose genes, so this may be a cell type or state rich in mitochondria "
+                       "(or tumour cells), not necessarily damaged")
+# Clusters whose cells are mostly CNV-high in scView's copy-number result (core/cnv.py, v0.92): never
+# labelled "Low-quality cells" by scView, sent to the AI with ``cnv_note``.
+CNV_NOTED = "llm_cnv_high_noted"
+CNV_ONE_SAMPLE = "llm_cnv_high_one_sample"  # {cluster: share of its cells from one sample}
+CNV_SUGGEST = "annotation_cnv_suggestion"  # a cancer dataset annotated without a copy-number result
+
+
+def cnv_note(group: dict, one_sample: float | None = None) -> str:
+    """The QC note of a CNV-high cluster for the AI annotator."""
+    share = group.get("share")
+    part = f"{share:.0%} of its cells " if isinstance(share, int | float) else ""
+    tail = f"; {one_sample:.0%} of its cells from one sample, as tumour cells of one patient" if one_sample else ""
+    return (f"CNV-high in scView's copy-number result ({part}in clusters with chromosome-arm gains or losses, "
+            f"inferred from expression){tail}")
+
+
+def _cnv_high_groups(adata: ad.AnnData, groupby: str) -> dict[str, dict] | None:
+    """``cnv.high_groups`` of the annotated clustering; None without a result. Best effort."""
+    from scview.core import cnv
+
+    try:
+        return cnv.high_groups(adata, groupby)
+    except Exception as exc:  # noqa: BLE001 - a note only
+        logger.warning("CNV-high clusters not read for the annotation: %s", exc)
+        return None
+
+
+def cnv_suggestion(adata: ad.AnnData) -> str | None:
+    """The note for an AI annotation of a cancer dataset without a copy-number result."""
+    from scview.core.disease_context import dataset_disease
+
+    try:
+        disease = dataset_disease(adata)
+    except Exception:  # noqa: BLE001
+        return None
+    if not disease or disease["kind"] != "cancer":
+        return None
+    return (f"The dataset is from {disease['text']} ({disease['from']}) and has no copy-number result. Tumour "
+            "cells have programs no cell-type database lists, and the AI cannot tell them from unusual normal "
+            "cells: run Copy number (Unified View) first, then annotate again, so clusters of likely malignant "
+            "cells are named as such.")
+
+
 # Cluster QC flags that mean damaged cells: scView labels these clusters "Low-quality cells" itself.
 # low_genes is not one: erythrocytes and platelets have few genes by nature.
 _DAMAGE_FLAGS = ("low_quality", "high_mito")
@@ -2162,17 +2238,25 @@ def _annotation_qc_notes(adata: ad.AnnData, groupby: str) -> dict[str, str]:
 
 
 def _annotation_decided(adata: ad.AnnData, groupby: str, marker_map: dict[str, list[str]],
-                        tissue: str = "") -> tuple[dict[str, str], dict[str, list[str]]]:
+                        tissue: str = "", cnv_high: dict[str, dict] | None = None
+                        ) -> tuple[dict[str, str], dict[str, list[str]]]:
     """({cluster: label} that scView gives without the AI, {step-record key: clusters}).
 
     - "Low-quality cells": cluster QC flags it ``low_quality`` (few genes and high mito) or
       ``high_mito``, unless its markers best match a type with much mito RNA by nature
       (``_HIGH_MITO_TYPE``): that cluster goes to the AI with its QC note. The marker databases are
       fetched first when missing (the step waits, ~1.5 min once); without them no type can be read,
-      so such clusters go to the AI with their QC note too (record ``UNCHECKED_TO_AI``).
+      so such clusters go to the AI with their QC note too (record ``UNCHECKED_TO_AI``). A cluster
+      flagged ``high_mito`` alone whose cells have at least the typical number of genes goes to the AI
+      with ``HIGH_MITO_RICH_NOTE`` (record ``HIGH_MITO_RICH``): damaged cells lose genes.
     - Markers that do not beat 9 of 10 random gene lists of the same size against the marker
       databases (``core/marker_randomness.py``) are not decided: the cluster goes to the AI with a
-      QC note saying so (record ``RANDOM_NOTED``). Damaged wins when both hold.
+      QC note saying so (record ``RANDOM_NOTED``). Damaged wins when both hold. When its cells have
+      at least the typical number of genes and no damage or high-mito flag, the note says the list
+      is unusual, not damaged (``RANDOM_RICH``).
+    - A cluster mostly CNV-high in the copy-number result (``cnv_high``: ``cnv.high_groups``) is
+      never decided: it goes to the AI with ``cnv_note`` instead of the random-marker note (record
+      ``CNV_NOTED``), damaged or not. Tumour cells carry high mito and one patient's own program.
 
     In the annotation benchmark the AI's low-quality call moved with the wording and with the other
     clusters in the prompt (arms pp, ox); deciding it here kept it (arm dq). Random-like lists were
@@ -2196,27 +2280,73 @@ def _annotation_decided(adata: ad.AnnData, groupby: str, marker_map: dict[str, l
         logger.warning("Damaged-cluster check skipped: %s", exc, exc_info=True)
         check_skipped(CHECK_DAMAGED, exc)
         report = None
-    return decide_clusters(check, report, marker_map)
+    return decide_clusters(check, report, marker_map, cnv_high)
 
 
-def decide_clusters(check, report, marker_map) -> tuple[dict[str, str], dict[str, list[str]]]:
-    """``_annotation_decided`` from a random-marker check and a cluster QC report (None: not run),
-    so ``core/cluster_evidence.py`` shows the decision the annotator makes from the same inputs.
-    A check that did not run (``skipped``) reads no type: damaged clusters then go to the AI."""
-    damaged = [str(r.group) for r in report.clusters if any(f in _DAMAGE_FLAGS for f in r.flags)] if report else []
+def decide_clusters(check, report, marker_map, cnv_high: dict[str, dict] | None = None
+                    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``_annotation_decided`` from a random-marker check, a cluster QC report (None: not run) and
+    the CNV-high clusters (None: no copy-number result), so ``core/cluster_evidence.py`` shows the
+    decision the annotator makes from the same inputs. A check that did not run (``skipped``)
+    reads no type: damaged clusters then go to the AI."""
     in_map = {str(g) for g in marker_map}
+    cnv = sorted((str(g) for g in (cnv_high or {}) if str(g) in in_map), key=str)
+    damaged = [str(r.group) for r in report.clusters if any(f in _DAMAGE_FLAGS for f in r.flags)
+               and str(r.group) not in cnv] if report else []
     best = {str(g): t for g, t in check.best.items()}
     unchecked = sorted((g for g in damaged if g in in_map), key=str) if getattr(check, "skipped", None) else []
     to_ai = sorted((g for g in damaged if g in in_map and _HIGH_MITO_TYPE.search(best.get(g, ""))), key=str)
-    low = sorted((g for g in damaged if g in in_map and g not in to_ai and g not in unchecked), key=str)
-    noted = sorted((str(g) for g in check.flagged if str(g) in in_map and str(g) not in low), key=str)
+    rows = {str(r.group): r for r in report.clusters} if report else {}
+    typical = (getattr(report, "typical", None) or {}).get("median_genes") if report else None
+
+    def gene_rich(g: str) -> bool:
+        genes = getattr(rows.get(g), "median_genes", None)
+        return bool(typical) and genes is not None and genes >= typical
+
+    mito_rich = sorted((g for g in damaged if g in in_map and g not in to_ai and g not in unchecked
+                        and not set(rows[g].flags) & {"low_quality", "low_genes"} and gene_rich(g)), key=str)
+    low = sorted((g for g in damaged if g in in_map and g not in to_ai and g not in unchecked
+                  and g not in mito_rich), key=str)
+    noted = sorted((str(g) for g in check.flagged if str(g) in in_map and str(g) not in low
+                    and str(g) not in cnv), key=str)
+    rich = sorted((g for g in noted if g in rows and gene_rich(g)
+                   and not set(rows[g].flags) & {*_DAMAGE_FLAGS, "low_genes"}), key=str)
+    one_sample = {g: rows[g].top_donor_share for g in cnv if g in rows and "one_donor" in rows[g].flags
+                  and getattr(rows[g], "top_donor_share", None) is not None}
     decided = {g: LOW_QUALITY_LABEL for g in low}
     record = {k: v for k, v in (("llm_decided_low_quality", low), (RANDOM_NOTED, noted),
-                                ("llm_high_mito_type_to_ai", to_ai), (UNCHECKED_TO_AI, unchecked)) if v}
+                                ("llm_high_mito_type_to_ai", to_ai), (UNCHECKED_TO_AI, unchecked),
+                                (RANDOM_RICH, rich), (CNV_NOTED, cnv), (CNV_ONE_SAMPLE, one_sample),
+                                (HIGH_MITO_RICH, mito_rich)) if v}
     return decided, record
 
 
-def _annotation_prompt(listing: str, tissue_hint: str = "", panel_line: str = "") -> str:
+def _is_tumour_dataset(adata: ad.AnnData) -> bool:
+    """A cancer dataset (``disease_context.dataset_disease`` kind cancer) or one with a copy-number
+    result: the annotation prompt then gets ``TUMOUR_RULE``. Best effort."""
+    from scview.core import cnv
+    from scview.core.disease_context import dataset_disease
+
+    try:
+        disease = dataset_disease(adata)
+        return bool(disease and disease["kind"] == "cancer") or cnv.stored(adata) is not None
+    except Exception:  # noqa: BLE001 - a prompt sentence only
+        return False
+
+
+# On a tumour dataset only (v0.92, annotation benchmark wu6, 6 breast tumours, 3 reps): without it the AI named a
+# normal luminal cluster "Breast cancer cells" 3 of 3 (552-768 of 769 normal epithelial cells) when no copy-number
+# result existed, taking the call over from neighbouring tumour clusters, and a cycling T-cell cluster with no
+# CNV note "Proliferating tumour cells" 2 of 3 with one. Normal-tissue prompts are unchanged.
+TUMOUR_RULE = ("These cells come from a tumour. Call a cluster malignant, tumour or cancer cells only when its own "
+               "QC note says CNV-high (from scView's copy-number result); name every other cluster by its lineage "
+               "(e.g. 'Luminal epithelial cells'), whatever the clusters around it are. Cell-cycle genes alone "
+               "(MKI67, TOP2A, CENPF) name no lineage: name the lineage its other genes show, with 'cycling' "
+               "(e.g. 'Cycling CD8+ T cells'), or 'Cycling cells' when none is clear. ")
+
+
+def _annotation_prompt(listing: str, tissue_hint: str = "", panel_line: str = "", cnv: bool = False,
+                       tumour: bool = False) -> str:
     """The marker-based annotation prompt.
 
     The tissue comes first, from every cluster together (or the user's hint), so
@@ -2247,9 +2377,14 @@ def _annotation_prompt(listing: str, tissue_hint: str = "", panel_line: str = ""
         "(cardiomyocytes, hepatocytes, kidney tubule cells), so name the type when its lineage "
         "genes are clear. A heat-shock, stress or activation program (HSPA1A, DNAJB1, FOS, JUN, "
         "NR4A1) is a state of living cells, not low quality: name the cell type under the stress genes. "
+        # Only when a cluster carries a CNV-high note (v0.92): the prompt of other datasets is unchanged.
+        + ("A cluster whose QC note says CNV-high is not low quality: copy-number changes inferred from its "
+           "RNA mark likely tumour cells; name its lineage as likely malignant, e.g. 'Malignant epithelial "
+           "cells (inferred)'. " if cnv else "")
+        + (TUMOUR_RULE if tumour or cnv else "")
         # The mixture rule comes last of the naming rules: placed before the low-quality text (v0.66.0), the
         # default model named one parent of a two-lineage cluster more often (annotation benchmark T4).
-        "If a cluster shows two lineages, name the mixture (e.g. 'NK cells / CD8+ T cells'), "
+        + "If a cluster shows two lineages, name the mixture (e.g. 'NK cells / CD8+ T cells'), "
         "even when one lineage is stronger or the tissue suggests one of them. "
         "Output one line per cluster as "
         "'cluster_id: cell type | CL id', with concise standard cell-type names and the "
@@ -2599,10 +2734,13 @@ _PEARSON_TOOLS = {
 
 def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
     """A step's recorded note the run's result shows beside it (``PipelineResult.cautions``)."""
-    if isinstance(ret, dict) and (ret.get("annotation_fallback_note") or ret.get(CHECKS_SKIPPED)):
+    if isinstance(ret, dict) and (ret.get("annotation_fallback_note") or ret.get(CHECKS_SKIPPED)
+                                  or ret.get(CNV_SUGGEST)):
         parts = [str(ret["annotation_fallback_note"])] if ret.get("annotation_fallback_note") else []
         if ret.get(CHECKS_SKIPPED):  # the annotator's own checks that could not run
             parts.append(checks_skipped_text(ret[CHECKS_SKIPPED]))
+        if ret.get(CNV_SUGGEST):  # a cancer dataset annotated by the AI without a copy-number result
+            parts.append(str(ret[CNV_SUGGEST]))
         result.cautions[step] = " ".join(parts)
     if step == "qc_metrics" and isinstance(ret, dict) and ret.get("input"):
         result.cautions[step] = qc_input_note(str(ret["input"]))

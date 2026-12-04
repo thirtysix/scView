@@ -31,6 +31,7 @@ from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit,
 from scview.core.run_watchdog import RunControl, RunWatchdog
 from scview.core.sse import keepalive
 from scview.dependencies import get_dataset_manager
+from scview.core import working_copy
 
 logger = logging.getLogger(__name__)
 
@@ -141,8 +142,7 @@ async def _save(dm: DatasetManager, dataset_id: str, inp: wnn.WnnInputs, res: wn
             dm.evict(dataset_id)  # the cached copy may hold a result that was never saved
             raise
         if backed:
-            dm.evict(dataset_id)
-            await dm.load_dataset(dataset_id)
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
             dm.saved_in_place(dataset_id, adaptor, output_path)
         return result

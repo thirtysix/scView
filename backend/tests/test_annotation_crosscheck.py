@@ -263,3 +263,22 @@ async def test_endpoint_errors(client, dataset_manager):
     assert (await client.post(f"{url}/save", json={"columns": ["ref", "o1"], "name": "a b"})).status_code == 400
     assert (await client.post("/api/v1/datasets/missing/annotation/crosscheck",
                               json={"columns": ["ref", "o1"]})).status_code == 404
+
+
+def test_agreement_through_a_no_type_label_is_flagged():
+    """QA round 10: the AI's "Low-quality cells" mapped onto Cancer Epithelial (most of its cells are
+    cancer), so Cancer Epithelial read near-full agreement with nobody disagreeing."""
+    ref = ["Cancer"] * 100 + ["Normal"] * 50
+    ai = ["Low-quality cells"] * 68 + ["Luminal"] * 2 + ["Malignant"] * 30 + ["Luminal"] * 50
+    ct = ["Lum"] * 100 + ["Lum2"] * 50
+    out = xc.crosscheck(_adata(ref=ref, ai=ai, ct=ct), ["ref", "ai", "ct"], "ref")
+    cancer = out["labels"]["Cancer"]
+    assert cancer["annotators"]["ai"]["agreement"] == 0.98 and cancer["disagreeing"] == []
+    assert cancer["annotators"]["ai"]["no_type_share"] == 0.68 and cancer["no_type"] == ["ai"]
+    assert cancer["annotators"]["ct"]["no_type_share"] == 0.0
+    calls = cancer["annotators"]["ai"]["calls"]
+    assert calls[0] == {"label": "Low-quality cells", "share": 0.68, "maps_to": "Cancer", "no_type": True}
+    assert "no_type" not in calls[1]
+    assert out["labels"]["Normal"]["no_type"] == []
+    assert "Low-quality cells" in out["no_type_note"]
+    assert xc.is_no_type(" Unknown ") and not xc.is_no_type("Luminal")

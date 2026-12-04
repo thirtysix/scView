@@ -1416,6 +1416,20 @@ class AnnDataAdaptor:
             old, self._adata = self._adata, None
             self._retire(old)  # after the requests still reading it
 
+    def drop_read_in(self) -> None:
+        """Let go of a backed dataset's in-memory copy (``to_memory``) once the manager has
+        dropped this adaptor after the edit that read it in has saved
+        (``working_copy.reopen_backed``): the copy is then garbage for the memory give-back
+        rather than kept for as long as the route holds the adaptor. A request still reading
+        this adaptor opens the file backed again (a file handle and the tables, never the
+        matrix) instead of the copy. Only for a dataset that opens backed (``close`` keeps
+        an in-memory dataset on purpose); a no-op otherwise."""
+        if self._large.large or self._adata is None or getattr(self._adata, "isbacked", False):
+            return
+        if not (self.force_backed or opens_backed(Path(self.h5ad_path).stat().st_size)):
+            return
+        self._adata = None
+
     # ------------------------------------------------------------------
     # Large datasets: matrices on disk (core/large_mode.py)
     # ------------------------------------------------------------------

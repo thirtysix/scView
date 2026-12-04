@@ -221,14 +221,18 @@ export interface CrosscheckAnnotator {
   /** Share of the label's cells this column maps to the label */
   agreement: number;
   disagrees: boolean;
-  /** What the column calls the label's cells, commonest first */
-  calls: { label: string; share: number; maps_to: string | null }[];
+  /** What the column calls the label's cells, commonest first (`no_type`: a label naming no cell type) */
+  calls: { label: string; share: number; maps_to: string | null; no_type?: boolean }[];
+  /** Share of the label's cells that agree only through a no-type label (Low-quality cells, Unknown; v0.92) */
+  no_type_share?: number;
 }
 
 export interface CrosscheckLabelRow {
   n_cells: number;
   mean_agreement: number | null;
   disagreeing: string[];
+  /** Columns whose agreement here comes for 10% or more of the cells from a no-type label (v0.92) */
+  no_type?: string[];
   annotators: Record<string, CrosscheckAnnotator>;
 }
 
@@ -255,6 +259,7 @@ export interface CrosscheckResult {
   /** Reference label -> its row */
   labels: Record<string, CrosscheckLabelRow>;
   note: string;
+  no_type_note?: string;
   unresolved_label: string;
   elapsed_seconds: number;
 }

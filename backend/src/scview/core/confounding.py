@@ -33,12 +33,15 @@ the co-pilot's cluster QC facts.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 CONDITION_RE = re.compile(
     r"condition|stim|treat|disease|status|genotype|timepoint|time_point|infect|perturb|group",
@@ -297,12 +300,25 @@ def single_sample_clusters(obs: pd.DataFrame, cluster_col: str, sample_col: str,
 
 
 def single_sample_note(found: list[dict], cluster_col: str, sample_col: str, n_samples: int,
-                       corrected: bool = False) -> str | None:
+                       corrected: bool = False, cnv_high: set[str] | None = None) -> str | None:
     """One sentence naming the clusters ``single_sample_clusters`` found, or None.
     ``corrected``: the dataset's batch correction already used ``sample_col``, so the
-    advice is not to correct for it (a run that had just done so was told to)."""
+    advice is not to correct for it (a run that had just done so was told to).
+    ``cnv_high``: clusters mostly CNV-high in the copy-number result (v0.92): tumour cells are
+    private to each patient, so they are named apart and get no batch-correction advice (QA round
+    10: Harmony by tumour was advised for 10 cancer clusters)."""
     if not found:
         return None
+    tumour = [r for r in found if r["cluster"] in (cnv_high or set())]
+    if tumour:
+        names = ", ".join(r["cluster"] for r in tumour[:SINGLE_SAMPLE_LISTED])
+        more = f" and {len(tumour) - SINGLE_SAMPLE_LISTED} more" if len(tumour) > SINGLE_SAMPLE_LISTED else ""
+        part = (f"{len(tumour)} {cluster_col} cluster{'s' if len(tumour) > 1 else ''} almost all one {sample_col} "
+                f"({names}{more}) {'are' if len(tumour) > 1 else 'is'} CNV-high in the copy-number result: likely "
+                "tumour cells, which are private to each patient, so one sample is expected there, not a batch "
+                "effect.")
+        rest = [r for r in found if r["cluster"] not in (cnv_high or set())]
+        return f"{single_sample_note(rest, cluster_col, sample_col, n_samples, corrected)} {part}" if rest else part
     named = "; ".join(f"{r['cluster']} ({r['n_cells']:,} cells, {r['share']:.0%} from {r['sample']}, which is "
                       f"{r['sample_share_of_data']:.0%} of the data)" for r in found[:SINGLE_SAMPLE_LISTED])
     more = f" and {len(found) - SINGLE_SAMPLE_LISTED} more" if len(found) > SINGLE_SAMPLE_LISTED else ""
@@ -328,6 +344,22 @@ def single_sample_for(adata, cluster_col: str) -> dict | None:
     if not found:
         return None
     n_samples = int(adata.obs[sample_col].nunique())
+    cnv_high = _cnv_high_clusters(adata, cluster_col)
+    for r in found:
+        if r["cluster"] in cnv_high:
+            r["cnv_high"] = True
     return {"sample_column": sample_col, "n_samples": n_samples, "clusters": found,
             "text": single_sample_note(found, cluster_col, sample_col, n_samples,
-                                       corrected=recorded_batch_key(adata) == sample_col)}
+                                       corrected=recorded_batch_key(adata) == sample_col, cnv_high=cnv_high)}
+
+
+def _cnv_high_clusters(adata, cluster_col: str) -> set[str]:
+    """Clusters of ``cluster_col`` mostly CNV-high in the copy-number result (core/cnv.py); empty
+    without one. Best effort."""
+    from scview.core import cnv
+
+    try:
+        return set(cnv.high_groups(adata, cluster_col) or {})
+    except Exception:  # noqa: BLE001 - a note only
+        logger.debug("one-sample note: CNV call not read", exc_info=True)
+        return set()

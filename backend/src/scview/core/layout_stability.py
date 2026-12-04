@@ -63,7 +63,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import embedding_reliability as er
-from scview.core import numba_warm, provenance
+from scview.core import numba_warm, provenance, umap_gil
 from scview.core.object_cache import ObjectCache
 from scview.core.qc_groups import group_codes
 
@@ -375,12 +375,10 @@ def build_graph(X: np.ndarray, k: int, metric: str = "euclidean"):
 def umap_layout(graph_holder, seed: int, rec: Recorded) -> np.ndarray:
     """scanpy's 2D UMAP of the holder's graph with ``seed``. umap-learn trims the
     graph it is given in place, so it gets a copy (the next seed sees the same graph)."""
-    import scanpy as sc
-
     graph = graph_holder.obsp["connectivities"]
     graph_holder.obsp["connectivities"] = graph.copy()
     try:
-        sc.tl.umap(graph_holder, random_state=seed, **rec.umap_kwargs())
+        umap_gil.umap(graph_holder, random_state=seed, **rec.umap_kwargs())
         return np.asarray(graph_holder.obsm.pop("X_umap"), dtype=np.float32)
     finally:
         graph_holder.obsp["connectivities"] = graph

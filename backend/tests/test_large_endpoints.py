@@ -85,6 +85,14 @@ async def test_gene_set_score_equals_scanpy(client, both):
     np.testing.assert_allclose(a["scores"], b["scores"], rtol=0, atol=1e-12)
 
 
+async def test_aucell_ranks_a_block_of_cells_at_a_time_and_equals_the_dataset_in_memory(client, both):
+    """v0.92: AUCell was refused on a large dataset (422); per-cell ranks need no other cell."""
+    body = {"gene_set": ["G10", "G11", "G12", "G13", "G40", "G41", "nope"], "method": "aucell"}
+    a, b = await _both(client, "POST", "/genesets/score", json=body)
+    assert a == b  # every score, to the last bit, and the genes, max_rank and source
+    assert a["source"] == "log-normalised X" and a["genes_missing"] == ["nope"]
+
+
 async def test_markers_for_a_new_column_come_from_the_store(client, both):
     params = {"groupby_column": "donor", "format": "json", "n_genes": 20}
     a, b = await _both(client, "GET", "/markers", params=params)
@@ -141,7 +149,6 @@ async def test_category_order_and_rename_are_written_in_place(client, both):
 
 
 @pytest.mark.parametrize("method, path, kw", [
-    ("POST", "/genesets/score", {"json": {"gene_set": ["G10", "G11"], "method": "aucell"}}),
     ("POST", "/genesets/score", {"json": {"gene_set": ["G10", "G11"], "method": "ssgsea"}}),
     ("POST", "/genesets/score", {"json": {"gene_set": ["G10", "G11"], "method": "gsva"}}),
     ("POST", "/genesets/score/compare", {"json": {"gene_set": ["G10", "G11"]}}),

@@ -163,7 +163,7 @@ export function callsText(row: LabelTableRow, column: string): string {
   const a = row.annotators[column];
   if (!a) return "–";
   return a.calls
-    .map((c) => `${c.label} (${pct(c.share)}${c.maps_to && c.maps_to !== row.label ? `, → ${c.maps_to}` : ""})`)
+    .map((c) => `${c.label} (${pct(c.share)}${c.no_type ? ", no type" : ""}${c.maps_to && c.maps_to !== row.label ? `, → ${c.maps_to}` : ""})`)
     .join(", ");
 }
 

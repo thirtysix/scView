@@ -24,6 +24,12 @@ agrees fully, while a coarser one ("T cell" over the reference's CD4 and CD8)
 maps to whichever reference label is the bigger part and disagrees on the rest.
 Agreement measures consistency with the reference, not which column is right.
 
+A label that names no cell type ("Low-quality cells", "Unknown", "Unidentified") maps like any
+other, so it can "agree" with a cell type: on the Wu 2021 breast atlas (QA round 10) Cancer
+Epithelial read 0.985 mean agreement, nobody disagreeing, while the AI called 68% of those cells
+Low-quality cells. Each annotator's ``no_type_share`` (and the label's ``no_type`` columns, from
+``NO_TYPE_FLAG`` up) says how much of the agreement came through such a label (v0.92).
+
 Everything is keyed by label, never by position. ``save`` writes the consensus
 and agreement as obs columns, to colour the embedding by.
 """
@@ -53,6 +59,7 @@ UNRESOLVED = "Unresolved"
 REGISTRY_KEY = "scview_crosscheck"
 DEFAULT_NAME = "crosscheck"
 TOP_CALLS = 3  # what an annotator calls a reference label: its commonest labels there
+NO_TYPE_FLAG = 0.1  # a reference label is flagged when this share of its cells agree only through a no-type label
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$")
 
 NOTE = (
@@ -127,6 +134,16 @@ def normalise_label(label: str) -> str:
 # ---------------------------------------------------------------------------
 # The check
 # ---------------------------------------------------------------------------
+
+
+# Labels that name no cell type (as core/label_qualifiers.py reads them)
+_NO_TYPE = {"unknown", "unassigned", "unidentified", "low-quality cells", "low quality cells", "low-quality",
+            "low quality", "none", "other", "unresolved", "nan"}
+
+
+def is_no_type(label: str) -> bool:
+    """A label that names no cell type ("Low-quality cells", "Unknown", ...)."""
+    return str(label).strip().lower() in _NO_TYPE
 
 
 def _table(r: np.ndarray, c: np.ndarray, k_r: int, k_c: int) -> np.ndarray:
@@ -281,17 +298,22 @@ def crosscheck(adata, columns: list[str], reference: str | None = None) -> dict[
                 continue
             share = float((mapped[o][has] == i).mean())
             calls = pd.Series(codes[has]).value_counts().head(TOP_CALLS)
+            no_type = np.array([is_no_type(x) for x in names], dtype=bool)
+            via_no_type = float((no_type[codes[has]] & (mapped[o][has] == i)).mean())
             annotators[o] = {
                 "agreement": _r(share),
                 "disagrees": share < 0.5,
+                "no_type_share": _r(via_no_type),
                 "calls": [{"label": names[c], "share": _r(v / k),
-                           "maps_to": ref_names[to[c]] if to[c] >= 0 else None}
+                           "maps_to": ref_names[to[c]] if to[c] >= 0 else None,
+                           **({"no_type": True} if no_type[c] else {})}
                           for c, v in calls.items()],
             }
         labels[name] = {
             "n_cells": n,
             "mean_agreement": _r(np.nanmean(agreement[mine])) if mine.any() else None,
             "disagreeing": [o for o, a in annotators.items() if a["disagrees"]],
+            "no_type": [o for o, a in annotators.items() if a["no_type_share"] >= NO_TYPE_FLAG],
             "annotators": annotators,
         }
 
@@ -319,6 +341,10 @@ def crosscheck(adata, columns: list[str], reference: str | None = None) -> dict[
         "comparisons": comparisons,
         "labels": labels,
         "note": NOTE,
+        "no_type_note": (
+            "Labels with no cell type (Low-quality cells, Unknown, Unidentified) map like any other, so they "
+            f"can agree with a cell type. Marked where they make up {NO_TYPE_FLAG:.0%} or more of a label's cells: "
+            "its agreement there is not a cell type agreeing."),
         "unresolved_label": UNRESOLVED,
         "elapsed_seconds": 0.0,
     }

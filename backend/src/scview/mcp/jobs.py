@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from scview.mcp import api
+from scview.mcp import api, compact
 
 KEEP = 50  # finished jobs kept for job_status
 MAX_WAIT = 50.0
@@ -37,6 +37,8 @@ class Job:
     # turn, or plain calls), handing each event to ``on_event`` as a stream's would be.
     runner: Callable[[Job, api.EventFn], Awaitable[None]] | None = None
     stage: str = ""  # which part a runner is in (for its cancel)
+    # The reply size job_status gives its result: the starting tool's (a larger limit asks for more).
+    max_chars: int = compact.MAX_CHARS
     status: str = "running"  # running | complete | stopped | error | cancelled
     started: float = field(default_factory=time.monotonic)
     ended: float | None = None

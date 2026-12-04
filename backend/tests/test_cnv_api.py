@@ -84,3 +84,32 @@ async def test_a_run_already_streaming_is_refused(client, dataset_manager):
         assert r.status_code == 409
     finally:
         cnv_api._running.discard(did)
+
+
+async def test_a_backed_dataset_s_result_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # QA round 10 (100,064 x 28,523 at 6 GB): the save read the whole dataset in for a result
+    # that goes to obs, obsm and uns only, 2.7 -> 5.4 GB at the save, and its reopen was refused.
+    import anndata as ad
+
+    from scview.core import anndata_adaptor
+
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    a = _tumour()
+    did = _register(dataset_manager, a, "cnb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+
+    def no_read_in(self):
+        raise AssertionError("the dataset was read into memory")
+
+    monkeypatch.setattr(anndata_adaptor.AnnDataAdaptor, "to_memory", no_read_in)
+    r = await _run(client, did)
+    assert r.status_code == 200, r.text
+    kinds = [e for e, _ in _events(r.text)]
+    assert kinds[-2:] == ["result", "complete"], r.text[-400:]
+
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    assert adaptor.adata.isbacked
+    assert adaptor.adata.obsm[cnv.OBSM_KEY].shape[0] == a.n_obs and cnv.SCORE_COL in adaptor.adata.obs
+    saved = ad.read_h5ad(adaptor.h5ad_path)
+    dense = getattr(saved.X, "toarray", lambda: saved.X)()
+    assert np.array_equal(dense, getattr(a.X, "toarray", lambda: a.X)())  # the matrix copied as it was

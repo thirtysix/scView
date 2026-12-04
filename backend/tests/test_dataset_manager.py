@@ -177,8 +177,57 @@ async def test_a_load_waits_for_memory_a_finished_run_is_still_freeing(dm, monke
 
     monkeypatch.setattr(memory_budget, "read_budget", budget)
     monkeypatch.setattr("asyncio.sleep", _no_sleep)
+    dm.release_run("x")  # the run just ended
     await dm.load_dataset("a")
     assert dm.cached_ids() == ["a"]
+
+
+@pytest.mark.parametrize("settling", ["", "run ended", "run running", "read held"])
+async def test_a_refusal_waits_only_while_memory_may_still_come_free(dm, monkeypatch, settling):
+    """QA round 10: on an idle backend every refused read waited the full 10 s first (a gene-set
+    score: 507 after 14.5 s). The wait is for a run that just ended, a running one, or another
+    request's read; with none of them the refusal is said at once."""
+    from scview.core import memory_budget
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    _three(dm)
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *_a, **_k: memory_budget.MemoryBudget(6 * GB, 3 * GB, True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: None)
+    slept: list[float] = []
+
+    async def sleep(s):
+        slept.append(s)
+
+    monkeypatch.setattr("asyncio.sleep", sleep)
+    release = None
+    if settling == "run ended":
+        dm.release_run("b")
+    elif settling == "run running":
+        dm.mark_busy("b")
+    elif settling == "read held":
+        release = dm.hold_read("b", 1 * GB, "Another read")
+    with pytest.raises(DatasetMemoryError):
+        await dm.reserve("a", 4 * GB, what="A read", strict=True)
+    assert (slept == []) is (settling == "")
+    if release is not None:
+        release()
+
+
+def test_need_and_free_are_never_said_equal_when_refused():
+    """"needs about 4.3 GB at its peak; scView has 4.3 GB free" read as a contradiction."""
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    text = str(DatasetMemoryError("d", int(4.33 * GB), int(4.27 * GB), 6 * GB, "Scoring"))
+    assert "needs about 4.33 GB at its peak; scView has 4.27 GB free of its 6.0 GB limit" in text
+    text = str(DatasetMemoryError("d", int(4.6 * GB), int(1.2 * GB), 6 * GB, "Scoring"))
+    assert "needs about 4.6 GB at its peak; scView has 1.2 GB free" in text
+    said = DatasetMemoryError("d", int(4.6 * GB), int(1.2 * GB), 6 * GB, "Scoring").explained(
+        int(4.2 * GB), "In large mode it works.")
+    assert ("closed. Most of that is reading the dataset into memory (4.2 GB): it opened from its file "
+            "because it does not fit in memory as a whole. In large mode it works. Raise") in str(said)
+    small = DatasetMemoryError("d", int(4.6 * GB), int(1.2 * GB), 6 * GB, "Scoring").explained(GB)
+    assert "reading the dataset" not in str(small)  # not most of it: not said
 
 
 async def _no_sleep(_s):

@@ -459,8 +459,9 @@ async def test_read_in_holds_the_copy_and_the_work(dataset_manager, backed, monk
         assert dataset_manager.outstanding(1 * GB) == 0
 
 
+# score_genes and AUCell read a backed dataset from its file since v0.92
+# (tests/test_score_genes_on_disk.py); the method comparison (ssGSEA, GSVA) still reads it in.
 @pytest.mark.parametrize("path, body", [
-    ("genesets/score", {"gene_set": ["G5", "G6", "G7"], "score_name": "s"}),
     ("genesets/score/compare", {"gene_set": ["G5", "G6", "G7"], "groupby": "grp"}),
 ])
 async def test_scoring_a_backed_dataset_holds_its_read_in(client, dataset_manager, backed, monkeypatch,
@@ -634,3 +635,103 @@ async def test_a_stream_hold_gives_its_memory_back_before_it_lets_go(dataset_man
     order.clear()  # released from a worker thread: no event loop there, let go at once
     await asyncio.to_thread(working_copy.hold(dataset_manager, "x", big, "A stream"))
     assert order == [f"released {big}"]
+
+
+# -- the reopen after a backed edit (v0.92, QA round 10) ---------------------------
+
+
+async def test_a_saved_merge_is_a_success_when_the_reopen_must_wait(client, dataset_manager, backed, monkeypatch):
+    # QA round 10, 100,064 x 28,523 at 6 GB: a merging rename saved, then the reopen beside the
+    # 3.7 GB copy read in was refused and the reply was a 507; a retry found the old name gone.
+    from scview.core.dataset_manager import DatasetMemoryError
+
+    did = _register(Path(dataset_manager.data_dir))
+    assert await _is_backed(dataset_manager, did)
+    real = dataset_manager.load_dataset
+    refused = []
+
+    async def no_room(dataset_id):
+        if dataset_manager.get_dataset(dataset_id) is None and not refused:
+            refused.append(dataset_id)
+            raise DatasetMemoryError(dataset_id, int(0.6 * GB), int(0.2 * GB), 6 * GB)
+        return await real(dataset_id)
+
+    monkeypatch.setattr(dataset_manager, "load_dataset", no_room)
+    r = await client.post(f"{API}/datasets/{did}/metadata/grp/rename", json={"old": "a", "new": "b"})
+    assert r.status_code == 200, r.text
+    assert refused == [did]  # the reopen was the refused open
+    adaptor = await dataset_manager.get_or_load_dataset(did)  # the next request opens it
+    assert adaptor.adata.isbacked
+    assert sorted(adaptor.adata.obs["grp"].unique()) == ["b", "c"]
+
+
+async def test_the_reopen_comes_after_the_read_in_is_given_back(dataset_manager, backed, monkeypatch):
+    # The copy's hold (and its memory) went only when the edit ended, after the reopen: the
+    # reopen was weighed against the copy it replaces (QA round 10: 0.2 GB free of 6).
+    from scview.core.obs_writes import dataset_edit
+
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    order: list[str] = []
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *a, **k: memory_budget.MemoryBudget(8 * GB, 1 * GB, True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: order.append("given back"))
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: 2 * GB)
+    real = dataset_manager.load_dataset
+
+    async def load(dataset_id):
+        order.append(f"reopen, held {dataset_manager.outstanding(1 * GB)}")
+        return await real(dataset_id)
+
+    monkeypatch.setattr(dataset_manager, "load_dataset", load)
+    async with dataset_edit(did) as held:
+        assert await working_copy.make_room(dataset_manager, did, adaptor) is True
+        await held.run(working_copy.in_memory, adaptor)
+        fresh = await working_copy.reopen_backed(dataset_manager, did, adaptor)
+    await _given_back()
+    assert order == ["given back", "reopen, held 0"]
+    assert fresh is not None and fresh is not adaptor and fresh.adata.isbacked
+    assert dataset_manager.outstanding(1 * GB) == 0
+
+
+async def test_the_reopen_lets_go_of_the_copy_the_route_still_holds(dataset_manager, backed):
+    # The route keeps its adaptor to the end of the request (a stream: minutes); the dropped
+    # adaptor kept its in-memory copy, so the give-back freed nothing (QA: 5.86 of 6 GB held).
+    from scview.core.obs_writes import dataset_edit
+
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    async with dataset_edit(did) as held:
+        await working_copy.make_room(dataset_manager, did, adaptor)
+        refs = []
+        await held.run(lambda: refs.append(weakref.ref(working_copy.in_memory(adaptor))))
+        copy = refs[0]
+        assert copy() is not None
+        await working_copy.reopen_backed(dataset_manager, did, adaptor)
+    await _given_back()
+    gc.collect()
+    assert copy() is None  # freed although `adaptor` is still referenced here
+    assert adaptor.adata.isbacked  # a late reader of the old adaptor opens the file again
+
+
+def test_drop_read_in_keeps_a_dataset_that_opens_in_memory(tmp_path):
+    # ``close`` keeps an in-memory dataset for the requests holding it: re-reading it whole
+    # outside the manager took a backend past its limit (v0.63). Only a read-in copy goes.
+    p = tmp_path / "small.h5ad"
+    _counts().write_h5ad(p)
+    adaptor = AnnDataAdaptor(str(p))
+    data = adaptor.adata
+    assert not data.isbacked
+    adaptor.drop_read_in()
+    assert adaptor.adata is data
+
+
+def test_no_route_reopens_a_saved_backed_dataset_by_hand():
+    """``dm.evict`` then ``dm.load_dataset`` after a backed edit reopened beside the copy read
+    in and turned a saved edit into an error when that did not fit: ``reopen_backed`` only."""
+    import re
+
+    api = Path(working_copy.__file__).resolve().parents[1] / "api"
+    pat = re.compile(r"dm\.evict\(dataset_id\)\n\s*(?:\w+ = )?await dm\.load_dataset\(")
+    bad = [str(f.relative_to(api)) for f in sorted(api.rglob("*.py")) if pat.search(f.read_text())]
+    assert not bad, f"evict + load_dataset by hand (use working_copy.reopen_backed): {bad}"

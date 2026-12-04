@@ -313,4 +313,34 @@ describe("AnnotationControl (CellTypist)", () => {
     expect(note.textContent).toContain("The AI was told that the markers of clusters 7, 8 do not beat 9 of 10");
     expect(note.textContent).not.toContain("Unidentified");
   });
+
+  it("says which clusters went to the AI as CNV-high, which as unusual, and to run copy number (v0.92)", async () => {
+    const suggestion = "The dataset is from breast carcinoma (obs 'disease') and has no copy-number result.";
+    getProvenance.mockResolvedValue({ recorded: { history: [{
+      step: "cell_type_annotation", tool: "t", timestamp: "",
+      params: { annotation_method: "llm", annotation_target: "paul15_clusters_celltypeAnno",
+        llm_random_markers_noted: ["7", "8"], llm_random_markers_rich: ["8"], llm_cnv_high_noted: ["9"],
+        annotation_cnv_suggestion: suggestion },
+    }] } });
+    render(<AnnotationControl onAnnotate={vi.fn().mockResolvedValue(undefined)} running={false} species="human" />);
+    fireEvent.click(screen.getByText("Annotate cell types"));
+    const note = await screen.findByTestId("annotation-decided");
+    expect(note.textContent).toContain("Of these, cluster 8 has at least the typical number of genes");
+    expect(note.textContent).toContain("Cluster 9 is mostly CNV-high in the copy-number result");
+    expect(note.textContent).toContain("never labels it Low-quality cells");
+    expect(note.textContent).toContain(suggestion);
+  });
+
+  it("says which high-mito clusters went to the AI because their cells kept their genes (v0.92)", async () => {
+    getProvenance.mockResolvedValue({ recorded: { history: [{
+      step: "cell_type_annotation", tool: "t", timestamp: "",
+      params: { annotation_method: "llm", annotation_target: "paul15_clusters_celltypeAnno",
+        llm_high_mito_rich_to_ai: ["5"] },
+    }] } });
+    render(<AnnotationControl onAnnotate={vi.fn().mockResolvedValue(undefined)} running={false} species="human" />);
+    fireEvent.click(screen.getByText("Annotate cell types"));
+    const note = await screen.findByTestId("annotation-decided");
+    expect(note.textContent).toContain("Cluster 5 has high mitochondrial RNA but at least the typical number of genes");
+    expect(note.textContent).not.toContain("Low-quality cells itself");
+  });
 });

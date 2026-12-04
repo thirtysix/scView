@@ -218,13 +218,30 @@ async def test_pseudobulk_carries_the_composition_check():
 @pytest.mark.asyncio
 async def test_pseudobulk_warns_about_a_donor_with_few_cells():
     a = _donor_counts(DONORS, DONORS)
-    # d4 keeps 12 of its 60 cells (6 a side): a fifth of a typical donor's
+    # d4 keeps 10 of its 30 A cells (tested) and 8 of its B cells (under MIN_CELLS_PER_SAMPLE:
+    # left out by the test): 10 tested cells, a sixth of a typical donor's 60
     d4 = np.flatnonzero((a.obs["donor"] == "d4").to_numpy())
     keep = np.ones(a.n_obs, bool)
     keep[d4] = False
-    keep[d4[:6]] = keep[d4[30:36]] = True
+    keep[d4[:10]] = keep[d4[30:38]] = True
     res = await differential_expression_compare("x", _req(replicate_key="donor"), _DM(a[keep].copy()))
     hit = [w for w in res.replicate_warnings if "under a third of the median donor" in w]
-    assert len(hit) == 1 and "d4 (12 cells)" in hit[0]
+    assert len(hit) == 1 and "d4 (10 cells)" in hit[0]
     res = await differential_expression_compare("x", _req(replicate_key="donor"), _DM(a))
+    assert not any("under a third" in w for w in res.replicate_warnings)
+
+
+@pytest.mark.asyncio
+async def test_the_few_cells_caution_never_names_a_donor_the_test_left_out():
+    """QA round 10: "These donors have under a third of the median donor's 14 cells: CID4465
+    (1 cells) ..., yet each counts as a full replicate", while the same call had left them out
+    (under MIN_CELLS_PER_SAMPLE). A donor left out on both sides is not named, nor counted in
+    the median."""
+    a = _donor_counts(DONORS + ["d5"], DONORS + ["d5"])
+    d5 = np.flatnonzero((a.obs["donor"] == "d5").to_numpy())
+    keep = np.ones(a.n_obs, bool)
+    keep[d5] = False
+    keep[d5[:6]] = keep[d5[30:36]] = True  # 6 a side: both samples left out
+    res = await differential_expression_compare("x", _req(replicate_key="donor"), _DM(a[keep].copy()))
+    assert any(s.startswith("d5 (A, 6 cells)") for s in res.dropped_samples)
     assert not any("under a third" in w for w in res.replicate_warnings)

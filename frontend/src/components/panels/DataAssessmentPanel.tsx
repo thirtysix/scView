@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useDatasetStore } from "@/stores/datasetStore";
+import { useDatasetActivity } from "@/hooks/useDatasetActivity";
+import { bannerText, waitText } from "@/lib/datasetActivity";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useViewStore } from "@/stores/viewStore";
 import { apiFetch, BACKEND_DOWN_MESSAGE } from "@/api/client";
@@ -690,6 +692,9 @@ export function OpenInUnifiedView() {
 
 export function DataAssessmentPanel() {
   const datasetId = useDatasetStore((s) => s.currentDatasetId);
+  // A run or an edit (started here, elsewhere or by the MCP) holding the dataset: its requests
+  // wait for it, so the page says so instead of showing spinners only.
+  const activity = useDatasetActivity(datasetId);
   const dataset = useDatasetStore((s) => s.currentDataset);
   const setPipelineRunning = useSettingsStore((s) => s.setPipelineRunning);
   const queryClient = useQueryClient();
@@ -807,9 +812,11 @@ export function DataAssessmentPanel() {
   };
 
   /* ---- Fetch assessment ---- */
-  const fetchAssessment = useCallback(async () => {
+  // ``keep``: a refresh after a run keeps the cards mounted (no "Analyzing" swap), so a
+  // card awaiting the run (the annotation's decided-clusters note) keeps its state.
+  const fetchAssessment = useCallback(async (keep = false) => {
     if (!datasetId) return;
-    setLoading(true);
+    if (!keep) setLoading(true);
     setError(null);
     setBlockedRun(null);
     setRunResult(null);
@@ -1072,7 +1079,7 @@ export function DataAssessmentPanel() {
 
       setRunningStep(null);
       // Keep runProgress alive so the completed bar stays visible
-      await fetchAssessment();
+      await fetchAssessment(true);
       // fetchAssessment clears the result (for a newly opened dataset); keep this run's.
       if (final) setRunResult(final);
       setQcRefreshKey((k) => k + 1); // refresh QC plots (new metrics, post-filter counts)
@@ -1245,6 +1252,17 @@ export function DataAssessmentPanel() {
         </div>
       )}
 
+      {/* Another run or edit holds the dataset: this page's requests wait for it */}
+      {!running && bannerText(activity) && (
+        <div
+          data-testid="dataset-held"
+          className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        >
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+          <span>{bannerText(activity)}</span>
+        </div>
+      )}
+
       {/* Error banner */}
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -1256,7 +1274,7 @@ export function DataAssessmentPanel() {
       {loading && (
         <div className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white p-12 text-slate-400">
           <Loader2 className="h-5 w-5 animate-spin" />
-          <span>Analyzing dataset...</span>
+          <span>{(!running && waitText(activity)) || "Analyzing dataset..."}</span>
         </div>
       )}
 

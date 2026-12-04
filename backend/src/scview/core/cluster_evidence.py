@@ -18,6 +18,9 @@ flags, ``pipeline.decide_clusters``) and this module only says why, never as a p
   as shares of the evidence, softmax(-log10 p / ``TYPE_TAU``) over the best ``TYPE_TOP`` types,
   summed up the Cell Ontology. On Leiden clusters the top share was over-confident (0.97 stated,
   0.80 on the truth's path); on author groups it held;
+- copy number (v0.92): the share of the cluster's cells in CNV-high clusters of the saved
+  copy-number result (``cnv.high_groups``), when there is one; a mostly CNV-high cluster is never
+  labelled by scView, and its one-donor line says tumour cells are private to a patient;
 - the decision: what the latest AI annotation of the grouping recorded, else what it would decide.
 
 Reads stored results only (markers, cluster QC, the databases and ontology on disk: never
@@ -71,7 +74,7 @@ _DAMAGE = ("low_quality", "high_mito")
 
 
 class Line(BaseModel):
-    kind: Literal["markers", "qc", "doublet", "content", "makeup", "typing", "decision"]
+    kind: Literal["markers", "qc", "doublet", "content", "makeup", "cnv", "typing", "decision"]
     text: str
     fired: bool = False  # this is why a rule fired
 
@@ -204,14 +207,20 @@ def content_line(row: cluster_qc.ClusterQC, rows: dict[str, cluster_qc.ClusterQC
         f"{o.group} are likely ambient genes of other types."))
 
 
-def makeup_line(row: cluster_qc.ClusterQC) -> Line | None:
+def makeup_line(row: cluster_qc.ClusterQC, cnv_high: bool = False) -> Line | None:
     """``sex_markers`` / ``noncoding_markers``: what leads the marker list; ``one_donor``: whose
-    cells it holds (QA-6 and QA-7: a one-patient state read as a type of the disease)."""
+    cells it holds (QA-6 and QA-7: a one-patient state read as a type of the disease). A mostly
+    CNV-high cluster (``cnv_high``) of one donor is what tumour cells look like (QA round 10)."""
     parts = []
     if "one_donor" in row.flags and row.top_donor and row.top_donor_share is not None:
-        parts.append(f"Mostly one donor: {_share(row.top_donor_share)} of its cells are from {row.top_donor}, who "
-                     f"holds {_share(row.top_donor_share_of_data or 0.0)} of all cells; it may be that donor's "
-                     "own state rather than a type or a state of the condition.")
+        if cnv_high:
+            parts.append(f"Mostly one donor: {_share(row.top_donor_share)} of its cells are from {row.top_donor}. "
+                         "It is CNV-high, and tumour cells are private to each patient: expected, not a batch "
+                         "effect.")
+        else:
+            parts.append(f"Mostly one donor: {_share(row.top_donor_share)} of its cells are from {row.top_donor}, "
+                         f"who holds {_share(row.top_donor_share_of_data or 0.0)} of all cells; it may be that "
+                         "donor's own state rather than a type or a state of the condition.")
     if "sex_markers" in row.flags and row.sex_markers:
         parts.append(f"Sex genes lead its markers ({', '.join(row.sex_markers)}): it may be one sex's cells "
                      "(or one donor's) of a type split by sex, not a type of its own.")
@@ -219,6 +228,36 @@ def makeup_line(row: cluster_qc.ClusterQC) -> Line | None:
         parts.append(f"Its top markers are mostly non-coding or unnamed ({', '.join(row.noncoding_markers[:6])}): "
                      "little to name a cell type by, typical of a technical cluster.")
     return Line(kind="makeup", fired=True, text=" ".join(parts)) if parts else None
+
+
+def cnv_line(group: str, cnv_high: dict[str, dict] | None, n_cells: int) -> Line | None:
+    """The share of the cluster's cells that the copy-number result calls CNV-high; None without a
+    result or when the cluster has none (``cnv_shares``)."""
+    if cnv_high is None or group not in cnv_high:
+        return None
+    g = cnv_high[group]
+    share, k = g["share"], g["n_high"]
+    if share >= 0.5:
+        return Line(kind="cnv", fired=True, text=(
+            f"Copy number: {_share(share)} of its cells ({k:,} of {n_cells:,}) are in CNV-high clusters (obs "
+            "'cnv_call'): likely malignant by copy number inferred from expression, not a diagnosis."))
+    return Line(kind="cnv", text=(f"Copy number: {_share(share)} of its cells ({k:,} of {n_cells:,}) are in "
+                                  "CNV-high clusters (obs 'cnv_call')."))
+
+
+def cnv_shares(adata, column: str) -> tuple[dict[str, dict] | None, dict[str, dict] | None]:
+    """(groups with any CNV-high cell, groups mostly CNV-high) for ``column``; (None, None) without a
+    copy-number result. Best effort."""
+    from scview.core import cnv
+
+    try:
+        some = cnv.high_groups(adata, column, min_share=1e-9)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Evidence: CNV call not read: %s", exc)
+        return None, None
+    if some is None:
+        return None, None
+    return some, {g: v for g, v in some.items() if v["share"] >= 0.5}
 
 
 # ---------------------------------------------------------------------------
@@ -362,22 +401,40 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
                   check: marker_randomness.RandomCheck | None) -> tuple[Line | None, str | None, bool]:
     """(line, scView's own label, recorded): from the annotation's record when there is one,
     else what ``pipeline.decide_clusters`` would decide now."""
-    from scview.core.pipeline import LOW_QUALITY_LABEL, RANDOM_NOTED, UNCHECKED_TO_AI, UNIDENTIFIED_LABEL
+    from scview.core.pipeline import (
+        CNV_NOTED,
+        HIGH_MITO_RICH,
+        LOW_QUALITY_LABEL,
+        RANDOM_NOTED,
+        RANDOM_RICH,
+        UNCHECKED_TO_AI,
+        UNIDENTIFIED_LABEL,
+    )
 
     best = (check.best.get(group) if check else None) or "a type"
     src = rec["record"] if rec else rules
     # llm_random_markers: an annotation of v0.71.0-v0.74.0 labelled those clusters Unidentified itself
-    low, unid, noted, to_ai, unchecked = (_ids(src.get(k)) for k in (
+    low, unid, noted, to_ai, unchecked, rich, cnv = (_ids(src.get(k)) for k in (
         "llm_decided_low_quality", "llm_random_markers", RANDOM_NOTED, "llm_high_mito_type_to_ai",
-        UNCHECKED_TO_AI))
+        UNCHECKED_TO_AI, RANDOM_RICH, CNV_NOTED))
+    mito_rich = _ids(src.get(HIGH_MITO_RICH))
+    told_mito = ("its cells have high mitochondrial RNA but at least the typical number of genes "
+                 "(damaged cells lose genes), so it may not be damaged")
     label = LOW_QUALITY_LABEL if group in low else UNIDENTIFIED_LABEL if group in unid else None
     told = "its markers do not beat 9 of 10 random gene lists of the same size against the marker databases"
+    if group in rich:
+        told += ", and that its cells have at least the typical number of genes (unusual, not damaged)"
+    told_cnv = "it is CNV-high in the copy-number result (likely tumour cells), so it is not low quality"
     if rec:
         where = f"'{rec['target']}'"
         if label:
             return Line(kind="decision", fired=True, text=(
                 f"scView labelled this {label} itself in {where}, without asking the AI.")), label, True
         named = rec["mapping"].get(group)
+        if group in cnv:
+            return Line(kind="decision", text=(
+                f"The AI was told that {told_cnv}{f', and named it {named}' if named else ''} in {where}.")), \
+                None, True
         if group in noted:
             return Line(kind="decision", text=(
                 f"The AI was told that {told}"
@@ -386,6 +443,10 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
             return Line(kind="decision", text=(
                 f"High mito, but its markers best match {best}, a cell type with much mitochondrial RNA by nature, "
                 f"so the AI was asked{f' and named it {named}' if named else ''} in {where}.")), None, True
+        if group in mito_rich:
+            return Line(kind="decision", text=(
+                f"The AI was told that {told_mito}{f', and named it {named}' if named else ''} in {where}.")), \
+                None, True
         if group in unchecked:
             return Line(kind="decision", text=(
                 "Damaged by cluster QC, but the marker databases were not available to read its type, so the AI "
@@ -396,6 +457,9 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
     if label:
         return Line(kind="decision", fired=True, text=(
             f"AI annotation would label this {label} itself, without asking the AI.")), label, False
+    if group in cnv:
+        return Line(kind="decision", text=(
+            f"AI annotation would ask the AI with a note that {told_cnv}.")), None, False
     if group in noted:
         return Line(kind="decision", text=(
             f"AI annotation would ask the AI with a note that {told}: a state the databases lack "
@@ -404,6 +468,9 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
         return Line(kind="decision", text=(
             f"High mito, but its markers best match {best}, a cell type with much mitochondrial RNA by nature: "
             "AI annotation would still ask the AI.")), None, False
+    if group in mito_rich:
+        return Line(kind="decision", text=(
+            f"AI annotation would ask the AI with a note that {told_mito}.")), None, False
     if group in unchecked:
         return Line(kind="decision", text=(
             "Damaged by cluster QC. AI annotation downloads the marker databases first and labels it Low-quality "
@@ -446,8 +513,12 @@ def build(adata, column: str, report: cluster_qc.ClusterQCReport, db=None, index
             logger.info("Evidence: random-marker check skipped: %s", exc)
             check = None
     # No check (databases not on disk, or it failed): no type is read, as in the annotator
+    cnv_some, cnv_high = cnv_shares(adata, column)
     rules = decide_clusters(check or marker_randomness.RandomCheck(skipped="not compared"), report,
-                            markers)[1] if markers else {}
+                            markers, cnv_high)[1] if markers else {}
+    if cnv_some is not None:
+        out.notes.append("Copy number: from the saved copy-number result; CNV-high is inferred from expression "
+                         "(likely malignant cells), not a diagnosis.")
     rec = recorded_annotation(adata, column)
     out.annotation = rec["target"] if rec else None
 
@@ -475,7 +546,8 @@ def build(adata, column: str, report: cluster_qc.ClusterQCReport, db=None, index
         ev.lines.append(qc_line(r, report.typical))
         if (d := doublet_line(r, rows)) is not None:
             ev.lines.append(d)
-        for extra in (content_line(r, rows), makeup_line(r)):
+        for extra in (content_line(r, rows), makeup_line(r, bool(cnv_high and g in cnv_high)),
+                      cnv_line(g, cnv_some, r.n_cells)):
             if extra is not None:
                 ev.lines.append(extra)
         if scorer is not None and markers.get(g):
@@ -501,7 +573,8 @@ def _key(adata, column: str, db, index) -> tuple:
     labels = hashlib.sha1(np.ascontiguousarray(codes).tobytes()).hexdigest()
     mkey = resolve_markers_key(adata.uns, column)
     return ("evidence", column, labels, mkey, id(adata.uns.get(mkey)) if mkey else 0,
-            id(adata.uns.get(provenance.UNS_KEY)), tuple(map(str, adata.obs.columns)), id(db), id(index))
+            id(adata.uns.get(provenance.UNS_KEY)), id(adata.uns.get("scview_cnv")),  # cnv.UNS_KEY
+            tuple(map(str, adata.obs.columns)), id(db), id(index))
 
 
 def _on_disk():

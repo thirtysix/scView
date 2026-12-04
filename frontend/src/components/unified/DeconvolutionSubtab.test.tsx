@@ -180,6 +180,20 @@ describe("DeconvolutionSubtab", () => {
     expect(flagged[0]).toHaveAttribute("title", expect.stringContaining("doubtful"));
   });
 
+  it("marks a fit R² below 0 and says what R² measures", async () => {
+    // QA round 10: R² of -1.76 and -0.54 beside fractions close to the truth, with no word.
+    setDataset();
+    api.getDeconvolution.mockResolvedValue({ ...RESULT, samples: [sample("s1", 0.4, -0.54), sample("s2", 0.7)] });
+    render(<DeconvolutionSubtab />);
+    await screen.findByTestId("deconv-result");
+    const table = screen.getByRole("table", { name: "Estimated fractions" });
+    const low = within(table).getAllByRole("cell").filter((c) => c.getAttribute("data-negative-r2"));
+    expect(low.map((c) => c.textContent)).toEqual(["-0.54 !"]);
+    expect(low[0]).toHaveAttribute("title", expect.stringMatching(/^Below 0: the mixed profiles match/));
+    expect(within(table).getByText("Fit R²").closest("th")).toHaveAttribute(
+      "title", expect.stringContaining("0 no better than the genes' mean, below 0 worse"));
+  });
+
   it("restores the last run and switches to RNA fractions", async () => {
     setDataset();
     api.getDeconvolution.mockResolvedValue(RESULT);

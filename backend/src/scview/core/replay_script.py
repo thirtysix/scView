@@ -807,6 +807,35 @@ def infer_cnv(adata, genes, chromosomes, ref_column, ref_groups, window=100, ste
     return X, score, tmp.obs["cnv_leiden"].astype(str).to_numpy()
 """
 
+_HELPERS["cnv_call"] = """
+def cnv_call(X, score, clusters, in_ref, chromosomes, window, step, limit, high_ratio=2.0,
+             min_floor=1.2):
+    \"\"\"scView's call of CNV-high clusters (v0.92): a CNV cluster with under half reference cells
+    whose mean score is >= `high_ratio` x the reference cells', or above every cluster made mostly
+    of reference cells (never under `min_floor`) with a chromosome whose mean value is beyond
+    `limit` (a gain or loss). Returns 'CNV-high' / 'reference-like' per cell.\"\"\"
+    chroms = np.asarray(chromosomes, dtype=object)
+    bounds = np.flatnonzero(np.r_[True, chroms[1:] != chroms[:-1], True])
+    win = []
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        n = b - a
+        win += [chroms[a]] * (len(range(0, n - window + 1, step)) if window < n else 1)
+    win = np.asarray(win, dtype=object)
+    clusters = np.asarray(clusters).astype(str)
+    ref_score = round(float(score[in_ref].mean()), 6)
+    rows = {}
+    for c in pd.unique(clusters):
+        m = clusters == c
+        rows_c = np.asarray(X[m], dtype=np.float64)
+        means = [rows_c[:, win == ch].mean() for ch in pd.unique(win)]
+        rows[c] = (round(float(score[m].astype(np.float64).mean()) / ref_score, 2),
+                   round(float(in_ref[m].mean()), 3), limit > 0 and any(abs(v) >= limit for v in means))
+    floor = round(min(high_ratio, max([min_floor] + [r for r, share, _ in rows.values() if share >= 0.5])), 2)
+    called = [c for c, (r, share, changed) in rows.items()
+              if share < 0.5 and (r >= high_ratio or (r > floor and changed))]
+    return np.where(np.isin(clusters, called), "CNV-high", "reference-like")
+"""
+
 _HELPERS["imported_labels"] = '''
 def imported_labels(name, sep, barcode_column, label_column, obs_names, strip_suffix=False, existing=None):
     """A per-cell label table scView imported, read again (beside this script or the
@@ -947,7 +976,7 @@ _HELPER_ORDER = ("looks_like_counts", "keep_raw_counts", "find_counts", "var_fro
                  "mad_thresholds", "apply_thresholds", "fixed_drop", "type_mito_drop", "refilter_types",
                  "markers_key", "louvain",
                  "harmony", "scanorama", "lognorm_scoring", "subcluster", "gene_programs", "infer_cnv",
-                 "read_hashtags", "hashing", "vdj", "aucell", "imported_labels")
+                 "cnv_call", "read_hashtags", "hashing", "vdj", "aucell", "imported_labels")
 
 # Helpers another helper calls.
 _HELPER_NEEDS = {
@@ -3446,6 +3475,28 @@ def _combine_columns(p: dict, ctx: _Ctx) -> Snippet:
     ])
 
 
+def _rename_category(p: dict, ctx: _Ctx) -> Snippet:
+    """A label renamed in a column, or merged into another of its labels (api/v1/metadata.py
+    rename): the same edit on the categories, so the merged group's cells match."""
+    column, old, new = p.get("column"), p.get("old"), p.get("new")
+    if not (isinstance(column, str) and isinstance(old, str) and isinstance(new, str)):
+        return Snippet(NOT_REPLAYABLE, ["# A label renamed; recorded:", *_param_comment(p)], "rename not recorded")
+    col = f"adata.obs[{_lit(column)}]"
+    if p.get("merge"):
+        return Snippet(EXACT, [
+            f"# Label {comment_text(repr(old), 80)} merged into {comment_text(repr(new), 80)} in "
+            f"{comment_text(repr(column), 80)}.",
+            f"_col = {col}.astype('category').copy()",
+            f"_col[_col == {_lit(old)}] = {_lit(new)}",
+            f"{col} = _col.cat.remove_unused_categories()",
+        ])
+    return Snippet(EXACT, [
+        f"# Label {comment_text(repr(old), 80)} renamed {comment_text(repr(new), 80)} in "
+        f"{comment_text(repr(column), 80)}.",
+        f"{col} = {col}.astype('category').cat.rename_categories({{{_lit(old)}: {_lit(new)}}})",
+    ])
+
+
 def _import_labels(p: dict, ctx: _Ctx) -> Snippet:
     column = str(p.get("column") or "")
     name, label_col = p.get("file"), p.get("label_column")
@@ -3739,6 +3790,8 @@ def _cnv(p: dict, ctx: _Ctx) -> Snippet:
                                                          if x not in ("genes", "chromosomes")})],
                        "genes or reference not recorded")
     _need(ctx, "infer_cnv")
+    if p.get("call_rule"):
+        _need(ctx, "cnv_call")
     return Snippet(EXACT, [
         "# Copy number inferred from expression (inferCNV-style): the genes scView placed on the",
         f"# {p.get('assembly', 'genome')} genome (Ensembl {p.get('ensembl_release', '?')}), in genomic order.",
@@ -3758,7 +3811,23 @@ def _cnv(p: dict, ctx: _Ctx) -> Snippet:
         'adata.obsm["X_cnv"] = cnv_x',
         'adata.obs["cnv_score"] = cnv_score.astype(np.float32)',
         'adata.obs["cnv_leiden"] = pd.Categorical(cnv_leiden)',
+        *_cnv_call_lines(p, col, groups),
     ])
+
+
+def _cnv_call_lines(p: dict, col: str, groups: list) -> list[str]:
+    """The per-dataset CNV-high call (v0.92); a run recorded before it has none."""
+    if not p.get("call_rule"):
+        return []
+    return [
+        "# Each CNV cluster called CNV-high or reference-like, as scView called it (an inference from",
+        "# expression, not a diagnosis).",
+        f"adata.obs[\"cnv_call\"] = pd.Categorical(cnv_call(cnv_x, cnv_score, cnv_leiden, "
+        f"adata.obs[{_lit(str(col))}].astype(str).isin({_lit([str(g) for g in groups])}).to_numpy(), "
+        f"CNV_CHROMOSOMES, window={_lit(p.get('window', 100))}, step={_lit(p.get('step', 10))}, "
+        f"limit={_lit(p.get('call_chrom_limit', 0.0))}, high_ratio={_lit(p.get('call_high_ratio', 2.0))}, "
+        f"min_floor={_lit(p.get('call_min_floor', 1.2))}), categories=[\"CNV-high\", \"reference-like\"])",
+    ]
 
 def _keep_layout(p: dict, ctx: _Ctx) -> Snippet:
     key, seed, k = p.get("key"), p.get("seed"), p.get("n_neighbors")
@@ -4621,6 +4690,7 @@ _STEP_CODE: dict[str, Callable[[dict, _Ctx], Snippet]] = {
     "label_cells": _label_cells,
     "undo_label_cells": _label_cells,
     "combine_columns": _combine_columns,
+    "rename_category": _rename_category,
     "import_labels": _import_labels,
     "doublet_threshold": _doublet_threshold,
     "annotation_crosscheck": _annotation_crosscheck,
