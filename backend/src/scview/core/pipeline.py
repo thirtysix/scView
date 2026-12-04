@@ -1772,6 +1772,9 @@ def _annotate_celltypist(
         details = str((getattr(model, "description", None) or {}).get("details", ""))
         run["model_species"] = celltypist_fit.model_species(model_name, details)
         run["model_organs"] = celltypist_fit.model_organs(model_name, details)
+        from scview.core.disease_context import model_condition
+
+        run["model_condition"] = model_condition(model_name, details)
         run.update(celltypist_fit.gene_overlap(model.features, input_genes))
     except Exception as e:  # no local copy: CellTypist's own load below says why
         logger.warning("CellTypist model %s not loaded for the overlap check: %s", model_name, e)

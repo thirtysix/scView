@@ -210,3 +210,47 @@ def test_model_condition():
     assert model_condition("Human_Colorectal_Cancer.pkl") == "cancer"
     assert model_condition("Adult_COVID19_PBMC.pkl", "from COVID-19 patients and healthy controls") == "disease"
     assert model_condition("Immune_All_Low.pkl", "immune sub-populations combined from 20 tissues") == "healthy"
+
+
+def _celltypist_on(a: ad.AnnData, model: str = "Cells_Adult_Breast.pkl", condition: str | None = "healthy"):
+    from scview.core import celltypist_fit as fit
+
+    labels = np.where(a.obs["cluster"].astype(str) == "tumour", "LumHR", a.obs["cluster"].astype(str))
+    a.obs["ct"] = pd.Categorical(labels)
+    a.obs["ct_confidence"] = np.float32(0.9)
+    entry = {"model": model, "model_species": "human", "dataset_species": "human", "gene_overlap": 0.98}
+    if condition:
+        entry["model_condition"] = condition
+    fit.record_run(a, "ct", entry)
+    return fit.summarize(a, "ct")["cautions"]
+
+
+def test_celltypist_healthy_model_on_a_tumour_dataset_is_cautioned():
+    # QA round 10: a normal-breast model named most cancer cells a normal luminal type, no caution.
+    cautions = _celltypist_on(_with_cnv(_tumour_like()))
+    assert len(cautions) == 1
+    c = cautions[0]
+    assert c.startswith("This dataset is from breast carcinoma (obs 'disease')")
+    assert "trained on healthy tissue: it has no class for malignant cells" in c
+    assert "60 of 300 cells are CNV-high in the copy-number result; all of them got a normal label of this " \
+           "model, most often LumHR (60)" in c
+    # Without a copy-number result: run it
+    c = _celltypist_on(_tumour_like())[0]
+    assert "Run Copy number" in c and "CNV-high" not in c
+    # CNV-high cells and no disease metadata
+    c = _celltypist_on(_with_cnv(_tumour_like(disease=None)))[0]
+    assert c.startswith("The copy-number result calls some cells CNV-high")
+    # An older run (no recorded condition) reads it from the model's name
+    assert _celltypist_on(_with_cnv(_tumour_like()), condition=None)
+    # A tumour model, a normal dataset, or a copy-number result with nothing called: no caution
+    assert _celltypist_on(_with_cnv(_tumour_like()), "Human_Colorectal_Cancer.pkl", "cancer") == []
+    assert _celltypist_on(_tumour_like(disease=None)) == []
+    assert _celltypist_on(_with_cnv(_tumour_like(disease=None), called=False)) == []
+
+
+def test_celltypist_healthy_model_on_another_disease_is_cautioned_gently():
+    a = _tumour_like(disease="COVID-19")
+    c = _celltypist_on(a, "Immune_All_Low.pkl")[0]
+    assert "from COVID-19" in c and "disease states it has not seen" in c and "malignant" not in c
+    # a model trained on that kind of disease: no caution
+    assert _celltypist_on(_tumour_like(disease="COVID-19"), "Adult_COVID19_PBMC.pkl", "disease") == []

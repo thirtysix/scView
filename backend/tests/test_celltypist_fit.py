@@ -151,6 +151,7 @@ def test_step_records_species_and_overlap_in_uns_and_provenance(monkeypatch):
     ret = P._run_cell_type_annotation(a, params)
     assert calls["model"] is loaded  # loaded once, for the check and the prediction
     assert ret == {"dataset_species": "human", "model_species": "human", "model_organs": ["immune"],
+                   "model_condition": "healthy",  # v0.92: the disease caution reads it
                    "n_model_genes": 100, "n_shared_genes": 20, "gene_overlap": 0.2, "annotation_target": "ct"}
     s = fit.summarize(a, "ct")
     assert s["model"] == "Immune_All_Low.pkl" and s["gene_overlap"] == 0.2
