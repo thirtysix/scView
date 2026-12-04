@@ -41,6 +41,15 @@ async def _start(job: jobs.Job, limit: int, extra: dict[str, Any]) -> str:
     return dumps(out, _max_chars(limit))
 
 
+def _step_line(event: str, data: Any) -> str | None:
+    """A check's progress: the step's own words ("Re-clustering the training half")."""
+    if event == "progress" and isinstance(data, dict) and data.get("label"):
+        return str(data["label"])[:200]
+    if event == "start" and isinstance(data, dict) and data.get("estimate_seconds") is not None:
+        return f"started: about {num(data['estimate_seconds'])} s"
+    return _line(event, data)
+
+
 def _busy(dataset_id: str, kind: str) -> None:
     for j in jobs.running(kind):
         if j.dataset_id == dataset_id:
@@ -195,7 +204,7 @@ async def count_split_check(
         return _split_reply(_result(job), dataset_id, n)
 
     job = jobs.new("count_split_check", dataset_id, f"{_ds(dataset_id)}/markers/count-split", _body(column=column),
-                   progress_line=_line, finish=finish)
+                   progress_line=_step_line, finish=finish)
     return await _start(job, limit, pick(info, "reference", "n_groups", "estimate_seconds", "cached"))
 
 
@@ -257,7 +266,7 @@ async def merge_check(
 
     job = jobs.new("merge_check", dataset_id, f"{_ds(dataset_id)}/clustering/merge-check",
                    {**settings, "match_count": match_count, **_body(max_genes=max_genes)},
-                   progress_line=_line, finish=finish)
+                   progress_line=_step_line, finish=finish)
     return await _start(job, limit, pick(info, "reference", "n_clusters", "estimate_seconds"))
 
 
