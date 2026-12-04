@@ -1375,6 +1375,31 @@ async def subcluster(
     return dumps({"dataset_id": dataset_id, **r})
 
 
+@tool(WRITE)
+async def rename_category(
+    dataset_id: DatasetId,
+    column: Annotated[str, Field(description="A category obs column, e.g. a cell-type or cluster column.")],
+    old: Annotated[str, Field(description="The value to rename (e.g. '7' or 'LumA_SC').")],
+    new: Annotated[str, Field(min_length=1, max_length=256, description=(
+        "Its new name. When it is already a value of the column, the two are merged (old's cells join it)."))],
+) -> str:
+    """Rename one value of a category column (correct a cell-type label, name a cluster), or merge
+    it into another value when the new name exists already, as the UI's legend rename does. Saved
+    with the dataset (the original upload untouched); label qualifiers, ontology ids, colours and order follow.
+    A merge works the column's markers out again (it reads the matrix: on a backed dataset that
+    needs the memory get_dataset's storage says)."""
+    before = (await _obs_values(dataset_id, column)).value_counts()
+    if old not in before.index:
+        shown = ", ".join(map(str, list(before.index)[:40]))
+        raise ToolError(f"'{old}' is not a value of '{column}'; its values: {shown}.")
+    merged = new.strip() in before.index and new.strip() != old
+    r = await _post(f"{_ds(dataset_id)}/metadata/{column}/rename", {"old": old, "new": new})
+    out = {"dataset_id": dataset_id, **r, "merged": merged, "n_cells_renamed": int(before[old])}
+    if merged:
+        out["n_cells_now"] = int(before[old] + before[new.strip()])
+    return dumps(out)
+
+
 _FULL_RUN = ["qc_metrics", "doublet_detection", "filtering", "normalization", "log_transform",
              "highly_variable_genes", "scaling", "pca", "neighbors", "clustering", "embeddings", "marker_genes"]
 
@@ -1895,6 +1920,39 @@ async def expression_by_group(
     if end < len(d["groups"]):
         out["next_offset"] = end
     return dumps(out, 10**9)
+
+
+@tool(READ)
+async def coexpression(
+    dataset_id: DatasetId,
+    gene: Annotated[str, Field(min_length=1, max_length=200, description="The query gene.")],
+    method: Annotated[Literal["pearson", "spearman"], Field(description="The correlation.")] = "pearson",
+    column: Annotated[str | None, Field(description=(
+        "Only one group's cells: its obs column (with value), e.g. cell_type."))] = None,
+    value: Annotated[str | None, Field(description="Only one group's cells: its value (e.g. T cells).")] = None,
+    filter: Annotated[CellFilter | None, Field(description="Or the cells matching a filter.")] = None,
+    limit: Limit = DEFAULT_LIMIT,
+) -> str:
+    """The genes most positively and most negatively correlated with one gene across all cells, one
+    group's cells or filtered cells, on the log-normalised expression the plots use: each gene's r
+    and how many cells express it, with the cells used (over 20,000 are sampled, said in capped)
+    and the genes skipped as too rare or constant. Within one cell type it finds programs;
+    across types it mostly finds the type's markers."""
+    body: dict[str, Any] = {"gene": gene, "method": method, "top_n": clamp(limit)}
+    if filter is not None:
+        if column:
+            raise ToolError("Give a filter or column + value, not both.")
+        body["indices"] = (await _indices(dataset_id, filter)).tolist()
+    elif column:
+        if value is None:
+            raise ToolError("Name the group's value too.")
+        body.update(column=column, value=value)
+    r = await _post(f"{_ds(dataset_id)}/expression/coexpression", body)
+    cols = ["gene", "r", "n_expressing", "pct_expressing"]
+    out = {"dataset_id": dataset_id, **{k: v for k, v in r.items() if k not in ("positive", "negative")},
+           "positive": table(r.get("positive") or [], cols, clamp(limit)),
+           "negative": table(r.get("negative") or [], cols, clamp(limit))}
+    return dumps(out, _max_chars(2 * clamp(limit)))
 
 
 async def _de_table(dataset_id: str, result_id: str) -> pd.DataFrame:

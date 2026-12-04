@@ -12,9 +12,11 @@ from tests.test_cnv import STEP, WINDOW, _tumour
 from tests.test_hvg_sensitivity import _processed as _hvg_processed
 from tests.test_hvg_sensitivity import _register
 from tests.test_mcp import _call, _finish, msigdb_dir, test_settings  # noqa: F401 — fixtures
+from tests.test_mcp import _register as _register_mcp
 from tests.test_merge_check import _processed, _types
 
-NEW_TOOLS = {"cnv", "get_cnv", "count_split_check", "merge_check", "variable_gene_check"}
+NEW_TOOLS = {"cnv", "get_cnv", "count_split_check", "merge_check", "variable_gene_check", "rename_category",
+             "coexpression"}
 
 
 async def _done(r: dict) -> dict:
@@ -104,3 +106,35 @@ async def test_variable_gene_check_keeps_every_setting(client, dataset_manager):
     assert rows[0]["ari"] == 1.0
     text = await _call("variable_gene_check", {"dataset_id": did, "settings": [{"flavor": "seurat"}]}, error=True)
     assert "n_top_genes" in text
+
+
+# --- rename / merge a category, co-expression ----------------------------------------------------
+
+async def test_rename_category_renames_then_merges(client, dataset_manager):
+    did = _register_mcp(dataset_manager, "mrn")
+    r = await _call("rename_category", {"dataset_id": did, "column": "cluster", "old": "A", "new": "T"})
+    assert r["merged"] is False and r["n_cells_renamed"] == 240 and r["new"] == "T"
+    r = await _call("rename_category", {"dataset_id": did, "column": "cluster", "old": "T", "new": "B"})
+    assert r["merged"] is True and r["n_cells_now"] == 480
+    d = await _call("describe_column", {"dataset_id": did, "column": "cluster"})
+    assert d["counts"] == [["B", 480]]
+    text = await _call("rename_category", {"dataset_id": did, "column": "cluster", "old": "Z", "new": "Y"},
+                       error=True)
+    assert "'Z' is not a value of 'cluster'" in text and "B" in text
+    text = await _call("rename_category", {"dataset_id": did, "column": "clustr", "old": "Z", "new": "Y"},
+                       error=True)
+    assert "cluster" in text  # the closest column named
+
+
+async def test_coexpression_over_all_cells_and_one_group(client, dataset_manager):
+    did = _register_mcp(dataset_manager, "mco")
+    r = await _call("coexpression", {"dataset_id": did, "gene": "G0", "limit": 9})
+    top = {row[0] for row in r["positive"]["rows"]}
+    assert top == {f"G{i}" for i in range(1, 10)} and r["n_cells"] == 480 and r["scope"] == "all cells"
+    r = await _call("coexpression", {"dataset_id": did, "gene": "G0", "column": "cluster", "value": "A"})
+    assert r["n_cells"] == 240 and r["scope"] == "cluster = A"
+    flt = {"op": "and", "items": [{"kind": "category", "column": "stim", "values": ["STIM"]}]}
+    r = await _call("coexpression", {"dataset_id": did, "gene": "G10", "filter": flt})
+    assert r["n_cells"] == 240 and r["scope"] == "selection"
+    text = await _call("coexpression", {"dataset_id": did, "gene": "NOPE"}, error=True)
+    assert "NOPE" in text
