@@ -314,7 +314,7 @@ export function CnvSubtab() {
                   <tbody>
                     {summary.clusters.map((c) => (
                       <tr key={c.cluster} className={`border-b border-slate-50 ${(c.called ?? c.high) ? "bg-red-50" : ""}`}>
-                        <td className="px-2 py-1 font-medium text-slate-800">
+                        <td className="whitespace-nowrap px-2 py-1 font-medium text-slate-800">
                           {c.cluster}
                           {(c.called ?? c.high) && (
                             <span
