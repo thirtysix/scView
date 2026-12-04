@@ -50,6 +50,7 @@ RECORDED_STEPS: tuple[str, ...] = (
     "label_cells",
     "undo_label_cells",
     "combine_columns",
+    "rename_category",
     "import_labels",
     "doublet_threshold",
     "mito_refilter",

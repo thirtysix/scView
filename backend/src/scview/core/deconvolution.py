@@ -548,6 +548,19 @@ def _score(A: np.ndarray, y: np.ndarray, u: np.ndarray) -> tuple[float, float]:
             float(np.linalg.norm(r)) / norm if norm > 0 else float("nan"))
 
 
+def negative_r2_note(samples: list[str], method: str) -> str:
+    """Said when a sample's fit R2 is below 0 (QA round 10: -1.76 and -0.54 beside fractions close
+    to the truth, with no word). R2 compares the mixed reference profiles with the sample over the
+    genes used, unweighted, against the genes' own mean."""
+    names = ", ".join(samples[:5]) + (" ..." if len(samples) > 5 else "")
+    why = (" It is taken without the fit's weights, so the few highest-expressed genes, which the "
+           "weighted fit trusts least, dominate it; the fractions can still be close (the self-check "
+           "measures them)." if method == "weighted" else "")
+    return (f"Fit R² is below 0 for {len(samples)} sample{'s' if len(samples) != 1 else ''} ({names}): "
+            f"the reference profiles mixed in the estimated amounts match its genes less well than "
+            f"their mean does.{why}")
+
+
 def fit_nnls(A: np.ndarray, y: np.ndarray) -> Fit:
     u = nnls(A, y, maxiter=50 * A.shape[1])[0] if A.size else np.zeros(A.shape[1])
     r2, res = _score(A, y, u)
@@ -965,6 +978,9 @@ def run(adata, raw: bytes, filename: str, *, celltype_column: str | None = None,
     if failed:
         notes.append(f"No fit for {', '.join(failed[:5])}{' ...' if len(failed) > 5 else ''}: no counts on the "
                      "shared genes.")
+    negative = [s for s, f in zip(bulk.samples, fits, strict=True) if np.isfinite(f.r2) and f.r2 < 0]
+    if negative:
+        notes.append(negative_r2_note(negative, ran))
     if ran == "weighted" and any(not f.converged for f in fits if np.isfinite(f.p).all()):
         notes.append(f"Some samples did not settle within {MAX_ITER} rounds; their last estimate is shown.")
     tshare = ref.type_share[sig.type_index]

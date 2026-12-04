@@ -3446,6 +3446,28 @@ def _combine_columns(p: dict, ctx: _Ctx) -> Snippet:
     ])
 
 
+def _rename_category(p: dict, ctx: _Ctx) -> Snippet:
+    """A label renamed in a column, or merged into another of its labels (api/v1/metadata.py
+    rename): the same edit on the categories, so the merged group's cells match."""
+    column, old, new = p.get("column"), p.get("old"), p.get("new")
+    if not (isinstance(column, str) and isinstance(old, str) and isinstance(new, str)):
+        return Snippet(NOT_REPLAYABLE, ["# A label renamed; recorded:", *_param_comment(p)], "rename not recorded")
+    col = f"adata.obs[{_lit(column)}]"
+    if p.get("merge"):
+        return Snippet(EXACT, [
+            f"# Label {comment_text(repr(old), 80)} merged into {comment_text(repr(new), 80)} in "
+            f"{comment_text(repr(column), 80)}.",
+            f"_col = {col}.astype('category').copy()",
+            f"_col[_col == {_lit(old)}] = {_lit(new)}",
+            f"{col} = _col.cat.remove_unused_categories()",
+        ])
+    return Snippet(EXACT, [
+        f"# Label {comment_text(repr(old), 80)} renamed {comment_text(repr(new), 80)} in "
+        f"{comment_text(repr(column), 80)}.",
+        f"{col} = {col}.astype('category').cat.rename_categories({{{_lit(old)}: {_lit(new)}}})",
+    ])
+
+
 def _import_labels(p: dict, ctx: _Ctx) -> Snippet:
     column = str(p.get("column") or "")
     name, label_col = p.get("file"), p.get("label_column")
@@ -4621,6 +4643,7 @@ _STEP_CODE: dict[str, Callable[[dict, _Ctx], Snippet]] = {
     "label_cells": _label_cells,
     "undo_label_cells": _label_cells,
     "combine_columns": _combine_columns,
+    "rename_category": _rename_category,
     "import_labels": _import_labels,
     "doublet_threshold": _doublet_threshold,
     "annotation_crosscheck": _annotation_crosscheck,

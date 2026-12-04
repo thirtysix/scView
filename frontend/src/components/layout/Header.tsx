@@ -6,6 +6,8 @@ import { SessionMenu } from "@/components/common/SessionMenu";
 import { ShareLinkButton } from "@/components/common/ShareLinkButton";
 import type { LargeDatasetInfo } from "@/api/types";
 import { largeDatasetTitle } from "@/lib/largeDataset";
+import { useDatasetActivity } from "@/hooks/useDatasetActivity";
+import { chipText, waitText } from "@/lib/datasetActivity";
 
 function LargeDatasetNote({ info }: { info: LargeDatasetInfo }) {
   const slow = info.gene_store !== "ready" || !info.counts;
@@ -21,6 +23,9 @@ function LargeDatasetNote({ info }: { info: LargeDatasetInfo }) {
 
 export function Header() {
   const currentDataset = useDatasetStore((s) => s.currentDataset);
+  // A run or an edit holding the dataset: said in the chip, not "ready" (its requests wait).
+  const activity = useDatasetActivity(currentDataset?.id);
+  const held = chipText(activity);
 
   return (
     <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6">
@@ -39,8 +44,12 @@ export function Header() {
               )}
               {currentDataset.large?.matrices_on_disk && <LargeDatasetNote info={currentDataset.large} />}
               <span
+                data-testid="dataset-status"
+                title={held ? (waitText(activity) ?? undefined) : undefined}
                 className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                  currentDataset.status === "ready"
+                  held
+                    ? "bg-amber-100 text-amber-700"
+                    : currentDataset.status === "ready"
                     ? "bg-emerald-100 text-emerald-700"
                     : currentDataset.status === "converting"
                       ? "bg-amber-100 text-amber-700"
@@ -49,7 +58,7 @@ export function Header() {
                         : "bg-slate-100 text-slate-600"
                 }`}
               >
-                {currentDataset.status}
+                {held ?? currentDataset.status}
               </span>
             </div>
           </>

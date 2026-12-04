@@ -234,15 +234,23 @@ def _score_genes(adata, genes_found: list[str], gene_set: list[str], score_key: 
     counts (``activity.lognorm_matrix``). ``.raw`` was taken whenever present: a published
     file's ``.raw`` often holds the raw COUNTS (CELLxGENE), and scores of counts follow
     depth (Liu 2021: a maximum of 31 on data whose log values top out at 8.5)."""
+    from scview.core.activity import lognorm_matrix
+
+    # A dataset opened backed is read in first by the endpoint (core/working_copy.py), or
+    # scored from its file (``_score_genes_backed``).
+    M, names, source = lognorm_matrix(adata)
+    return _score_genes_matrix(M, names, source, adata.obs_names, genes_found, gene_set, score_key)
+
+
+def _score_genes_matrix(M, names, source: str, obs_names, genes_found: list[str], gene_set: list[str],
+                        score_key: str):
+    """``_score_genes`` on the matrix ``M`` (cells x ``names``) in memory."""
     import anndata as ad
 
-    from scview.core.activity import lognorm_matrix
     from scview.core.score_genes import score_genes
 
-    # A light AnnData on the chosen matrix, so the score column is not written into the
-    # dataset (a backed one is read in first by the endpoint, core/working_copy.py).
-    M, names, source = lognorm_matrix(adata)
-    work = ad.AnnData(X=M, obs=pd.DataFrame(index=adata.obs_names.copy()),
+    # A light AnnData on the chosen matrix, so the score column is not written into the dataset.
+    work = ad.AnnData(X=M, obs=pd.DataFrame(index=obs_names.copy()),
                       var=pd.DataFrame(index=pd.Index(names).astype(str)))
     present = set(work.var_names)
     gene_list = [g for g in genes_found if g in present]
@@ -257,7 +265,43 @@ def _score_genes(adata, genes_found: list[str], gene_set: list[str], score_key: 
             scores = np.nan_to_num(work.obs[score_key].values.astype(float), nan=0.0)
             return scores, gene_list, missing, source
 
-    raise HTTPException(
+    raise _could_not_score(genes_found)
+
+
+def _score_genes_backed(adata, genes_found: list[str], gene_set: list[str]):
+    """``_score_genes`` on a dataset opened backed, read from its file a block at a time
+    (``score_genes.score_on_disk``): the same scores, bit for bit, without reading the dataset
+    into memory. None when scanpy's own function is needed (a NaN in the matrix): the caller
+    then reads the dataset in. Call in a worker thread."""
+    from scview.core import score_genes as sg
+    from scview.core.activity import lognorm_source
+
+    choice = lognorm_source(adata)
+    present = set(pd.Index(np.asarray(choice.names, dtype=str)))
+    gene_list = [g for g in genes_found if g in present]
+    if gene_list:
+        try:
+            if choice.on_disk:
+                scores, _, _ = sg.score_on_disk(adata, choice, gene_list)
+            else:  # counts in a layer: in memory already
+                return _score_genes_matrix(choice.whole(), choice.names, choice.source, adata.obs_names,
+                                           genes_found, gene_set, "_scview_score")
+        except sg.NeedsReadIn as e:
+            logger.info("Scoring reads the dataset in: %s", e)
+            return None
+        except HTTPException:
+            raise
+        except Exception as inner_err:  # noqa: BLE001 - too few genes to bin: said below
+            logger.warning("score_genes failed on the %s: %s", choice.source, inner_err)
+        else:
+            used = {g.upper() for g in gene_list}
+            missing = [g for g in gene_set if g.upper() not in used]
+            return np.nan_to_num(scores, nan=0.0), gene_list, missing, choice.source
+    raise _could_not_score(genes_found)
+
+
+def _could_not_score(genes_found: list[str]) -> HTTPException:
+    return HTTPException(
         status_code=400,
         detail=(
             f"Could not score gene set. {len(genes_found)} genes were found "
@@ -267,7 +311,22 @@ def _score_genes(adata, genes_found: list[str], gene_set: list[str], score_key: 
     )
 
 
-# Why AUCell, ssGSEA, GSVA and the method comparison are not run on a large dataset.
+def _disk_need(adata, n_genes: int) -> int:
+    """Memory ``_score_genes_backed`` holds (``score_genes.on_disk_bytes``); 0 when it cannot be
+    estimated (never block a score on its estimate). Reads the first rows only."""
+    from scview.core import score_genes as sg
+    from scview.core.activity import lognorm_source
+
+    try:
+        choice = lognorm_source(adata)
+        return sg.on_disk_bytes(choice, n_genes) if choice.on_disk else 0
+    except Exception as e:  # noqa: BLE001
+        logger.warning("No memory estimate for scoring from disk: %s", e)
+        return 0
+
+
+# Why ssGSEA, GSVA and the method comparison are not run on a large dataset (AUCell is: a
+# block of cells at a time, ``aucell.build``).
 _RANKS_EVERY_GENE = "it ranks every gene in every cell, which needs the whole matrix"
 
 
@@ -314,6 +373,44 @@ def _aucell(adata, gene_set: list[str], max_rank: int | None):
 SCORE_BYTES_PER_VALUE = {"score_genes": 2, "aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
 
 
+def _ranks_on_disk(adaptor) -> bool:
+    """AUCell ranks this dataset a block of cells at a time from its file, never read in: a
+    large dataset, or one opened backed whose matrices are stored by cells (CSR) or dense. A
+    backed CSC is read in first (any rows of it read all of it, ``sparse_sums.csc_on_disk``)."""
+    from scview.core.sparse_sums import csc_on_disk
+
+    if adaptor.is_large:
+        return True
+    adata = adaptor.adata
+    if not getattr(adata, "isbacked", False):
+        return False
+    return not csc_on_disk(adata.X) and not (adata.raw is not None and csc_on_disk(adata.raw.X))
+
+
+def _stored(M) -> int:
+    import scipy.sparse as sp
+
+    if sp.issparse(M):
+        return int(M.nnz)
+    if hasattr(M, "group"):  # a sparse matrix on disk
+        return int(M.group["data"].shape[0])
+    return int(M.shape[0]) * int(M.shape[1])
+
+
+def _ranking_need(adaptor, max_rank: int | None) -> int:
+    """Memory AUCell holds ranking a dataset from its file (``aucell.ranking_bytes``); 0 when its
+    rankings are kept already, or it cannot be estimated. Reads no matrix."""
+    adata = adaptor.adata
+    try:
+        if aucell.cached(adata, max_rank):
+            return 0
+        M = adata.raw.X if adata.raw is not None else adata.X
+        return aucell.ranking_bytes(int(M.shape[0]), int(M.shape[1]), _stored(M), max_rank)
+    except Exception as e:  # never block a score on its estimate
+        logger.warning("No memory estimate for AUCell from disk: %s", e)
+        return 0
+
+
 def _scoring_need(adaptor, method: str) -> int:
     """Estimated memory scoring a gene set by ``method`` adds (``SCORE_BYTES_PER_VALUE``), a
     backed dataset's read-in included (``working_copy.copy_bytes``); 0 for a large dataset
@@ -348,12 +445,28 @@ def _scoring_need(adaptor, method: str) -> int:
         return 0
 
 
+# What scores a backed dataset without reading it in, said when the read-in is refused: AUCell
+# ranks a large dataset's cells from its file (score_genes reads a backed file in blocks anyway).
+_INSTEAD = {"aucell": "In large mode (a pipeline run converts the dataset to it, after asking) AUCell "
+                      "ranks the cells from the file in blocks, without this read."}
+
+
+def _read_in_bytes(adaptor) -> int:
+    try:
+        return max(0, working_copy.copy_bytes(adaptor))
+    except Exception:  # noqa: BLE001 - the estimate itself said so
+        return 0
+
+
 async def _held_score(dm, dataset_id: str, adaptor, method: str, what: str, fn):
     """``fn`` in a worker thread, its estimated memory (``_scoring_need``) held in the budget
-    until it ends; a 507 naming the dataset when it cannot fit. Scoring 20 genes on a
-    39,934-cell dataset in memory added 1.5 GB with nothing reserved."""
+    until it ends; a 507 naming the dataset when it cannot fit (saying when reading a backed
+    dataset in is most of it). Scoring 20 genes on a 39,934-cell dataset in memory added 1.5 GB
+    with nothing reserved."""
     need = await asyncio.to_thread(_scoring_need, adaptor, method)
-    async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what)) as held:
+    copy = await asyncio.to_thread(_read_in_bytes, adaptor) if need else 0
+    async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what),
+                                    read_in=copy, instead=_INSTEAD.get(method, "")) as held:
         return await _in_thread(fn, dataset_id, held)
 
 
@@ -416,10 +529,14 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
     adata = adaptor.adata
 
     if body.method == "aucell":
-        large_mode.check(adaptor, "AUCell scoring", _RANKS_EVERY_GENE)
+        # Ranked a block of cells at a time from a large dataset's file or a backed one stored
+        # by cells (the rankings kept, ``aucell.ranking_bytes``); otherwise in memory, a backed
+        # dataset read in first.
+        from_disk = _ranks_on_disk(adaptor)
 
         def _run_aucell() -> GeneSetScoreResponse:
-            scores, m, rk = _aucell(adata, body.gene_set, body.max_rank)
+            data = adata if from_disk or not adata.isbacked else working_copy.in_memory(adaptor)
+            scores, m, rk = _aucell(data, body.gene_set, body.max_rank)
             return GeneSetScoreResponse(
                 score_name=body.score_name,
                 n_cells=int(len(scores)),
@@ -436,6 +553,11 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
                 share_below_max_rank=round(rk.share_below_max_rank(), 4),
             )
 
+        if from_disk:
+            need = await asyncio.to_thread(_ranking_need, adaptor, body.max_rank)
+            what = working_copy.subject(dm, dataset_id, need, "AUCell scoring")
+            async with working_copy.reading(dm, dataset_id, need, what) as held:
+                return await _in_thread(_run_aucell, dataset_id, held)
         return await _held_score(dm, dataset_id, adaptor, "aucell", "AUCell scoring", _run_aucell)
 
     if body.method in _WALKS:
@@ -467,10 +589,16 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
         raise _none_found(body.gene_set)
 
     large = adaptor.is_large
+    backed = not large and bool(getattr(adata, "isbacked", False))
 
-    def _score() -> GeneSetScoreResponse:
+    def _score(from_disk: bool = False) -> GeneSetScoreResponse | None:
         if large:
             scores, used, missing, source = _score_genes_large(adaptor, genes_found, body.gene_set)
+        elif from_disk:
+            got = _score_genes_backed(adata, genes_found, body.gene_set)
+            if got is None:
+                return None
+            scores, used, missing, source = got
         else:
             scores, used, missing, source = _score_genes(
                 working_copy.in_memory(adaptor), genes_found, body.gene_set, body.score_name)
@@ -488,6 +616,13 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
 
     if large:  # scored from its gene store, never read in
         return await _in_thread(_score, dataset_id)
+    if backed:  # scored from its file a block at a time, never read in (a NaN aside)
+        need = await asyncio.to_thread(_disk_need, adata, len(genes_found))
+        what = working_copy.subject(dm, dataset_id, need, "Scoring this gene set")
+        async with working_copy.reading(dm, dataset_id, need, what) as held:
+            res = await _in_thread(lambda: _score(True), dataset_id, held)
+        if res is not None:
+            return res
     # Held until the scoring ends, a backed dataset's read-in with it.
     return await _held_score(dm, dataset_id, adaptor, "score_genes", "Scoring this gene set", _score)
 

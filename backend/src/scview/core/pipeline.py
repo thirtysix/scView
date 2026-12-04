@@ -40,6 +40,7 @@ from scview.core import (
     step_failures,
     stress,
     targeted_panel,
+    umap_gil,
     uns_history,
 )
 from scview.core.run_watchdog import RunCancelled, RunControl, cancelled_reason
@@ -1085,8 +1086,8 @@ def _run_uncorrected_embedding(adata: ad.AnnData, params: PipelineParams) -> Non
         raise ValueError("PCA must be computed before the uncorrected embedding.")
     key = "uncorrected"
     sc.pp.neighbors(adata, n_neighbors=params.n_neighbors, use_rep="X_pca", key_added=key)
-    sc.tl.umap(adata, min_dist=params.umap_min_dist, neighbors_key=key,
-               key_added="X_umap_uncorrected")
+    umap_gil.umap(adata, min_dist=params.umap_min_dist, neighbors_key=key,
+                  key_added="X_umap_uncorrected")
     # Only the layout is kept; the graph would roughly double the file size.
     for k in (f"{key}_connectivities", f"{key}_distances"):
         adata.obsp.pop(k, None)
@@ -1259,13 +1260,13 @@ def _run_embeddings(adata: ad.AnnData, params: PipelineParams) -> dict:
     three_d = resolve_umap_3d(params.umap_3d, large=False)
     if three_d == "on":
         # 3D UMAP first (stored temporarily in X_umap, then moved)
-        sc.tl.umap(adata, min_dist=params.umap_min_dist, n_components=3)
+        umap_gil.umap(adata, min_dist=params.umap_min_dist, n_components=3)
         adata.obsm["X_umap_3d"] = adata.obsm["X_umap"].copy()
     else:
         adata.obsm.pop("X_umap_3d", None)  # an older run's, from another graph
 
     # 2D UMAP (overwrites X_umap)
-    sc.tl.umap(adata, min_dist=params.umap_min_dist, n_components=2)
+    umap_gil.umap(adata, min_dist=params.umap_min_dist, n_components=2)
     if graph is not None:
         adata.obsp[key] = graph
     logger.info("UMAP computed: 2D%s (min_dist=%.2f)", " and 3D" if three_d == "on" else "",

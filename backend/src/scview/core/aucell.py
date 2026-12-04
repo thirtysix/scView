@@ -281,6 +281,23 @@ def match(rk: Rankings, gene_set: list[str]) -> SetMatch:
     return out
 
 
+def ranking_bytes(n_cells: int, n_genes: int, stored: int, max_rank: int | None = None) -> int:
+    """Memory ``build`` holds at its peak on a matrix it reads a block of cells at a time (a
+    backed or large dataset): the rankings it keeps (``Rankings.top``, at most the default
+    ``max_rank`` over every gene), one block of ``_MEASURE_ROWS`` cells as read
+    (``BLOCK_BYTES_PER_VALUE``) and the per-cell arrays. ``stored``: the matrix's stored values."""
+    n_up = int(max_rank) if max_rank else default_max_rank(max(2, int(n_genes)))
+    item = 2 if n_genes <= np.iinfo(np.uint16).max + 1 else 4
+    per_cell = stored / max(1, n_cells)
+    block = _MEASURE_ROWS * per_cell * BLOCK_BYTES_PER_VALUE
+    return int(n_cells * max(1, n_up - 1) * item + block + 24 * n_cells + 16 * n_genes)
+
+
+# A block of cells read from disk: the values and their indices as read, and the CSR made of
+# them (``_block``), about 24 B per stored value.
+BLOCK_BYTES_PER_VALUE = 24
+
+
 # ---------------------------------------------------------------------------
 # Cache
 # ---------------------------------------------------------------------------
@@ -289,6 +306,17 @@ def match(rk: Rankings, gene_set: list[str]) -> SetMatch:
 # A pipeline run drops the object, so rankings never outlive the values they ranked.
 _CACHE = ObjectCache()
 _BUILD = threading.Lock()  # one build at a time: a second request waits for the first
+
+
+def cached(adata, max_rank: int | None = None) -> bool:
+    """Whether this loaded dataset's rankings for ``max_rank`` are kept (``rankings``)."""
+    entry = _CACHE.get(adata)
+    if entry is None:
+        return False
+    try:
+        return check_max_rank(max_rank, int(entry["base"][3].sum())) in entry
+    except ValueError:
+        return False
 
 
 def rankings(adata, max_rank: int | None = None) -> Rankings:

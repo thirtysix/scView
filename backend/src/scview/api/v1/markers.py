@@ -206,16 +206,23 @@ def _markers_need(adaptor, column: str) -> int:
         return 0
 
 
-def _markers_read_need(adaptor, column: str) -> int:
+def _markers_read_need(adaptor, column: str) -> tuple[int, int]:
     """All the memory computing ``column``'s markers adds: reading a backed dataset in
     (``working_copy.copy_bytes``; ``make_room`` only frees that room, it holds none) and
-    the computation itself (``_markers_need``)."""
+    the computation itself (``_markers_need``); and the first of those alone."""
     try:
         copy = max(0, working_copy.copy_bytes(adaptor))
     except Exception as e:  # never block the markers on their estimate
         logger.warning("No in-memory estimate for markers of '%s': %s", column, e)
         copy = 0
-    return copy + _markers_need(adaptor, column)
+    return copy + _markers_need(adaptor, column), copy
+
+
+# Said when reading a backed dataset in for markers is refused. Markers rank each gene over every
+# cell: a file stored cell by cell gives a gene only by reading all of it, so a backed dataset is
+# read in; large mode keeps a gene-major copy and ranks from it in blocks.
+MARKERS_INSTEAD = ("In large mode (a pipeline run converts the dataset to it, after asking) marker "
+                   "genes are ranked from a gene-by-gene copy on disk, without this read.")
 
 
 def _specificity_target(adata, column: str) -> tuple[str, str] | None:
@@ -299,9 +306,9 @@ async def get_markers(
                 if adaptor is None:
                     raise HTTPException(status_code=404, detail="Dataset not found.")
                 if not adaptor.has_markers(column=groupby_column):
-                    need = 0
+                    need = copy = 0
                     if not adaptor.is_large:  # a large dataset is not read in
-                        need = await asyncio.to_thread(_markers_read_need, adaptor, groupby_column)
+                        need, copy = await asyncio.to_thread(_markers_read_need, adaptor, groupby_column)
                     # Seconds to tens of seconds: in a worker thread, so the server
                     # keeps answering meanwhile. Its memory is held, a backed dataset's
                     # read-in included (a first open computes these beside the page's other
@@ -309,7 +316,8 @@ async def get_markers(
                     # cannot fit.
                     what = working_copy.subject(dm, dataset_id, need,
                                                 f"Marker genes for '{groupby_column}'")
-                    async with working_copy.reading(dm, dataset_id, need, what) as read:
+                    async with working_copy.reading(dm, dataset_id, need, what, read_in=copy,
+                                                    instead=MARKERS_INSTEAD) as read:
                         await read.run_with(held, _compute_and_save, dm, dataset_id, adaptor,
                                             groupby_column)
         adaptor = await ensure_specificity(dm, dataset_id, adaptor, groupby_column)

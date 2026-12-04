@@ -459,8 +459,9 @@ async def test_read_in_holds_the_copy_and_the_work(dataset_manager, backed, monk
         assert dataset_manager.outstanding(1 * GB) == 0
 
 
+# score_genes and AUCell read a backed dataset from its file since v0.92
+# (tests/test_score_genes_on_disk.py); the method comparison (ssGSEA, GSVA) still reads it in.
 @pytest.mark.parametrize("path, body", [
-    ("genesets/score", {"gene_set": ["G5", "G6", "G7"], "score_name": "s"}),
     ("genesets/score/compare", {"gene_set": ["G5", "G6", "G7"], "groupby": "grp"}),
 ])
 async def test_scoring_a_backed_dataset_holds_its_read_in(client, dataset_manager, backed, monkeypatch,

@@ -33,3 +33,16 @@ export interface SystemVersion {
 export function getSystemVersion(): Promise<SystemVersion> {
   return apiFetch<SystemVersion>("/system/version");
 }
+
+/** What holds a dataset now (GET /datasets/{id}/activity): never waits for the dataset. */
+export interface DatasetActivity {
+  dataset_id: string;
+  /** The pipeline run working on it; `step` null before its first step and while it saves */
+  run: { step: string | null; cancelling: boolean } | null;
+  /** Another change holds the dataset (a label save, markers being computed, copy number) */
+  edit: boolean;
+}
+
+export function getDatasetActivity(datasetId: string): Promise<DatasetActivity> {
+  return apiFetch<DatasetActivity>(`/datasets/${encodeURIComponent(datasetId)}/activity`);
+}
