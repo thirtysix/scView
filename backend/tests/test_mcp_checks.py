@@ -43,6 +43,10 @@ async def test_the_new_tools_are_listed():
     assert NEW_TOOLS <= set(listed) and len(listed) == len(tools.TOOLS)
     assert listed["get_cnv"].annotations.read_only_hint is True
     assert listed["cnv"].annotations.read_only_hint is False
+    from scview.mcp.server import INSTRUCTIONS
+
+    named = set(INSTRUCTIONS.replace("(", " ").replace(",", " ").replace(".", " ").replace(":", " ").split())
+    assert NEW_TOOLS - {"get_deconvolution"} <= named  # the agent's first read names them
 
 
 async def test_cnv_is_a_job_and_get_cnv_reads_it_back(client, dataset_manager):

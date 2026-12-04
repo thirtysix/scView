@@ -35,17 +35,17 @@ from scview.mcp import (  # noqa: F401 - these register their tools
 
 INSTRUCTIONS = """\
 scView: single-cell RNA-seq analysis running locally; these tools call the same routes as its browser UI.
-- Start with list_datasets, get_dataset (columns, embeddings, steps done), assess_dataset; preflight before a big run.
-- Long work is a job (run_pipeline, annotate_celltypist, milo, import_public_dataset, joint_embedding; spatial,
-  ATAC and Mixscape runs wait 20 s first): job_status(job_id, wait_seconds=50) until complete; cancel_job stops it.
+- Start: list_datasets, get_dataset (columns, steps, storage: what in memory/backed/large mode allows), assess_dataset.
+- preflight before a big run. Long work is a job (run_pipeline, annotate_celltypist, milo, import_public_dataset, cnv,
+  joint_embedding; others wait 20 s first): job_status(job_id, wait_seconds=50) until complete; cancel_job stops it.
 - Conditions with donors: be donor-aware. differential_expression(method="pseudobulk") within a cell type,
   per_donor_expression, composition_test (donors as replicates), not cell-level p alone. Read the warnings.
-- Cell types: annotate_celltypist (celltypist_models: pick your tissue's), marker_db_check, annotation_crosscheck.
-  set_labels names clusters or builds a column (donor AND day); import_labels: a per-cell table; subset_dataset: some cells.
-- enrichment takes a differential_expression result_id (ORA of up/down genes, or GSEA), a gene list,
-  or a marker group. plot returns a PNG (embedding, violin, dotplot, ATAC coverage).
-- Spatial: plot(embedding="spatial"), spatial_autocorr, spatial_domains, nhood_enrichment, cooccurrence,
-  spatial_niches, spot_composition; pool slides with joint_embedding_plan, then joint_embedding.
+- Cell types: annotate_celltypist (celltypist_models: your tissue's), marker_db_check, annotation_crosscheck; set_labels
+  (a cluster's name, or donor AND day), rename_category (rename or merge), import_labels, subset_dataset. Cluster checks:
+  count_split_check, merge_check, variable_gene_check. Copy number: get_cnv, then cnv (reference_groups = normal cells).
+  Bulk: deconvolution, deconvolution_check. coexpression. enrichment: a DE result_id (ORA or GSEA), genes or a group.
+- plot returns a PNG (embedding, violin, dotplot, ATAC coverage). Spatial: plot(embedding="spatial"), spatial_autocorr,
+  spatial_domains, nhood_enrichment, cooccurrence, spatial_niches, spot_composition; joint_embedding pools slides.
 - Multiome (atac_status first): atac_fragment_qc, atac_lsi, wnn, atac_gene_activity, atac_differential, atac_links,
   atac_motif_enrichment, atac_chromvar. CRISPR: guide_assignment, mixscape. Hashing: hashing_demux, hashing_samples.
   CITE-seq: differential_expression / per_donor_expression with layer="protein"; wnn(modality="protein").

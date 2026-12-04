@@ -858,7 +858,14 @@ private mode). The tools for the routes above: `guide_assignment`, `mixscape`, `
 `plot(kind="phase")` and `plot(kind="violin", value_column=...)`. `subset_dataset` wraps
 `POST /datasets/{id}/subset` (groups or a filter) and names the `run_pipeline` call for the new id. `upload_instructions` gives the curl recipes above;
 `import_server_path` imports a file or folder on the server under `MCP_IMPORT_DIRS` (off when
-unset, always off with `DEPLOYMENT_MODE=public`).
+unset, always off with `DEPLOYMENT_MODE=public`). Copy number: `cnv` (a job over `POST /cnv/run`)
+and `get_cnv`; the checks `count_split_check`, `merge_check` (`merge_pairs` saves `<column>_merged`)
+and `variable_gene_check` (jobs over their streams); `rename_category` (rename or merge, `POST
+/metadata/{column}/rename`), `coexpression`; bulk deconvolution: `deconvolution` (a table on the
+server under `MCP_IMPORT_DIRS`, sent to `POST /deconvolution/upload`, or the last file again),
+`deconvolution_check` (a job over `POST /deconvolution/validate`) and `get_deconvolution`.
+`get_dataset` says how the matrices are held (`storage`: in memory, backed or large mode, with the
+read-in a backed dataset needs and what large mode turns off). 86 tools in all.
 
 ---
 
