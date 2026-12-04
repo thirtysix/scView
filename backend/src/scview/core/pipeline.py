@@ -1929,7 +1929,8 @@ def _annotate_llm(adata: ad.AnnData, params: PipelineParams, groupby: str, targe
     listing = "\n".join(f"{g}: {', '.join(genes)}" + (f" [QC: {qc[str(g)]}]" if str(g) in qc else "")
                         for g, genes in sent.items())
     prompt = _annotation_prompt(listing, hint, targeted_panel.prompt_line(adata),
-                                cnv=any(str(g) in sent for g in decided_record.get(CNV_NOTED, [])))
+                                cnv=any(str(g) in sent for g in decided_record.get(CNV_NOTED, [])),
+                                tumour=_is_tumour_dataset(adata))
     client = sync_client(api_key, settings.llm_base_url)
     clusters = list(sent.keys())
 
@@ -2320,7 +2321,32 @@ def decide_clusters(check, report, marker_map, cnv_high: dict[str, dict] | None 
     return decided, record
 
 
-def _annotation_prompt(listing: str, tissue_hint: str = "", panel_line: str = "", cnv: bool = False) -> str:
+def _is_tumour_dataset(adata: ad.AnnData) -> bool:
+    """A cancer dataset (``disease_context.dataset_disease`` kind cancer) or one with a copy-number
+    result: the annotation prompt then gets ``TUMOUR_RULE``. Best effort."""
+    from scview.core import cnv
+    from scview.core.disease_context import dataset_disease
+
+    try:
+        disease = dataset_disease(adata)
+        return bool(disease and disease["kind"] == "cancer") or cnv.stored(adata) is not None
+    except Exception:  # noqa: BLE001 - a prompt sentence only
+        return False
+
+
+# On a tumour dataset only (v0.92, annotation benchmark wu6, 6 breast tumours, 3 reps): without it the AI named a
+# normal luminal cluster "Breast cancer cells" 3 of 3 (552-768 of 769 normal epithelial cells) when no copy-number
+# result existed, taking the call over from neighbouring tumour clusters, and a cycling T-cell cluster with no
+# CNV note "Proliferating tumour cells" 2 of 3 with one. Normal-tissue prompts are unchanged.
+TUMOUR_RULE = ("These cells come from a tumour. Call a cluster malignant, tumour or cancer cells only when its own "
+               "QC note says CNV-high (from scView's copy-number result); name every other cluster by its lineage "
+               "(e.g. 'Luminal epithelial cells'), whatever the clusters around it are. Cell-cycle genes alone "
+               "(MKI67, TOP2A, CENPF) name no lineage: name the lineage its other genes show, with 'cycling' "
+               "(e.g. 'Cycling CD8+ T cells'), or 'Cycling cells' when none is clear. ")
+
+
+def _annotation_prompt(listing: str, tissue_hint: str = "", panel_line: str = "", cnv: bool = False,
+                       tumour: bool = False) -> str:
     """The marker-based annotation prompt.
 
     The tissue comes first, from every cluster together (or the user's hint), so
@@ -2355,6 +2381,7 @@ def _annotation_prompt(listing: str, tissue_hint: str = "", panel_line: str = ""
         + ("A cluster whose QC note says CNV-high is not low quality: copy-number changes inferred from its "
            "RNA mark likely tumour cells; name its lineage as likely malignant, e.g. 'Malignant epithelial "
            "cells (inferred)'. " if cnv else "")
+        + (TUMOUR_RULE if tumour or cnv else "")
         # The mixture rule comes last of the naming rules: placed before the low-quality text (v0.66.0), the
         # default model named one parent of a two-lineage cluster more often (annotation benchmark T4).
         + "If a cluster shows two lineages, name the mixture (e.g. 'NK cells / CD8+ T cells'), "

@@ -126,7 +126,8 @@ def test_without_cnv_random_markers_on_rich_cells_say_unusual_not_damaged(monkey
     tumour = _listing(sent[0])["tumour"]
     assert P.RANDOM_RICH_NOTE in tumour and MR.NOTE not in tumour
     assert "not damaged cells" in tumour
-    assert "CNV-high" not in sent[0]  # no copy-number result: no CNV rule in the prompt
+    # no copy-number result: no CNV routing sentence (the tumour naming rule only)
+    assert "A cluster whose QC note says CNV-high is not low quality" not in sent[0] and P.TUMOUR_RULE in sent[0]
     assert fit[P.RANDOM_NOTED] == ["tumour"] and fit[P.RANDOM_RICH] == ["tumour"]
     assert "llm_decided_low_quality" not in fit
     # The dataset says carcinoma and has no copy-number result: run it first (the run's caution too)
@@ -327,3 +328,15 @@ def test_the_ai_is_told_a_gene_rich_high_mito_cluster_may_not_be_damaged(monkeyp
     assert P.HIGH_MITO_RICH_NOTE in _listing(sent[0])["tumour"]
     assert fit[P.HIGH_MITO_RICH] == ["tumour"] and "llm_decided_low_quality" not in fit
     assert a.uns["cell_type_llm_mapping"]["tumour"] == "Luminal epithelial cells"
+
+
+def test_a_tumour_dataset_names_malignant_only_from_its_own_cnv_note(monkeypatch):
+    # Annotation benchmark wu6 (6 breast tumours): without this rule a normal luminal cluster was named
+    # "Breast cancer cells" 3 of 3 (no copy-number result) and a cycling T-cell cluster "Proliferating
+    # tumour cells" 2 of 3 (with one).
+    fit, sent = _annotate(monkeypatch, _tumour_like(), "tissue: breast")  # disease says carcinoma, no CNV
+    assert P.TUMOUR_RULE in sent[0]
+    fit, sent = _annotate(monkeypatch, _with_cnv(_tumour_like()), "tissue: breast")
+    assert P.TUMOUR_RULE in sent[0]
+    fit, sent = _annotate(monkeypatch, _tumour_like(disease=None), "tissue: blood")
+    assert P.TUMOUR_RULE not in sent[0]  # normal tissue: the prompt as in 0.91.0
