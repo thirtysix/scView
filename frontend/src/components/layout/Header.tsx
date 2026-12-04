@@ -7,7 +7,7 @@ import { ShareLinkButton } from "@/components/common/ShareLinkButton";
 import type { LargeDatasetInfo } from "@/api/types";
 import { largeDatasetTitle } from "@/lib/largeDataset";
 import { useDatasetActivity } from "@/hooks/useDatasetActivity";
-import { chipText, waitText } from "@/lib/datasetActivity";
+import { chipText, chipTitle } from "@/lib/datasetActivity";
 
 function LargeDatasetNote({ info }: { info: LargeDatasetInfo }) {
   const slow = info.gene_store !== "ready" || !info.counts;
@@ -23,7 +23,8 @@ function LargeDatasetNote({ info }: { info: LargeDatasetInfo }) {
 
 export function Header() {
   const currentDataset = useDatasetStore((s) => s.currentDataset);
-  // A run or an edit holding the dataset: said in the chip, not "ready" (its requests wait).
+  // A run, an edit or a long computation (copy number, a variable-gene check) working on the
+  // dataset: said in the chip, not "ready".
   const activity = useDatasetActivity(currentDataset?.id);
   const held = chipText(activity);
 
@@ -45,7 +46,7 @@ export function Header() {
               {currentDataset.large?.matrices_on_disk && <LargeDatasetNote info={currentDataset.large} />}
               <span
                 data-testid="dataset-status"
-                title={held ? (waitText(activity) ?? undefined) : undefined}
+                title={held ? (chipTitle(activity) ?? undefined) : undefined}
                 className={`rounded-full px-2 py-0.5 text-xs font-medium ${
                   held
                     ? "bg-amber-100 text-amber-700"

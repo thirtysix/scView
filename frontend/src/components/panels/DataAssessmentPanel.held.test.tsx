@@ -45,3 +45,31 @@ describe("DataAssessmentPanel while a run started elsewhere holds the dataset", 
       /A pipeline run is working on this dataset \(now: Highly variable genes\)\. The cards here wait for it/);
   });
 });
+
+describe("DataAssessmentPanel while a computation that holds no lock runs", () => {
+  beforeEach(() => {
+    apiFetch.mockReset().mockImplementation((path: string) => {
+      if (path.endsWith("/activity")) {
+        return Promise.resolve({
+          dataset_id: "d1", run: null, edit: false,
+          compute: [{ kind: "cnv", label: "Copy number", started: new Date().toISOString() }],
+        });
+      }
+      return new Promise(() => {}); // still loading, but not behind the computation
+    });
+    useDatasetStore.setState({ currentDatasetId: "d1", currentDataset: DATASET });
+  });
+
+  it("shows no waiting banner: its requests do not wait for copy number", async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DataAssessmentPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith(expect.stringMatching(/\/activity$/)));
+    await waitFor(() => screen.getByText("Analyzing dataset..."));
+    await new Promise((r) => setTimeout(r, 20)); // the activity answer has been rendered
+    expect(screen.queryByTestId("dataset-held")).toBeNull();
+    expect(screen.getByText("Analyzing dataset...")).toBeTruthy();
+  });
+});
