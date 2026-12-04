@@ -6,6 +6,56 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+Tumour data and large datasets opened from disk: fixes from re-analysing a public breast-cancer atlas (100,064
+cells, 26 tumours) at a 6 GB memory limit.
+
+### Added
+- Copy number now calls CNV-high clusters per dataset and saves the call as a column (`cnv_call`). A cluster
+  is called when it holds few reference cells and either scores 2x the reference or scores above every
+  reference-made cluster with a chromosome gained or lost. On the breast-cancer atlas it found 98.8% of the
+  author-labelled cancer cells (24,187 of 24,489) at 99.3% precision, against 79.8% with the fixed 2x cut.
+  Results saved by earlier versions read with the 2x cut.
+- While a run works on a dataset, the header says which step it is on and Data Assessment says it is waiting
+  for the run, instead of showing spinners for minutes.
+- MCP: copy number (`cnv`, run as a job, and `get_cnv`), the count-split, merge and variable-gene checks,
+  `rename_category`, `coexpression`, and bulk `deconvolution`, `deconvolution_check` and `get_deconvolution`:
+  86 tools in all. `cluster_evidence` pages (`offset`, `limit`, `clusters`), genes asked for in
+  `differential_expression` always come back whole, common argument names are accepted, and `get_dataset`
+  says whether a dataset is in memory, opened from disk or in large mode, and what that allows.
+- A merge of two labels is recorded in History and replayed by the replay script.
+
+### Changed
+- The AI annotator no longer labels tumour clusters "Low-quality cells". A cluster that is CNV-high in the
+  copy-number result goes to the AI as likely tumour cells. Marker lists that match no database type on cells
+  with at least the typical number of genes are described to the AI as an unusual program, not damage, and a
+  cluster with high mitochondrial RNA but at least the typical number of genes goes to the AI with a note
+  instead of being labelled "Low-quality cells" by scView (damaged cells lose genes). A cancer dataset
+  annotated without a copy-number result gets a note to run it first. On the atlas, 0.91.0 labelled 16,622 of
+  24,489 cancer cells "Low-quality cells".
+- CellTypist warns when a model trained on healthy tissue labels a tumour or disease dataset, with how many
+  CNV-high cells got a normal label.
+- The one-sample note no longer advises Harmony for CNV-high clusters (one tumour each is expected), the
+  annotation cross-check flags agreement that only comes through "Low-quality cells", label qualifiers use
+  immunoglobulin genes only on B and plasma cell labels (TCR genes only on T and NK), and the integration
+  banner no longer offers to integrate across tumour subtypes.
+- Gene-set scores (score_genes and AUCell) on a dataset opened from disk read it in blocks: on the atlas at
+  6 GB they ran in 10-37 s instead of being refused. AUCell also works in large mode.
+- A request refused for memory comes back in about 2 s, says when most of the cost is reading the dataset
+  into memory, and says where large mode would do the work from disk.
+
+### Fixed
+- A copy-number run or a label merge on a dataset opened from disk saved its result, then reported a failure
+  (507, or "Copy number failed") and kept 3.7-4.8 GB held until the next request. The edit now gives back the
+  copy it read in before opening the saved file again, and a reopen that must wait no longer fails a saved
+  edit. A copy-number result is now saved without reading the dataset in at all: on the atlas the run peaked
+  at 3.1 GB instead of 5.6 GB.
+- The server answered slowly during a run's UMAP step (up to 3.5 s per request on 100,000 cells): the layout
+  held Python's global lock. It now lets go of it (0.2 s), with the same layout bit for bit.
+- After a run, Data Assessment swapped its cards for "Analyzing dataset...", which hid the annotation's note
+  about clusters scView labelled itself (since 0.71.0).
+- Bulk deconvolution: the R² column says what it measures and flags negative values. The pseudobulk few-cells
+  caution counts only the samples the test kept.
+
 ## [0.91.0] - 2026-12-04
 
 Memory: the ATAC analysis with a fragments file sets aside enough again, and peak-gene links set aside less.
