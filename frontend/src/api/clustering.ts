@@ -316,6 +316,8 @@ export interface HvgRecorded {
   pcs_made_on: string | null;
   /** Made by an older scView: the re-runs build the PCs with this version's pipeline */
   pcs_older: boolean;
+  /** Hand edits to the reference since it was clustered (merges, sub-clustering, imported labels) */
+  reference_edits?: string[];
 }
 
 export interface HvgSensitivityInfo {

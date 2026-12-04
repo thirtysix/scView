@@ -172,4 +172,12 @@ describe("controlMismatchReason", () => {
     expect(both).toMatch(/^“cluster” came with the file/);
     expect(both).toMatch(/; and the dataset was processed by an older scView/);
   });
+  it("names hand edits to the reference", () => {
+    const edited = { ...rec, reference_edits: ["2 groups merged into another by renaming"] };
+    expect(controlMismatchReason(edited)).toBe(
+      "“cluster” was edited after clustering (2 groups merged into another by renaming), so the stored " +
+        "clusters can’t be reproduced exactly",
+    );
+    expect(controlMismatchReason({ ...rec, reference_edits: [] })).toMatch(/data or the graph changed/);
+  });
 });

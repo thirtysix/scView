@@ -89,6 +89,62 @@ def test_recorded_says_where_the_reference_and_the_pcs_came_from():
     assert rec.pcs_older and rec.pcs_made_by == "0.1.0"
 
 
+def _merge_by_rename(a: ad.AnnData, column: str, old: str, new: str) -> None:
+    """As POST /metadata/{column}/rename does when the new name is another group's."""
+    col = a.obs[column].copy()
+    col[col == old] = new
+    a.obs[column] = col.cat.remove_unused_categories()
+    provenance.record_step(a, step="rename_category", tool="scView label rename",
+                           params={"column": column, "old": old, "new": new, "merge": True})
+
+
+def test_recorded_names_hand_edits_to_the_reference():
+    a = _processed()
+    ref = "scview_leiden_r0.5"
+    assert hs.recorded(a).reference_edits == []
+    groups = list(a.obs[ref].cat.categories)
+    # A plain rename and an edit to another column change nothing the control can see.
+    provenance.record_step(a, step="rename_category", tool="t",
+                           params={"column": ref, "old": groups[0], "new": "x", "merge": False})
+    provenance.record_step(a, step="rename_category", tool="t",
+                           params={"column": "type", "old": "T0", "new": "T1", "merge": True})
+    assert hs.recorded(a).reference_edits == []
+    _merge_by_rename(a, ref, groups[1], groups[2])
+    assert hs.recorded(a).reference_edits == ["1 group merged into another by renaming"]
+    # A pipeline re-run clusters again: earlier edits no longer apply.
+    provenance.record_step(a, step="clustering", tool="t", params={"clustering_resolution": 0.5})
+    assert hs.recorded(a).reference_edits == []
+
+
+def test_recorded_names_a_merged_or_sub_clustered_reference():
+    a = _processed()
+    a.obs["scview_leiden_r0.5_merged"] = a.obs["scview_leiden_r0.5"]
+    provenance.record_step(a, step="merge_clusters", tool="t", params={
+        "column": "scview_leiden_r0.5", "target": "scview_leiden_r0.5_merged", "merges": [["0", "1"], ["2", "3"]]})
+    rec = hs.recorded(a, "scview_leiden_r0.5_merged")
+    assert rec.reference_edits == ["made from 'scview_leiden_r0.5' by merging 2 pairs of clusters"]
+    a.obs["scview_leiden_r0.5_sub"] = a.obs["scview_leiden_r0.5"]
+    provenance.record_step(a, step="subcluster", tool="t", params={
+        "column": "scview_leiden_r0.5", "group": "0", "target": "scview_leiden_r0.5_sub"})
+    assert hs.recorded(a, "scview_leiden_r0.5_sub").reference_edits == [
+        "group '0' of 'scview_leiden_r0.5' was sub-clustered"]
+    assert hs.recorded(a).reference_edits == []
+
+
+def test_the_control_misses_a_merged_reference_and_says_why():
+    """QA, v0.92: on a 20k-cell tumour subset the control was ARI 0.895 after groups were merged
+    by renaming; on the clusters as made it is 1.0. The record says which edit it cannot see."""
+    a = _processed()
+    ref = "scview_leiden_r0.5"
+    groups = list(a.obs[ref].cat.categories)
+    assert len(groups) >= 3
+    _merge_by_rename(a, ref, groups[0], groups[1])
+    rec = hs.recorded(a)
+    assert rec.reference_edits == ["1 group merged into another by renaming"]
+    _, labels = hs.run_setting(hs._inputs(a, rec), rec.current, rec)
+    assert adjusted_rand_score(a.obs[ref], labels) < 1
+
+
 def test_recorded_follows_pearson_residuals_and_harmony():
     a = _processed(steps=[*STEPS[:5], "batch_correction", *STEPS[5:]], batch_key="batch",
                    normalization_method="pearson_residuals")
