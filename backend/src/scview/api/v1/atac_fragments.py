@@ -193,10 +193,11 @@ async def _save_qc(dm: DatasetManager, dataset_id: str, fingerprint: str, res: a
             raise af.FragmentsError("The dataset's cells changed while the QC ran (a pipeline run or a filter); "
                                     "nothing was saved. Run it again.", 409)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)  # a large dataset: written in place
+        # obs and uns only: a backed dataset is not read in; a large one is written in place.
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict[str, Any]:
-            data = editable(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             out = af.save(data, res, genome=genome, source=source, file_name=file_name, resources=resources)
             save_edit(adaptor, data, output_path, before)

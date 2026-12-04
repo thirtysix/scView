@@ -677,3 +677,25 @@ async def test_demux_refuses_a_two_panel_call_then_splits_or_saves_anyway(client
     assert r.json()["call"]["split_by"] == "lane" and r.json()["call"]["warnings"] == []
     r = await client.post(f"{API}/datasets/{did}/hashing/demux", json={**body, "allow_warnings": True})
     assert r.status_code == 200 and r.json()["call"]["saved_with_problems"] is True
+
+
+async def test_a_backed_dataset_s_call_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The call and the sample column go to obs, obsm and uns only: each save copies a backed
+    # dataset's matrices as they are (v0.93; each read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a, _ = protein.split_features(_cite_hashed())
+    did = _register(dataset_manager, a, "htob")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    tags = ["HTO-1", "HTO-2", "HTO-3", "HTO-4"]
+    r = await client.post(f"{API}/datasets/{did}/hashing/demux", json={"tags": tags})
+    assert r.status_code == 200, r.text
+    r = await client.post(f"{API}/datasets/{did}/hashing/samples",
+                          json={"mapping": {"HTO-1": "P1", "HTO-2": "P2"}, "column": "donor"})
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a, obs=[hashing.CALL, hashing.CLASS, "donor"],
+                               obsm=[hashing.HTO_KEY, protein.COUNTS_KEY])
+    assert list(saved.obsm[hashing.HTO_KEY].columns) == tags
+    assert list(saved.obsm[protein.COUNTS_KEY].columns) == ["CD3", "CD19", "IgG1_control"]

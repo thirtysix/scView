@@ -118,3 +118,24 @@ async def test_assign_from_a_column(client, dataset_manager):
     r = await client.post(f"{API}/datasets/{did}/perturbation/mixscape/run-stream", json={"lda": False})
     kinds = [e for e, _ in _events(r.text)]
     assert kinds[-2:] == ["result", "complete"]
+
+
+async def test_a_backed_dataset_s_assignment_and_mixscape_are_saved_without_reading_it_in(client, dataset_manager,
+                                                                                         monkeypatch):
+    # Both go to obs and uns only: the saves copy a backed dataset's matrices as they are (v0.93;
+    # each read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a, _labels, ko = _with_guides()
+    did = _register(dataset_manager, a, "psb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    r = await client.post(f"{API}/datasets/{did}/perturbation/assign", json={})
+    assert r.status_code == 200, r.text
+    r = await client.post(f"{API}/datasets/{did}/perturbation/mixscape/run-stream", json={"split_by": "rep"})
+    assert [e for e, _ in _events(r.text)][-2:] == ["result", "complete"], r.text[-400:]
+    saved = await saved_backed(dataset_manager, did, a, obs=["guide_call", "perturbation", mixscape.GLOBAL],
+                               uns=[crispr.UNS_KEY, mixscape.UNS_KEY])
+    assert (saved.obs[mixscape.GLOBAL].astype(str).to_numpy()[ko] == "KO").all()
+    assert [h["step"] for h in provenance.read_provenance(saved)["history"]][-2:] == ["crispr_assign", "mixscape"]

@@ -131,10 +131,11 @@ async def post_assign(dataset_id: str, body: AssignRequest, dm: DatasetManager =
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adaptor(dm, dataset_id)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obs and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def _run():
-            work = editable(adaptor)
+            work = editable(adaptor, labels_only=True)
             before = uns_snapshot(work)
             result = crispr.assign(work, body.source, body.column, min_umi=body.min_umi,
                                    min_ratio=body.min_ratio, mapping=body.mapping, control=body.control)
@@ -178,10 +179,11 @@ async def _save(dm: DatasetManager, dataset_id: str, result: mixscape.MixscapeRe
             raise mixscape.MixscapeError("The dataset's cells changed during the run (a pipeline run or a "
                                          "filter); nothing was saved. Run it again.", 409)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obs and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def _run():
-            work = editable(adaptor)
+            work = editable(adaptor, labels_only=True)
             before = uns_snapshot(work)
             out = mixscape.save(work, result, columns)
             save_edit(adaptor, work, output_path, before)

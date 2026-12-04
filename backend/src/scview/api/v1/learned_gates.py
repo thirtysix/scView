@@ -269,9 +269,11 @@ async def train_stream(
     )
 
 
-async def _edit(dm: DatasetManager, dataset_id: str, edit, what: str, fingerprint: str | None = None):
+async def _edit(dm: DatasetManager, dataset_id: str, edit, what: str, fingerprint: str | None = None,
+                labels_only: bool = False):
     """Run ``edit(adata)`` in a worker thread holding the dataset's edit lock, then save
-    the obs/uns change; returns (result, the adaptor after the save)."""
+    the obs/uns change; returns (result, the adaptor after the save). ``labels_only``: the
+    edit reads no matrix, so a backed dataset is not read in (``obs_writes.edit_room``)."""
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adaptor(dm, dataset_id)
         if fingerprint is not None and adaptor.cells_fingerprint() != fingerprint:
@@ -279,10 +281,10 @@ async def _edit(dm: DatasetManager, dataset_id: str, edit, what: str, fingerprin
                 "This dataset's cells changed since the gate was trained (a pipeline run or a filter); "
                 "train it again."))
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=labels_only)
 
         def _run():
-            work = editable(adaptor)
+            work = editable(adaptor, labels_only=labels_only)
             before = uns_snapshot(work)
             result = edit(work)
             save_edit(adaptor, work, output_path, before)
@@ -317,7 +319,9 @@ async def save_gate(gate_id: str, dm: DatasetManager = Depends(get_dataset_manag
     def edit(adata) -> None:
         lg.record_training(adata, gate, draft["report"])
 
-    _, adaptor = await _edit(dm, dataset_id, edit, "Recording the learned gate", draft["fingerprint"])
+    # A provenance step (uns) only: a backed dataset is not read in.
+    _, adaptor = await _edit(dm, dataset_id, edit, "Recording the learned gate", draft["fingerprint"],
+                             labels_only=True)
     await asyncio.to_thread(lg.save_gate, dm.data_dir, gate)
     results_store.keep(adaptor, lg.TRAIN_KIND, {
         "gate_id": gate.id, "name": gate.name, "cells": draft["cells"], "cv": gate.cv.model_dump(),

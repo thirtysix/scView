@@ -54,10 +54,11 @@ async def _edit(dm: DatasetManager, dataset_id: str, fn: Callable[[Any], dict]) 
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adaptor(dm, dataset_id)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obs, obsm and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict:
-            data = editable(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             result = fn(data)
             save_edit(adaptor, data, output_path, before, obsm_keys=(vdj.CHAINS_KEY,))

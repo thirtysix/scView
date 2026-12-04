@@ -160,10 +160,11 @@ async def _save(dm: DatasetManager, dataset_id: str, fingerprint: str, what: str
             raise sd.SpatialDomainsError(f"The dataset's cells changed while {what} ran (a pipeline run or a filter); "
                                          "nothing was saved. Run it again.")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obs and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict[str, Any]:
-            data = editable(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             out = write(data)
             save_edit(adaptor, data, output_path, before)

@@ -54,10 +54,11 @@ async def run_dsb(dataset_id: str, body: DsbRequest, dm: DatasetManager = Depend
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adaptor(dm, dataset_id)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obsm and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def _run():
-            work = editable(adaptor)
+            work = editable(adaptor, labels_only=True)
             before = uns_snapshot(work)
             record = dsb.run(work, mode=body.mode, rna_window=body.rna_window,
                              prot_window=body.prot_window, isotypes=body.isotypes, denoise=body.denoise)
