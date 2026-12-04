@@ -807,9 +807,11 @@ export function DataAssessmentPanel() {
   };
 
   /* ---- Fetch assessment ---- */
-  const fetchAssessment = useCallback(async () => {
+  // ``keep``: a refresh after a run keeps the cards mounted (no "Analyzing" swap), so a
+  // card awaiting the run (the annotation's decided-clusters note) keeps its state.
+  const fetchAssessment = useCallback(async (keep = false) => {
     if (!datasetId) return;
-    setLoading(true);
+    if (!keep) setLoading(true);
     setError(null);
     setBlockedRun(null);
     setRunResult(null);
@@ -1072,7 +1074,7 @@ export function DataAssessmentPanel() {
 
       setRunningStep(null);
       // Keep runProgress alive so the completed bar stays visible
-      await fetchAssessment();
+      await fetchAssessment(true);
       // fetchAssessment clears the result (for a newly opened dataset); keep this run's.
       if (final) setRunResult(final);
       setQcRefreshKey((k) => k + 1); // refresh QC plots (new metrics, post-filter counts)

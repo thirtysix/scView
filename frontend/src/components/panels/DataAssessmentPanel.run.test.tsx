@@ -3,13 +3,21 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DatasetInfo } from "@/api/types";
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+const { apiFetch, annotationMounts } = vi.hoisted(() => ({ apiFetch: vi.fn(), annotationMounts: { n: 0 } }));
 vi.mock("@/api/client", async () => ({ ...(await vi.importActual<object>("@/api/client")), apiFetch }));
 // The cards beside the stepper fetch on their own; not what is tested here.
 vi.mock("@/components/panels/QcPlots", () => ({ QcPlots: () => null }));
 vi.mock("@/components/panels/ClusterQcTable", () => ({ ClusterQcTable: () => null }));
 vi.mock("@/components/panels/QcReportCard", () => ({ QcReportCard: () => null }));
-vi.mock("@/components/panels/AnnotationControl", () => ({ AnnotationControl: () => null }));
+vi.mock("@/components/panels/AnnotationControl", async () => {
+  const { useEffect } = await vi.importActual<typeof import("react")>("react");
+  return {
+    AnnotationControl: () => {
+      useEffect(() => void (annotationMounts.n += 1), []);
+      return null;
+    },
+  };
+});
 vi.mock("@/components/panels/AnnotationConfidenceCard", () => ({ AnnotationConfidenceCard: () => null }));
 vi.mock("@/components/panels/MeanVariancePlot", () => ({ MeanVariancePlot: () => null }));
 vi.mock("@/components/qc/SequencingQc", () => ({ SequencingQc: () => null }));
@@ -88,6 +96,20 @@ describe("DataAssessmentPanel run progress: watchdog, Cancel, outcome", () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     expect(fetchSpy.mock.calls[0]?.[0]).toMatch(/\/assessment\/run-stream$/);
   }
+
+  it("refreshes the assessment after a run without unmounting the cards (v0.92)", async () => {
+    // The annotation card awaits the run, then reads its decided-clusters note: an
+    // "Analyzing" swap unmounted it and the note never showed.
+    annotationMounts.n = 0;
+    await startRun();
+    expect(annotationMounts.n).toBe(1);
+    stream.send("complete", { ...RESULT, steps_run: ["qc_metrics", "doublet_detection"], status: "complete" });
+    stream.close();
+    await waitFor(() => expect(apiFetch.mock.calls.filter(([p]) => String(p).endsWith("/assessment")).length).toBe(2));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/datasets/d1"));
+    expect(screen.queryByText("Analyzing dataset...")).toBeNull();
+    expect(annotationMounts.n).toBe(1);
+  });
 
   it("shows the watchdog's warnings in words, then a Cancel that ends as 'cancelled'", async () => {
     await startRun();
