@@ -100,7 +100,9 @@ export function CnvSubtab() {
   if (!dataset || !datasetId) return <div className="text-xs text-slate-400">No dataset loaded.</div>;
 
   const refs = summary?.reference_groups ?? [];
-  const high = (summary?.clusters ?? []).filter((c) => c.high);
+  const called = (summary?.clusters ?? []).filter((c) => c.called ?? c.high);
+  const call = summary?.call ?? null;
+  const calledCells = called.reduce((n, c) => n + c.n, 0);
   const xTicks = heat ? chromosomeTicks(heat) : null;
   const yTicks = heat ? groupTicks(heat) : null;
 
@@ -157,7 +159,7 @@ export function CnvSubtab() {
             <span className="text-[11px] text-slate-500">
               <Help id="cnv.colour_by">Colour the cells by</Help>
             </span>
-            {(["cnv_score", "cnv_leiden"] as const).map((c) => (
+            {(call ? (["cnv_score", "cnv_leiden", "cnv_call"] as const) : (["cnv_score", "cnv_leiden"] as const)).map((c) => (
               <button
                 key={c}
                 onClick={() => setColorBy(c)}
@@ -166,7 +168,7 @@ export function CnvSubtab() {
                   colorBy === c ? "border-primary bg-blue-50 text-primary" : "border-slate-300 text-slate-700 hover:bg-slate-50"
                 }`}
               >
-                {c === "cnv_score" ? "CNV score" : "CNV cluster"}
+                {c === "cnv_score" ? "CNV score" : c === "cnv_leiden" ? "CNV cluster" : "CNV call"}
               </button>
             ))}
           </div>
@@ -273,9 +275,20 @@ export function CnvSubtab() {
                 <HoverTip
                   width={260}
                   tip={<>
-                    Cells clustered on their copy-number profiles (PCA, neighbour graph, Leiden). High: mean score at
-                    least {summary.defaults.high_ratio}x the reference cells&apos; and under half reference cells. A
-                    chromosome is called gained or lost when its mean value in the cluster is clearly away from 0.
+                    Cells clustered on their copy-number profiles (PCA, neighbour graph, Leiden).{" "}
+                    {call ? (
+                      <>
+                        CNV-high: under half reference cells, and a mean score at least {call.high_ratio}x the reference
+                        cells&apos;, or above every cluster made mostly of reference cells ({call.floor}x here) with a
+                        chromosome gained or lost.
+                      </>
+                    ) : (
+                      <>
+                        High: mean score at least {summary.defaults.high_ratio}x the reference cells&apos; and under half
+                        reference cells.
+                      </>
+                    )}{" "}
+                    A chromosome is called gained or lost when its mean value in the cluster is clearly away from 0.
                   </>}
                 >
                   CNV clusters
@@ -300,10 +313,17 @@ export function CnvSubtab() {
                   </thead>
                   <tbody>
                     {summary.clusters.map((c) => (
-                      <tr key={c.cluster} className={`border-b border-slate-50 ${c.high ? "bg-red-50" : ""}`}>
+                      <tr key={c.cluster} className={`border-b border-slate-50 ${(c.called ?? c.high) ? "bg-red-50" : ""}`}>
                         <td className="px-2 py-1 font-medium text-slate-800">
                           {c.cluster}
-                          {c.high && <span className="ml-1 rounded bg-red-100 px-1 text-[10px] text-red-700">high</span>}
+                          {(c.called ?? c.high) && (
+                            <span
+                              className="ml-1 rounded bg-red-100 px-1 text-[10px] text-red-700"
+                              title={c.high ? `At least ${summary.defaults.high_ratio}x the reference` : `Above the reference's own clusters (${call?.floor ?? ""}x) with a chromosome change, under ${summary.defaults.high_ratio}x`}
+                            >
+                              {call ? "CNV-high" : "high"}
+                            </span>
+                          )}
                         </td>
                         <td className="px-2 py-1 text-right tabular-nums text-slate-600">{c.n.toLocaleString()}</td>
                         <td className="px-2 py-1 text-right tabular-nums text-slate-600">
@@ -317,10 +337,18 @@ export function CnvSubtab() {
                 </table>
               </div>
               <Caption n={{ value: summary.clusters.length, unit: "CNV clusters" }}>
-                {high.length
-                  ? `${high.length} cluster${high.length === 1 ? "" : "s"} with a high score: likely malignant cells.`
-                  : "No cluster scores well above the reference: no clear sign of malignant cells."}
+                {called.length === 0
+                  ? "No cluster scores well above the reference: no clear sign of malignant cells."
+                  : call
+                    ? `${called.length} cluster${called.length === 1 ? "" : "s"} called CNV-high (${calledCells.toLocaleString()} cells): likely malignant cells.`
+                    : `${called.length} cluster${called.length === 1 ? "" : "s"} with a high score: likely malignant cells.`}
               </Caption>
+              {call && called.length > 0 && (
+                <p className="mt-1 text-[11px] text-slate-500" data-testid="cnv-call-note">
+                  <Help id="cnv.call">The CNV call column</Help> marks these cells CNV-high and the rest reference-like.
+                  It is inferred from expression: a guide to which cells are likely malignant, not a diagnosis.
+                </p>
+              )}
             </div>
           )}
           {summary.method && <p className="text-[10px] leading-snug text-slate-400">{summary.method}</p>}
