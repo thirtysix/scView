@@ -254,3 +254,23 @@ def test_celltypist_healthy_model_on_another_disease_is_cautioned_gently():
     assert "from COVID-19" in c and "disease states it has not seen" in c and "malignant" not in c
     # a model trained on that kind of disease: no caution
     assert _celltypist_on(_tumour_like(disease="COVID-19"), "Adult_COVID19_PBMC.pkl", "disease") == []
+
+
+def test_one_sample_note_calls_cnv_high_clusters_tumour_cells_not_batch():
+    from scview.core import confounding
+
+    a = _tumour_like()
+    base = confounding.single_sample_for(a, "cluster")
+    assert [r["cluster"] for r in base["clusters"]] == ["tumour"]
+    assert "correct for donor_id (Harmony)" in base["text"]
+    got = confounding.single_sample_for(_with_cnv(a), "cluster")
+    assert got["clusters"][0]["cnv_high"] is True
+    assert "Harmony" not in got["text"] and "batch effect." in got["text"]
+    assert got["text"].startswith("1 cluster cluster almost all one donor_id (tumour) is CNV-high")
+    assert "private to each patient, so one sample is expected there, not a batch effect" in got["text"]
+    # A one-sample cluster that is not CNV-high keeps the batch advice beside it
+    found = [{"cluster": "x", "n_cells": 50, "sample": "D1", "share": 0.95, "sample_share_of_data": 0.2},
+             {"cluster": "t", "n_cells": 60, "sample": "D4", "share": 1.0, "sample_share_of_data": 0.2}]
+    text = confounding.single_sample_note(found, "leiden", "donor", 4, cnv_high={"t"})
+    assert text.startswith("1 leiden cluster is almost all one donor") and "(Harmony)" in text
+    assert text.endswith("not a batch effect.") and "(t) is CNV-high" in text
