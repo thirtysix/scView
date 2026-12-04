@@ -6,6 +6,28 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- The header says when a long computation works on the dataset ("running: Copy number", with how long it has
+  run in its tooltip) instead of "ready". `GET /datasets/{id}/activity` lists them in `compute`: copy number,
+  the variable-gene, merge and count-split checks, layout stability, NMF programs, spot composition, ATAC
+  steps, Milo, velocity and 30 more streamed analyses (44 routes).
+
+### Changed
+- Saving a result that only adds cell columns or tables no longer reads a dataset opened from disk into
+  memory: gene programs, reference mapping, spatial domains and niches, spot composition, annotation checks,
+  guide assignment, Mixscape, V(D)J, hashing, DSB, fragment QC, the merge check, PAGA and pseudotime. On a
+  50,000-cell dataset at 3 GB the save's peak fell from 1.7-1.9 GB to 0.4-0.5 GB, and pseudotime went from
+  25.5 s to 2.6 s.
+
+### Fixed
+- The variable-gene check says when the clustering it compares with was edited by hand after clustering
+  (groups merged by renaming, a merged or sub-clustered column, imported labels). Re-running the current
+  setting cannot reproduce those edits, so its ARI is below 1; the check said the data or the graph had
+  changed. On clusters as made, the control reproduces them exactly (ARI 1.0 on a 20,000-cell tumour subset).
+- An edit of a dataset opened from disk that failed after reading it in (a refused label, a save error) kept
+  the copy read in: 1.67 GB stayed held on a 50,000-cell dataset at 3 GB. The dataset now opens from disk
+  again.
+
 ## [0.92.0] - 2026-12-04
 
 Tumour data and large datasets opened from disk: fixes from re-analysing a public breast-cancer atlas (100,064
