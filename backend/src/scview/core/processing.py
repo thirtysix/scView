@@ -31,7 +31,7 @@ a run that would convert it is refused (409) unless ``control.allow_large`` is T
 run routes' ``allow_large_mode``, False by default: the UI's confirm, the MCP tools'
 argument). Work that needs only obs, obsm, obsp and uns (PAGA, pseudotime:
 ``run_exclusive(light=True)``) gets the same on a large dataset and reads it without its
-matrices (``large_run.read_light``). Any
+matrices (``large_run.read_light``); a backed one is used as it is (never read in). Any
 other work on a large dataset is refused (422): it would read the matrices into memory.
 
 A pipeline run passes its ``RunControl`` (``core/run_watchdog.py``): while the
@@ -275,11 +275,15 @@ def _chunked(control: RunControl | None) -> bool:
 async def _for_light_work(dm: DatasetManager, dataset_id: str,
                           adaptor: AnnDataAdaptor) -> AnnDataAdaptor | None:
     """For work that needs no matrix on a large dataset: its cached copy dropped and a
-    fresh adaptor (it reads nothing until asked); None for any other dataset."""
-    from scview.core import large_run
+    fresh adaptor (it reads nothing until asked). A backed dataset whose obs and uns can be
+    written into a copy of its file (``obs_writes.skips_read_in``) is used as it is, never
+    read in. None for any other dataset (read into memory)."""
+    from scview.core import large_run, obs_writes
 
     path = adaptor.h5ad_path
     if await asyncio.to_thread(large_run.large_info, path) is None:
+        if await asyncio.to_thread(obs_writes.skips_read_in, adaptor, True):
+            return adaptor
         return None
     dm.evict(dataset_id)
     return AnnDataAdaptor(path)

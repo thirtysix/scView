@@ -47,7 +47,9 @@ VELOCITY_LAYERS = ("spliced", "unspliced")
 
 def _light_or_memory(adaptor):
     """The dataset for PAGA and pseudotime: without its matrices when it is a large one
-    (``large_run.read_light``; they need obs, obsp and uns alone), else in memory."""
+    (``large_run.read_light``; they need obs, obsp and uns alone), else the adaptor's own:
+    in memory, or a backed one as it is (``run_exclusive(light=True)`` does not read it in;
+    saved with ``write_derived``, its matrices copied, never read)."""
     if large_run.large_info(adaptor.h5ad_path) is not None:
         return large_run.read_light(adaptor.h5ad_path)
     return adaptor.adata
@@ -240,7 +242,7 @@ async def compute_pseudotime(
         work = _light_or_memory(adaptor)  # as for PAGA: DPT reads the graph and obs alone
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
         check = _velocity_check(adaptor, dm.data_dir, dataset_id)
-        if large_run.large_info(adaptor.h5ad_path) is not None:
+        if large_run.large_info(adaptor.h5ad_path) is not None or getattr(work, "isbacked", False):
             # No matrix in hand: the file keeps its own, obs and uns are rewritten.
             before = uns_snapshot(work)
             params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
