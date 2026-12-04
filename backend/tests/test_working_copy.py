@@ -436,6 +436,27 @@ async def test_the_hold_is_let_go_when_the_edit_fails(dataset_manager, backed, m
     assert dataset_manager.outstanding(1 * GB) == 0
 
 
+async def test_a_failed_edit_lets_go_of_the_copy_it_read_in(dataset_manager, backed):
+    # The error path never reached ``reopen_backed``: the cached adaptor kept the in-memory
+    # copy after the hold was let go (v0.93 live check: 1.67 GB held after a refused label).
+    from scview.core.obs_writes import dataset_edit
+
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    refs = []
+    with pytest.raises(ValueError):
+        async with dataset_edit(did) as held:
+            await working_copy.make_room(dataset_manager, did, adaptor)
+            await held.run(lambda: refs.append(weakref.ref(working_copy.in_memory(adaptor))))
+            assert not adaptor.adata.isbacked
+            raise ValueError("refused")
+    await _given_back()
+    gc.collect()
+    assert refs[0]() is None
+    cached = await dataset_manager.get_or_load_dataset(did)
+    assert cached.adata.isbacked and cached.adata.n_obs == 300
+
+
 async def test_make_room_outside_an_edit_is_an_error_for_a_backed_dataset(dataset_manager, backed):
     did = _register(Path(dataset_manager.data_dir))
     adaptor = await dataset_manager.get_or_load_dataset(did)
