@@ -437,10 +437,11 @@ async def attach_metrics(
         async with dataset_edit(dataset_id) as held:
             adaptor = await _adaptor(dm, dataset_id)
             output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-            backed = await edit_room(dm, dataset_id, adaptor)
+            # obs and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+            backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
             def work() -> dict[str, Any]:
-                data = editable(adaptor)
+                data = editable(adaptor, labels_only=True)
                 before = uns_snapshot(data)
                 suffix = f":{sample}" if column else ""
                 out = atac_import.attach_metrics(data, dest, sample_column=column or None,

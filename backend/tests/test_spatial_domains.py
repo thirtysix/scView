@@ -831,3 +831,24 @@ def test_contract_technology_names_still_hold():
     assert spatial.technology(synthetic.tissue("visium_hd", n_side=6))["unit"] == "bin"
     assert spatial.is_spot_data(synthetic.tissue("visium_hd", n_side=6)) is True
     assert spatial.is_spot_data(synthetic.tissue("xenium", n_side=6)) is False
+
+
+async def test_a_backed_dataset_s_domains_and_niches_are_saved_without_reading_it_in(client, dataset_manager,
+                                                                                    monkeypatch):
+    # Domains, enrichment and niches go to obs and uns only: the save copies a backed dataset's
+    # matrices as they are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a = synthetic.tissue("xenium", n_side=14)
+    did = _register(dataset_manager, a, "dxb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    for path, body in (("domains", {"k": 3}), ("nhood-enrichment", {"column": "stripe", "n_perms": 50}),
+                       ("niches", {"label_column": "stripe", "n_niches": 3})):
+        r = await client.post(f"{API}/datasets/{did}/spatial/{path}/run-stream", json=body)
+        assert [e for e, _ in _events(r.text)][-2:] == ["result", "complete"], r.text[-400:]
+    saved = await saved_backed(dataset_manager, did, a, obs=["spatial_domain", "spatial_niche"],
+                               uns=[sd.DOMAINS_KEY, sd.ENRICHMENT_KEY, sd.NICHES_KEY])
+    assert [h["step"] for h in provenance.read_provenance(saved)["history"]][-3:] == [
+        sd.STEP_DOMAINS, sd.STEP_ENRICHMENT, sd.STEP_NICHES]

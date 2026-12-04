@@ -661,11 +661,12 @@ async def save_merged(
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adata(dm, dataset_id)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        # obs and uns only: a backed dataset is not read in (``edit_room(labels_only=True)``).
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def _run():
-            work = editable(adaptor)
-            p = mc.plan(work, body.reference, body.resolution, body.method)
+            work = editable(adaptor, labels_only=True)
+            p = mc.plan(work, body.reference, body.resolution, body.method, for_save=True)
             mc.clean_merges(p.names, body.pairs)  # a bad request fails before any change
             before = uns_snapshot(work)
             result = mc.save(work, p, body.pairs)

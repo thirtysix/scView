@@ -357,10 +357,11 @@ async def _save(dm: DatasetManager, dataset_id: str, p: sd.Prepared, out: dict, 
             raise sd.SpotDeconvolutionError("This dataset's spots changed while the fit ran (a pipeline run or a "
                                             "filter); nothing was saved. Run it again.", 409)
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)  # a large dataset: written in place
+        # obs, obsm and uns only: a backed dataset is not read in; a large one is written in place.
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict[str, Any]:
-            data = editable(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             result = sd.save(data, p, out, summary, resources=resources)
             save_edit(adaptor, data, output_path, before, obsm_keys=(sd.OBSM_RNA, sd.OBSM_CELLS))

@@ -204,3 +204,23 @@ async def test_the_floor_is_a_run_parameter_with_its_default_and_counts_in_the_i
     cid = _register(dataset_manager, _reference(prof, seed=4), "cellsfloor")
     info = (await client.get(f"{API}/datasets/{cid}/spot-deconvolution")).json()
     assert info["available"] is False and info["min_umi_default"] is None and info["counts"] is None
+
+
+async def test_a_backed_dataset_s_shares_are_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
+    # The fit goes to obs, obsm and uns only: the save copies a backed dataset's matrices as they
+    # are (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    prof = _profiles()
+    ref = _reference(prof)
+    ref.obs["n_counts"] = np.asarray(ref.X.sum(axis=1)).ravel()
+    spots, _ = _spots(prof, n=100)
+    rid, did = _register(dataset_manager, ref, "srefb"), _register(dataset_manager, spots, "spotsb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    events = await _post(client, did, "run-stream", reference_id=rid, celltype_column="cell_type")
+    assert [e for e, _ in events][-2:] == ["result", "complete"], events[-1]
+    saved = await saved_backed(dataset_manager, did, spots, obs=[sd.OBS_TOP, sd.OBS_TOP_SHARE],
+                               obsm=[sd.OBSM_RNA, sd.OBSM_CELLS], uns=[sd.UNS_KEY])
+    assert provenance.read_provenance(saved)["history"][-1]["step"] == sd.STEP

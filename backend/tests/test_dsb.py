@@ -430,3 +430,20 @@ def test_replay_without_raw_files_is_not_replayable():
     provenance.record_step(a, step=dsb.STEP, tool="t", params={
         "mode": "empty_droplets", "proteins": ["CD3"], "features": ["CD3"], "samples": [{"sample": "s1"}]})
     assert {d["status"] for d in replay_script.describe(a)} == {"not_replayable"}
+
+
+async def test_a_backed_dataset_s_dsb_is_saved_without_reading_it_in(client, dataset_manager, tmp_path,
+                                                                     monkeypatch):
+    # DSB goes to obsm and uns only: the save copies a backed dataset's matrices as they are
+    # (v0.93; it read the whole dataset in before).
+    from tests.backed_saves import forbid_read_in, open_backed, saved_backed
+
+    open_backed(monkeypatch)
+    a, _dense, _bcs, _n_cells, _ = _with_background(tmp_path)
+    did = _register(dataset_manager, a, "citeb")
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    forbid_read_in(monkeypatch)
+    r = await client.post(f"{API}/datasets/{did}/protein/dsb", json={})
+    assert r.status_code == 200, r.text
+    saved = await saved_backed(dataset_manager, did, a, obsm=[dsb.DSB_KEY])
+    assert list(saved.obsm[dsb.DSB_KEY].columns) == SHOWN
