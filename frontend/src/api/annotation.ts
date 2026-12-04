@@ -50,7 +50,6 @@ export interface ConfidenceResult {
   /** The label column changed since the check ran */
   stale: boolean;
   note: string;
-  no_type_note?: string;
   elapsed_seconds: number;
   timestamp: string;
 }
@@ -260,6 +259,7 @@ export interface CrosscheckResult {
   /** Reference label -> its row */
   labels: Record<string, CrosscheckLabelRow>;
   note: string;
+  no_type_note?: string;
   unresolved_label: string;
   elapsed_seconds: number;
 }
