@@ -1,13 +1,15 @@
-"""The backend's own state: its memory budget (``core/memory_budget.py``) and its version
-(``core/version_check.py``)."""
+"""The backend's own state: its memory budget (``core/memory_budget.py``), its version
+(``core/version_check.py``), and what is working on a dataset now (``dataset_activity``)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from scview.config import get_settings
 from scview.core import version_check
+from scview.core.dataset_manager import DatasetManager
 from scview.core.memory_budget import hosted, read_budget, unclean_restart
+from scview.dependencies import get_dataset_manager
 
 router = APIRouter()
 
@@ -29,3 +31,22 @@ async def system_version() -> dict:
     GitHub (asked at most once a day, null when it could not be read) and
     ``update_available`` + ``release_url`` when it is newer. ``check`` is "on" or "off"."""
     return await version_check.status(get_settings().UPDATE_CHECK)
+
+
+@router.get("/datasets/{dataset_id}/activity")
+async def dataset_activity(dataset_id: str, dm: DatasetManager = Depends(get_dataset_manager)) -> dict:
+    """What holds this dataset now, so a page can say why its requests wait instead of showing
+    spinners (QA round 10: 3.8 minutes of spinners during a large-mode run's save, the header
+    saying "ready"). ``run``: the pipeline run working on it (``step``: the step it is on; null
+    before the first and while it saves), or null; ``edit``: another change holds its edit lock
+    (a label save, markers being computed, a copy-number run). Never opens or waits for the
+    dataset."""
+    from scview.core import processing
+    from scview.core.obs_writes import is_locked
+
+    control = processing.active_run(dataset_id)
+    run = None
+    if control is not None or dm.is_busy(dataset_id):
+        step = control.current_step if control is not None else None
+        run = {"step": step, "cancelling": bool(control is not None and control.cancelled)}
+    return {"dataset_id": dataset_id, "run": run, "edit": run is None and is_locked(dataset_id)}
