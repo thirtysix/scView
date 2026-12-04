@@ -18,6 +18,8 @@ function Kind({ kind }: { kind: EvidenceLine["kind"] }) {
       return <Help id="evidence.content" className={cls}>Low RNA</Help>;
     case "makeup":
       return <Help id="evidence.makeup" className={cls}>Marker make-up</Help>;
+    case "cnv":
+      return <Help id="evidence.cnv" className={cls}>Copy number</Help>;
     case "typing":
       return <Help id="evidence.types" className={cls}>Types</Help>;
     default:

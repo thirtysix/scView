@@ -149,6 +149,8 @@ _RESULT_FACET_HINTS = {
         "found together", "occur together", "spatial proximity", "how close", "nearby cell types",
         "velocity", "scvelo", "spliced", "unspliced", "phase portrait", "arrows", "gamma", "latent time",
         "murk", "direction check", "backward", "wrong direction", "pointing the wrong way",
+        # the copy-number result (core/cnv.py) and its CNV-high call (v0.92)
+        "copy number", "copy-number", "cnv", "malignant",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",
@@ -158,6 +160,8 @@ _RESULT_FACET_HINTS = {
            # each cluster's evidence (core/cluster_evidence.py): why scView labelled or flagged it
            "low quality", "low-quality", "unidentified", "random genes", "random-like", "doublet-like",
            "mix of two", "why is cluster", "why was cluster", "why did scview", "evidence",
+           # the copy-number line of a cluster's evidence (v0.92)
+           "cnv-high", "malignant", "tumour cell", "tumor cell",
            # cluster QC cautions (core/cluster_qc.py): nuclei_mito, low_content, noncoding/sex markers
            "mito in nuclei", "mitochondrial in nuclei", "cytoplasm", "low rna", "less rna", "rna content",
            "non-coding", "noncoding", "pseudogene", "snorna", "mirna", "sex genes", "xist", "split by sex",

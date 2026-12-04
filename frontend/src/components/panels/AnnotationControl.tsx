@@ -452,6 +452,12 @@ interface Decided {
   /** Damaged by cluster QC but sent to the AI: the marker databases were not there to read their
    *  type (`llm_damaged_unchecked_to_ai`, v0.81.0) */
   unchecked: string[];
+  /** Of `noted`: cells with at least the typical genes, told the list is unusual, not damaged (v0.92) */
+  rich?: string[];
+  /** Mostly CNV-high in the copy-number result: sent to the AI as likely tumour cells (v0.92) */
+  cnv?: string[];
+  /** A cancer dataset annotated without a copy-number result (v0.92) */
+  cnvSuggestion?: string | null;
   /** The clustering the annotation was based on (its clusters' evidence). */
   column?: string;
 }
@@ -472,8 +478,11 @@ async function lastLlmNotes(datasetId: string, target: string): Promise<{ cut: s
     const cut = typeof p.llm_reply_cut === "string" && p.llm_reply_cut ? p.llm_reply_cut : null;
     const d = { lowQuality: ids(p.llm_decided_low_quality), unidentified: ids(p.llm_random_markers),
       noted: ids(p.llm_random_markers_noted), toAi: ids(p.llm_high_mito_type_to_ai),
-      unchecked: ids(p.llm_damaged_unchecked_to_ai) };
-    const any = d.lowQuality.length || d.unidentified.length || d.noted.length || d.toAi.length || d.unchecked.length;
+      unchecked: ids(p.llm_damaged_unchecked_to_ai), rich: ids(p.llm_random_markers_rich),
+      cnv: ids(p.llm_cnv_high_noted),
+      cnvSuggestion: typeof p.annotation_cnv_suggestion === "string" ? p.annotation_cnv_suggestion : null };
+    const any = d.lowQuality.length || d.unidentified.length || d.noted.length || d.toAi.length || d.unchecked.length
+      || d.cnv.length || d.cnvSuggestion;
     return { cut, decided: any ? d : null };
   } catch {
     return { cut: null, decided: null };
@@ -483,8 +492,10 @@ async function lastLlmNotes(datasetId: string, target: string): Promise<{ cut: s
 /** Which clusters scView labelled without the AI, and why: the rule, then each cluster's evidence. */
 function DecidedNote({ decided, datasetId }: { decided: Decided; datasetId: string }) {
   const [showEvidence, setShowEvidence] = useState(false);
+  const rich = decided.rich ?? [];
+  const cnv = decided.cnv ?? [];
   const groups = [...decided.lowQuality, ...decided.unidentified, ...decided.noted, ...decided.toAi,
-    ...decided.unchecked];
+    ...decided.unchecked, ...cnv];
   return (
     <div className="mt-2 space-y-0.5 rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-600" data-testid="annotation-decided">
       {decided.lowQuality.length > 0 && (
@@ -520,6 +531,20 @@ function DecidedNote({ decided, datasetId }: { decided: Decided; datasetId: stri
           with much mitochondrial RNA by nature, so the AI was asked, with the QC numbers.
         </p>
       )}
+      {rich.length > 0 && (
+        <p>
+          Of these, {clusterList(rich)} {rich.length === 1 ? "has" : "have"} at least the typical number of genes per
+          cell, so the AI was told the list is unusual, not damaged.
+        </p>
+      )}
+      {cnv.length > 0 && (
+        <p>
+          {clusterList(cnv).replace(/^c/, "C")} {cnv.length === 1 ? "is" : "are"} mostly <b>CNV-high</b> in the
+          copy-number result, so scView never labels {cnv.length === 1 ? "it" : "them"} Low-quality cells: the AI was
+          told {cnv.length === 1 ? "it is" : "they are"} likely tumour cells (inferred from expression, not a diagnosis).
+        </p>
+      )}
+      {decided.cnvSuggestion && <p className="text-amber-700">{decided.cnvSuggestion}</p>}
       <p>The AI named the other clusters.</p>
       <button
         type="button"

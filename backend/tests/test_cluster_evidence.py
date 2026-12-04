@@ -134,9 +134,11 @@ def test_each_cluster_gets_its_evidence_in_words(markers):
     assert by["damaged"].label == "Low-quality cells" and not by["damaged"].decided
     # random-like markers: sent to the AI with a note (v0.75.0), never labelled by scView itself
     assert by["junk"].label is None and not by["junk"].decided
+    # its cells have the typical cluster's genes and no damage flag: the note says unusual, not damaged (v0.92)
     assert _text(by["junk"], "decision") == (
         "AI annotation would ask the AI with a note that its markers do not beat 9 of 10 random gene lists "
-        "of the same size against the marker databases: a state the databases lack can look like this.")
+        "of the same size against the marker databases, and that its cells have at least the typical number "
+        "of genes (unusual, not damaged): a state the databases lack can look like this.")
     assert by["CD8 T"].label is None and not _text(by["CD8 T"], "decision")
 
 
@@ -146,7 +148,8 @@ def test_the_evidence_decides_as_the_annotator_does(markers):
     decided, record = P.decide_clusters(check, report, markers)
     by = _by(CE.build(a, "cell_type", report, db, _index()))
     assert {g: c.label for g, c in by.items() if c.label} == decided
-    assert record == {"llm_decided_low_quality": ["damaged"], P.RANDOM_NOTED: ["junk"]}
+    # junk has the typical genes and no damage flag: also RANDOM_RICH (v0.92)
+    assert record == {"llm_decided_low_quality": ["damaged"], P.RANDOM_NOTED: ["junk"], P.RANDOM_RICH: ["junk"]}
 
 
 def test_cluster_numbers_get_no_database_shares(markers, monkeypatch):
