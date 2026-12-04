@@ -6,6 +6,10 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.91.0] - 2026-12-04
+
+Memory: the ATAC analysis with a fragments file sets aside enough again, and peak-gene links set aside less.
+
 ### Changed
 - Peak-gene links set aside less memory: about 0.56 GB instead of 0.88 GB on PBMC 10k multiome (2,000 genes),
   which used 0.36-0.51 GB. The estimate counted libraries that a links run barely loads.
