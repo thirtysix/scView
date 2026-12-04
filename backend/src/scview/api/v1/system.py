@@ -39,9 +39,11 @@ async def dataset_activity(dataset_id: str, dm: DatasetManager = Depends(get_dat
     spinners (QA round 10: 3.8 minutes of spinners during a large-mode run's save, the header
     saying "ready"). ``run``: the pipeline run working on it (``step``: the step it is on; null
     before the first and while it saves), or null; ``edit``: another change holds its edit lock
-    (a label save, markers being computed, a copy-number run). Never opens or waits for the
-    dataset."""
-    from scview.core import processing
+    (a label save, markers being computed, a result being saved); ``compute``: the long
+    computations working on it that hold neither (``core/activity_registry.py``: copy number,
+    the variable-gene check, ...), each ``{kind, label, started}``, earliest first, empty when
+    none. Never opens or waits for the dataset."""
+    from scview.core import activity_registry, processing
     from scview.core.obs_writes import is_locked
 
     control = processing.active_run(dataset_id)
@@ -49,4 +51,5 @@ async def dataset_activity(dataset_id: str, dm: DatasetManager = Depends(get_dat
     if control is not None or dm.is_busy(dataset_id):
         step = control.current_step if control is not None else None
         run = {"step": step, "cancelling": bool(control is not None and control.cancelled)}
-    return {"dataset_id": dataset_id, "run": run, "edit": run is None and is_locked(dataset_id)}
+    return {"dataset_id": dataset_id, "run": run, "edit": run is None and is_locked(dataset_id),
+            "compute": activity_registry.running(dataset_id)}

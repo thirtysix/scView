@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from scview.core import activity_registry
 from scview.core.sse import keepalive
 from scview.core import cluster_distances as cd
 from scview.core import large_mode
@@ -171,7 +172,7 @@ async def run_sweep(
                 pass
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "resolution_sweep", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -257,7 +258,7 @@ async def keep_resolution_stream(
             yield _sse("error", {"error": f"Could not save the clustering: {exc!s}"})
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "keep_resolution", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -437,7 +438,7 @@ async def run_hvg_sensitivity(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "variable_gene_check", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -643,7 +644,7 @@ async def run_merge_check(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "merge_check", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

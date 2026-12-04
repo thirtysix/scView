@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from scview.core import activity_registry
 from scview.core import marker_panel as mp
 from scview.core.dataset_manager import DatasetManager
 from scview.core.sse import keepalive
@@ -120,7 +121,7 @@ async def run_panel(dataset_id: str, body: PanelRequest,
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "marker_panel", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

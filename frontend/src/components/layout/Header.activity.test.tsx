@@ -44,4 +44,17 @@ describe("Header status chip", () => {
     await waitFor(() => expect(getDatasetActivity).toHaveBeenCalled());
     expect(screen.getByTestId("dataset-status").textContent).toBe("ready");
   });
+
+  it("says a long computation that holds no lock (copy number), not ready", async () => {
+    // v0.92 live check: /activity said nothing while copy number computed for minutes.
+    getDatasetActivity.mockResolvedValue({
+      dataset_id: "d1", run: null, edit: false,
+      compute: [{ kind: "cnv", label: "Copy number", started: new Date().toISOString() }],
+    });
+    show();
+    await waitFor(() => expect(screen.getByTestId("dataset-status").textContent).toBe("running: Copy number"));
+    expect(screen.getByTestId("dataset-status").className).toMatch(/bg-amber-100/);
+    expect(screen.getByTestId("dataset-status").getAttribute("title")).toMatch(
+      /^Running on this dataset: Copy number \(under a minute\)\./);
+  });
 });

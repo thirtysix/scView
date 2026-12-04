@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from scview.core import activity_registry
 from scview.core import label_transfer as lt
 from scview.core import large_mode, preflight, working_copy
 from scview.core.anndata_adaptor import opens_backed
@@ -339,7 +340,7 @@ async def run_label_transfer(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "reference_mapping", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

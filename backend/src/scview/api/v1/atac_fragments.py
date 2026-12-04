@@ -25,6 +25,7 @@ from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from scview.config import Settings
+from scview.core import activity_registry
 from scview.core import atac_fragments as af
 from scview.core import fragment_file as ff
 from scview.core import gene_annotation, genome_build, raw_upload
@@ -309,7 +310,7 @@ async def qc_stream(dataset_id: str, settings: Settings = Depends(get_settings_d
             else:
                 finish()
 
-    return StreamingResponse(keepalive(events()), media_type="text/event-stream",
+    return StreamingResponse(keepalive(activity_registry.tracked(dataset_id, "fragment_qc", events())), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

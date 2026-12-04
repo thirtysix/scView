@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from scview.core import preflight
+from scview.core import activity_registry, preflight
 from scview.core import spatial_cooccurrence as cc
 from scview.core import spatial_domains as sd
 from scview.core.dataset_manager import DatasetManager
@@ -181,12 +181,13 @@ async def _save(dm: DatasetManager, dataset_id: str, fingerprint: str, what: str
         return result
 
 
-def _stream(dataset_id: str, dm: DatasetManager, what: str, start: dict[str, Any], fingerprint: str,
+def _stream(dataset_id: str, dm: DatasetManager, what: str, kind: str, start: dict[str, Any], fingerprint: str,
             make: Callable[[Callable[[], bool]], Iterator[dict[str, Any]]],
             write: Callable[[Any, Any, dict[str, Any]], dict[str, Any]], reserve: int = 0) -> StreamingResponse:
     """The run as SSE: ``start``, ``stage`` / ``scan`` / ``progress`` / ``curve`` as they come,
     ``watchdog`` memory warnings, ``result`` (the saved summary), ``complete``, or ``error``.
-    ``reserve``: bytes the run grows by, counted as used by other requests until it ends."""
+    ``reserve``: bytes the run grows by, counted as used by other requests until it ends.
+    ``kind``: what ``GET /activity`` says runs (``core/activity_registry.py``)."""
 
     async def events():
         if dataset_id in _running:  # another request started between the check and here
@@ -255,7 +256,7 @@ def _stream(dataset_id: str, dm: DatasetManager, what: str, start: dict[str, Any
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, kind, events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -283,7 +284,7 @@ async def run_domains(dataset_id: str, body: DomainsRequest, dm: DatasetManager 
     del adata, adaptor  # the run needs only its copies
     start = {**plan.to_dict(), "stages": [{"stage": s, "label": x} for s, x in sd.DOMAIN_STAGES
                                           if plan.k is None or s != "scan"]}
-    return _stream(dataset_id, dm, "Finding spatial domains", start, fingerprint,
+    return _stream(dataset_id, dm, "Finding spatial domains", "spatial_domains", start, fingerprint,
                    lambda stop: sd.iter_domains(inp, stop),
                    lambda data, res, resources: sd.save_domains(data, inp, res, resources=resources,
                                                                 cells_fingerprint=fingerprint))
@@ -305,7 +306,7 @@ async def run_enrichment(dataset_id: str, body: EnrichmentRequest, dm: DatasetMa
     await dm.reserve(dataset_id, plan.estimate_bytes, what="Neighbourhood enrichment")
     del adata, adaptor
     start = {**plan.to_dict(), "stages": [{"stage": s, "label": x} for s, x in sd.ENRICHMENT_STAGES]}
-    return _stream(dataset_id, dm, "Neighbourhood enrichment", start, fingerprint,
+    return _stream(dataset_id, dm, "Neighbourhood enrichment", "nhood_enrichment", start, fingerprint,
                    lambda stop: sd.iter_enrichment(inp, stop),
                    lambda data, res, resources: sd.save_enrichment(data, inp, res, resources=resources,
                                                                    cells_fingerprint=fingerprint))
@@ -328,7 +329,7 @@ async def run_niches(dataset_id: str, body: NichesRequest, dm: DatasetManager = 
     await dm.reserve(dataset_id, plan.estimate_bytes, what="Composition niches")
     del adata, adaptor
     start = {**plan.to_dict(), "stages": [{"stage": s, "label": x} for s, x in sd.NICHE_STAGES]}
-    return _stream(dataset_id, dm, "Composition niches", start, fingerprint,
+    return _stream(dataset_id, dm, "Composition niches", "spatial_niches", start, fingerprint,
                    lambda stop: sd.iter_niches(inp, stop),
                    lambda data, res, resources: sd.save_niches(data, inp, res, resources=resources,
                                                                cells_fingerprint=fingerprint))
@@ -410,7 +411,7 @@ async def run_cooccurrence(dataset_id: str, body: CoOccurrenceRequest, dm: Datas
     await dm.reserve(dataset_id, plan.estimate_bytes, what="Co-occurrence")
     del adata, adaptor
     start = {**plan.to_dict(), "stages": [{"stage": s, "label": x} for s, x in cc.STAGES]}
-    return _stream(dataset_id, dm, "Co-occurrence", start, fingerprint,
+    return _stream(dataset_id, dm, "Co-occurrence", "cooccurrence", start, fingerprint,
                    lambda stop: cc.iter_cooccurrence(inp, stop),
                    lambda data, res, resources: cc.save_cooccurrence(data, inp, res, resources=resources,
                                                                      cells_fingerprint=fingerprint),

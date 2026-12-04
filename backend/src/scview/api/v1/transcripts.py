@@ -24,7 +24,7 @@ from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 
 from scview.config import Settings
-from scview.core import raw_upload, spatial
+from scview.core import activity_registry, raw_upload, spatial
 from scview.core import transcripts as tr
 from scview.core.dataset_manager import DatasetManager
 from scview.core.run_watchdog import RunControl, RunWatchdog
@@ -234,7 +234,7 @@ async def index_stream(dataset_id: str, settings: Settings = Depends(get_setting
             else:
                 finish()
 
-    return StreamingResponse(keepalive(events()), media_type="text/event-stream",
+    return StreamingResponse(keepalive(activity_registry.tracked(dataset_id, "transcripts_index", events())), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 

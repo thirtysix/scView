@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from scview.core import crispr, mixscape, perturbation_protein, working_copy
+from scview.core import activity_registry, crispr, mixscape, perturbation_protein, working_copy
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.core.sse import keepalive
@@ -270,7 +270,7 @@ async def run_mixscape(dataset_id: str, body: MixscapeRequest, dm: DatasetManage
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "mixscape", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

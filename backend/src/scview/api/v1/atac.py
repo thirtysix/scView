@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from scview.config import Settings, get_settings
-from scview.core import atac, atac_import, results_store
+from scview.core import activity_registry, atac, atac_import, results_store
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.core.run_watchdog import RunControl, RunWatchdog
@@ -52,6 +52,9 @@ _DONE = object()
 _running: dict[str, str] = {}  # dataset -> what is streaming on it: one at a time each
 _WHAT = {"run": "ATAC analysis (LSI, UMAP, clusters, gene activity)", "wnn": "WNN (joint RNA + ATAC neighbours)",
          "differential": "Differential accessibility", "links": "Peak-gene links"}
+# What GET /activity says runs, per kind of run (core/activity_registry.py)
+_ACTIVITY = {"run": "atac_run", "wnn": "atac_wnn", "differential": "atac_differential", "links": "atac_links",
+             "atac_chromvar": "atac_chromvar"}
 _PEAK_COLUMNS = ("peak", "chrom", "start", "end", "total", "n_cells", "pct_cells", "selected", "nearest_gene",
                  "distance_to_tss", "peak_class")
 MAX_PAGE = 1000
@@ -235,7 +238,7 @@ def _events(dm: DatasetManager, dataset_id: str, kind: str, start: dict, need: i
             else:
                 finish()
 
-    return events()
+    return activity_registry.tracked(dataset_id, _ACTIVITY[kind], events())
 
 
 @router.post("/datasets/{dataset_id}/atac/run-stream")

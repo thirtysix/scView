@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from scview.dependencies import get_dataset_manager
+from scview.core import activity_registry
 from scview.core import de_composition, de_methods, de_prefilter, de_results, transcriptome_size
 from scview.core import large_mode, memory_budget, preflight, selection_facts, working_copy
 from scview.core.confounding import for_comparison, one_sided_levels, recorded_batch_key
@@ -1509,7 +1510,7 @@ async def differential_expression_audit(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "de_audit", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

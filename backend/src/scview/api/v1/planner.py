@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from scview.core import activity_registry
 from scview.core import study_planner as planner
 from scview.core.dataset_manager import DatasetManager
 from scview.core.replicates import donor_candidates, pick_donor
@@ -187,7 +188,7 @@ def _stream(dataset_id: str, adaptor, iterate, start_extra: dict):
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "study_planner", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
