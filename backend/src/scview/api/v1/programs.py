@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from scview.api.v1 import saved_scores as saved_scores_api
 from scview.config import Settings
+from scview.core import activity_registry
 from scview.core import gene_programs as gp
 from scview.core import large_mode
 from scview.core.dataset_manager import DatasetManager
@@ -233,7 +234,7 @@ async def run_programs(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "gene_programs", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

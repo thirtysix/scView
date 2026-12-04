@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
-from scview.core import store_by_rows
+from scview.core import activity_registry, store_by_rows
 from scview.core.dataset_manager import DatasetManager, DatasetMemoryError
 from scview.core.obs_writes import dataset_edit
 from scview.core.sse import keepalive
@@ -84,6 +84,9 @@ async def store_by_rows_stream(dataset_id: str, dm: DatasetManager = Depends(get
                                      strict=True)
                     held.on_end(dm.hold_read(dataset_id, todo["memory_bytes"], "storing a dataset by rows"))
                 work = asyncio.ensure_future(held.run(store_by_rows.run, dm, dataset_id, progress))
+                # It goes on when the client goes away: said in GET /activity until it ends.
+                leave = activity_registry.enter(dataset_id, "store_by_rows")
+                work.add_done_callback(lambda _f: leave())
                 # Also when the client has gone: the next open reads the new file.
                 work.add_done_callback(lambda f: None if f.cancelled() or f.exception() or not f.result()["files"]
                                        else dm.evict(dataset_id))

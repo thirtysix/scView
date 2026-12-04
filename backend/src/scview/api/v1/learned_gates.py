@@ -33,7 +33,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from scview.config import Settings
-from scview.core import large_mode, results_store, working_copy
+from scview.core import activity_registry, large_mode, results_store, working_copy
 from scview.core import learned_gate as lg
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
@@ -263,7 +263,7 @@ async def train_stream(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "learned_gate", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

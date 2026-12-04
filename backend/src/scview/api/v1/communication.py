@@ -27,7 +27,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from scview.config import Settings
-from scview.core import ccc, ccc_compare, large_mode, lr_resource, working_copy
+from scview.core import activity_registry, ccc, ccc_compare, large_mode, lr_resource, working_copy
 from scview.core.activity import lognorm_bytes, lognorm_matrix, lognorm_source
 from scview.core.confounding import condition_columns
 from scview.core.dataset_manager import DatasetManager
@@ -324,7 +324,7 @@ async def run_communication(
                 fut.add_done_callback(release)
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "communication", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -535,7 +535,7 @@ async def compare_communication(
                 fut.add_done_callback(release)
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "communication_compare", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

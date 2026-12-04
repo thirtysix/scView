@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 from scview.api.v1 import atac as atac_api
 from scview.api.v1 import saved_scores as saved_scores_api
 from scview.config import Settings
+from scview.core import activity_registry
 from scview.core import atac, atac_chromvar as cv, atac_motifs as am, genome_seq, modality_store, results_store, tf_motifs, wnn
 from scview.core.dataset_manager import DatasetManager
 from scview.core.gene_annotation import AnnotationError, canonical_genome
@@ -219,15 +220,24 @@ async def scan(
         ready = await asyncio.to_thread(am.load_table, dm.data_dir, genome, key)
         if ready is None:
             run_key = f"motif-scan:{key}"
+            existing = am.current_build(key)
+            # The scan goes on when the client goes away: said in GET /activity until it ends.
+            leave = activity_registry.enter(dataset_id, "motif_scan") if existing is None else None
 
             def end() -> None:
                 dm.release_run(run_key)
+                if leave is not None:
+                    leave()
 
-            existing = am.current_build(key)
-            if existing is None:
-                dm.reserve_run(run_key, need)
-            build = am.start_build(dm.data_dir, genome, key, path, genome_auto=settings.GENOME_AUTO_DOWNLOAD,
-                                   jaspar_auto=settings.TF_MOTIFS_AUTO_DOWNLOAD, on_end=None if existing else end)
+            try:
+                if existing is None:
+                    dm.reserve_run(run_key, need)
+                build = am.start_build(dm.data_dir, genome, key, path, genome_auto=settings.GENOME_AUTO_DOWNLOAD,
+                                       jaspar_auto=settings.TF_MOTIFS_AUTO_DOWNLOAD, on_end=None if existing else end)
+            except BaseException:
+                if leave is not None:
+                    leave()
+                raise
             yield _sse("start", {"genome": genome, "n_peaks": peaks.n_peaks, "estimate_seconds": round(am.estimate_scan_seconds(peaks.n_bases)),
                                  "estimate_bytes": need, "joined": existing is not None})
             sent = 0

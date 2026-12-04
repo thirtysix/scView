@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from scview.core import activity_registry
 from scview.core import batch_compare as bc
 from scview.core.dataset_manager import DatasetManager
 from scview.core.large_mode import LargeDatasetError
@@ -140,7 +141,7 @@ async def compare_stream(
                 finish()
 
     return StreamingResponse(
-        keepalive(events()),
+        keepalive(activity_registry.tracked(dataset_id, "batch_compare", events())),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

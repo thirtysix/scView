@@ -18,7 +18,7 @@ API = "/api/v1"
 async def test_activity_names_the_run_and_its_step_and_an_edit(client, dataset_manager, monkeypatch):
     url = f"{API}/datasets/held/activity"
     r = await client.get(url)  # no such dataset: nothing holds it, and nothing is opened
-    assert r.status_code == 200 and r.json() == {"dataset_id": "held", "run": None, "edit": False}
+    assert r.status_code == 200 and r.json() == {"dataset_id": "held", "run": None, "edit": False, "compute": []}
 
     dataset_manager.mark_busy("held")  # a run claimed it, before its first step
     assert (await client.get(url)).json()["run"] == {"step": None, "cancelling": False}

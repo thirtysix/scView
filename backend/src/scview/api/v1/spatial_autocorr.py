@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from scview.core import results_store, working_copy
+from scview.core import activity_registry, results_store, working_copy
 from scview.core import spatial_autocorr as sa
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, save_edit, uns_snapshot
@@ -203,7 +203,7 @@ async def run_autocorr_stream(
             logger.error("Moran's I stream failed for %s: %s", dataset_id, e, exc_info=True)
             yield _sse("error", {"error": f"Could not compute spatially variable genes: {e!s}"})
 
-    return StreamingResponse(keepalive(events()), media_type="text/event-stream",
+    return StreamingResponse(keepalive(activity_registry.tracked(dataset_id, "spatial_autocorr", events())), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
