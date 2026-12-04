@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.92.0] - 2026-12-04
+
 Tumour data and large datasets opened from disk: fixes from re-analysing a public breast-cancer atlas (100,064
 cells, 26 tumours) at a 6 GB memory limit.
 
