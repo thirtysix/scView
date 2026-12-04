@@ -29,7 +29,7 @@ from scview.core import large_mode
 from scview.core import preflight
 from scview.core import working_copy
 from scview.core.dataset_manager import DatasetManager
-from scview.core.obs_writes import dataset_edit, uns_snapshot, write_derived
+from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.core.run_watchdog import RunControl, RunWatchdog
 from scview.core.sse import keepalive
 from scview.dependencies import get_dataset_manager
@@ -125,13 +125,16 @@ async def _save(dm: DatasetManager, dataset_id: str, plan: cnv.CnvPlan, res: cnv
             raise cnv.CnvError("The dataset's cells changed while copy number ran (a pipeline run or a "
                                "filter); nothing was saved. Run it again.")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await working_copy.make_room(dm, dataset_id, adaptor)
+        # The result goes to obs, obsm and uns only: a backed dataset is not read in, its
+        # matrices are copied as they are (``edit_room(labels_only=True)``). Read in, the
+        # 100,064 x 28,523 QA dataset took a 6 GB backend from 2.7 to 5.4 GB at the save.
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
 
         def work() -> dict[str, Any]:
-            data = working_copy.in_memory(adaptor)
+            data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
             out = cnv.save(data, plan, res, resources=resources, fingerprint=fingerprint)
-            write_derived(data, output_path, adaptor.h5ad_path, before, obsm_keys=(cnv.OBSM_KEY,))
+            save_edit(adaptor, data, output_path, before, obsm_keys=(cnv.OBSM_KEY,))
             return out
 
         try:
