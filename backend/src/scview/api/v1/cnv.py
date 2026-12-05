@@ -75,14 +75,13 @@ def _defaults() -> dict[str, Any]:
             "min_ref_cells": cnv.MIN_REF_CELLS, "high_ratio": cnv.HIGH_RATIO}
 
 
-def _estimate(n_cells: int, n_genes: int | None, window: int, step: int) -> dict[str, Any]:
-    n_genes = int(n_genes or 0)
-    n_windows = max(1, n_genes // step)
-    need = preflight.cnv_need(n_cells, n_genes, n_windows)
+def _estimate(adata) -> dict[str, Any]:
+    """The default settings' estimate (``cnv.need_estimate``: what a run with them reserves)."""
+    est = cnv.need_estimate(adata)
     avail = preflight.available_memory()
-    return {"need_bytes": need, "available_bytes": avail.available_bytes,
-            "level": preflight.memory_level(need, avail.available_bytes),
-            "seconds": cnv.estimate_seconds(n_cells, n_genes, n_windows)}
+    return {"need_bytes": est["need_bytes"], "available_bytes": avail.available_bytes,
+            "level": preflight.memory_level(est["need_bytes"], avail.available_bytes),
+            "seconds": est["seconds"], "n_genes": est["n_genes"], "n_windows": est["n_windows"]}
 
 
 @router.get("/datasets/{dataset_id}/cnv")
@@ -107,8 +106,10 @@ async def get_cnv(
         out = {**cnv.summary(adata, groupby or None), "runnable": runnable, "defaults": _defaults(),
                "n_cells_total": int(adata.n_obs)}
         if runnable["ok"]:
-            out["estimate"] = _estimate(adata.n_obs, runnable["n_placed"], cnv.DEFAULT_WINDOW,
-                                        cnv.DEFAULT_STEP)
+            try:
+                out["estimate"] = _estimate(adata)
+            except cnv.CnvError as exc:  # too few genes kept: said as not runnable
+                out["runnable"] = runnable = {**runnable, "ok": False, "reason": str(exc)}
         return out
 
     out = await asyncio.to_thread(work)
@@ -164,17 +165,24 @@ async def run_cnv(
     if dataset_id in _running:
         raise HTTPException(status_code=409, detail="Copy number is already running on this dataset.")
     adata = adaptor.adata
+
+    def planned(adata) -> tuple[cnv.CnvPlan, int]:
+        plan = cnv.plan(adata, body.reference_column, body.reference_groups, window=body.window,
+                        step=body.step, exclude=body.exclude_chromosomes, min_frac=body.min_frac,
+                        threshold=body.threshold, genome=body.genome)
+        # The card's estimate for these settings (``cnv.need_estimate``), not one of its own.
+        need = cnv.need_estimate(adata, window=body.window, step=body.step,
+                                 exclude=body.exclude_chromosomes, min_frac=body.min_frac,
+                                 genome=body.genome)["need_bytes"]
+        return plan, need
+
     try:
-        plan = await asyncio.to_thread(
-            cnv.plan, adata, body.reference_column, body.reference_groups, window=body.window,
-            step=body.step, exclude=body.exclude_chromosomes, min_frac=body.min_frac,
-            threshold=body.threshold, genome=body.genome)
+        plan, need = await asyncio.to_thread(planned, adata)
     except cnv.CnvError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     fingerprint = await asyncio.to_thread(adaptor.cells_fingerprint)
     del adata, adaptor
     # Its estimate is reserved here (a 507 before the stream) and held while it runs.
-    need = preflight.cnv_need(plan.n_cells, len(plan.genes), int(plan.W.shape[1]))
     what = working_copy.subject(dm, dataset_id, need, "Copy number inference")
     await dm.reserve(dataset_id, need, what=what, strict=True)
 

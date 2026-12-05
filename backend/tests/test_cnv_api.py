@@ -113,3 +113,26 @@ async def test_a_backed_dataset_s_result_is_saved_without_reading_it_in(client, 
     saved = ad.read_h5ad(adaptor.h5ad_path)
     dense = getattr(saved.X, "toarray", lambda: saved.X)()
     assert np.array_equal(dense, getattr(a.X, "toarray", lambda: a.X)())  # the matrix copied as it was
+
+
+async def test_the_card_shows_the_estimate_the_run_reserves(client, dataset_manager, monkeypatch):
+    # QA round 11: the card counted every placed gene (4.29 GB), the run its kept genes and
+    # their windows (1.5 GB): two numbers for one run. Both now come from cnv.need_estimate.
+    a = _tumour()
+    did = _register(dataset_manager, a, "cn_est")
+    est = (await client.get(f"{API}/datasets/{did}/cnv")).json()["estimate"]
+    asked = []
+    real = dataset_manager.reserve
+
+    async def spy(dataset_id, need, *args, **kw):
+        if str(kw.get("what", "")).startswith("Copy number"):
+            asked.append(need)
+        return await real(dataset_id, need, *args, **kw)
+
+    monkeypatch.setattr(dataset_manager, "reserve", spy)
+    r = await client.post(f"{API}/datasets/{did}/cnv/run",
+                          json={"reference_column": "cell_type", "reference_groups": ["T", "B"]})
+    assert r.status_code == 200, r.text
+    start = _events(r.text)[0][1]
+    assert asked == [est["need_bytes"]]
+    assert est["n_windows"] == start["n_windows"] and est["n_genes"] == start["n_genes"]

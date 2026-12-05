@@ -448,3 +448,30 @@ def test_a_counts_layer_holding_log_values_is_flagged():
     assert "Caution: the counts layer held log values" in cnv.grounding_lines(b)[0][1]
     a.layers["counts"] = sp.csr_matrix(np.round(a.raw.X.toarray() * 3))  # integers: real counts
     assert cnv.log_counts_layer(a) is None
+
+
+def test_the_sampled_detection_is_exact_on_small_data_and_close_on_large():
+    rng = np.random.default_rng(3)
+    p = rng.uniform(0.0, 0.2, 300)
+    small = sp.csr_matrix((rng.random((4000, 300)) < p).astype(np.float32))
+    src = cnv.Source(small, pd.Index([f"g{i}" for i in range(300)]), "log", "x")
+    assert np.array_equal(cnv.sampled_detection(src), cnv.detected_fraction(src))
+    big = sp.csr_matrix((rng.random((60_000, 300)) < p).astype(np.float32))
+    src = cnv.Source(big, src.names, "log", "x")
+    got = cnv.sampled_detection(src)
+    assert np.abs(got - cnv.detected_fraction(src)).max() < 0.02
+    assert np.array_equal(got, cnv.sampled_detection(src))  # the same sample every time
+    dense = cnv.Source(big.toarray(), src.names, "log", "x")
+    assert np.array_equal(cnv.sampled_detection(dense), got)
+
+
+@pytest.mark.parametrize("compiled, measured_mib", [(True, 1659), (False, 1987)])
+def test_preflight_need_covers_a_measured_large_run(monkeypatch, compiled, measured_mib):
+    # QA round 11 liver, 89,637 cells, 12,890 genes kept, 1,072 windows: anon rise of a re-run
+    # (numba compiled) and of a fresh backend's first run. The old estimate said 1,480 MiB.
+    from scview.core import numba_warm
+
+    monkeypatch.setattr(numba_warm, "graph_compiled", lambda: compiled)
+    monkeypatch.setattr(numba_warm, "search_metrics", lambda: {"euclidean"} if compiled else set())
+    need = preflight.cnv_need(89_637, 12_890, 1_072) / 2**20
+    assert measured_mib <= need <= measured_mib * 1.25
