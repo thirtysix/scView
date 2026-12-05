@@ -225,6 +225,18 @@ async def set_category_order(
     return {"column": column, "order": order}
 
 
+def _check_rename(adaptor, column: str, old: str) -> None:
+    """404 when ``column`` or its category ``old`` is missing, from obs alone (a backed
+    dataset's obs is in memory). The worker checks again after the read-in."""
+    obs = adaptor.adata.obs
+    if column not in obs.columns:
+        raise HTTPException(status_code=404, detail=f"Column '{column}' not found.")
+    col = obs[column]
+    cats = col.cat.categories if col.dtype.name == "category" else pd.unique(col.dropna().astype(str))
+    if old not in set(map(str, cats)):
+        raise HTTPException(status_code=404, detail=f"'{old}' is not a category of '{column}'.")
+
+
 def _rename_is_labels_only(adaptor, column: str, old: str, new: str) -> bool:
     """Whether this rename changes obs and uns alone, so a dataset on disk need not be read
     in: a new name for one category. A merge of two categories works its markers out again,
@@ -283,6 +295,9 @@ async def rename_obs_category(
         if adaptor is None:
             raise HTTPException(status_code=404, detail="Dataset not found.")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
+        # Checked on the tables before anything is read in: a missing label is a 404, not a
+        # merge that reads a backed dataset in first (QA round 11: 5.6 GB of 6 for a 404).
+        _check_rename(adaptor, column, body.old)
         light = _rename_is_labels_only(adaptor, column, body.old, new)
         backed = await edit_room(dm, dataset_id, adaptor, labels_only=light)
 

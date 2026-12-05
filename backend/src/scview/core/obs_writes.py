@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import os
+import traceback
 import weakref
 
 from scview.core.uns_keys import markers_key
@@ -119,6 +120,15 @@ async def dataset_edit(dataset_id: str):
 
     try:
         yield edit
+    except BaseException as exc:
+        # The error's traceback holds the finished frames it passed through, the worker's
+        # among them, and with them the copy a backed dataset's read-in made (``adata`` as a
+        # local). The edit's end gives that memory back and lets its hold go while the error
+        # still propagates: unless those frames are cleared, the collection frees nothing and
+        # the hold ends with the copy alive (QA round 11: 5.6 GB of 6 kept, next load
+        # OOM-killed).
+        clear_frames(exc)
+        raise
     finally:
         running = [t for t in edit.tasks if not t.done()]
         if not running:
@@ -134,6 +144,19 @@ async def dataset_edit(dataset_id: str):
 
             for t in running:
                 t.add_done_callback(_done)
+
+
+def clear_frames(exc: BaseException) -> None:
+    """Clear the locals of the finished frames in ``exc``'s tracebacks (its cause and
+    context too). Frames still running (the route's, this generator's) are left as they are."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        try:
+            traceback.clear_frames(exc.__traceback__)
+        except Exception:  # noqa: BLE001 - never turn the edit's own error into another
+            pass
+        exc = exc.__cause__ or exc.__context__
 
 
 def current_edit(dataset_id: str) -> DatasetEdit | None:
