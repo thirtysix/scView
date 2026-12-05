@@ -18,6 +18,8 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-24.04
+    # A hung test otherwise holds the runner for GitHub's default 6 hours (green runs take 8-14 min).
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: backend
