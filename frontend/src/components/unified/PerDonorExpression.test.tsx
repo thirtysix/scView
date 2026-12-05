@@ -84,6 +84,13 @@ describe("PerDonorExpression", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Fewer than 3 donors (CTRL: 2)");
   });
 
+  it("shows the technology caution the backend gives (QA round 11, aliased assay)", async () => {
+    const w = "'assay' lines up with the compared groups ('5p v1' only in CTRL; '5p v2' only in STIM).";
+    getPerDonorExpression.mockResolvedValue({ ...RESULT, technology_warnings: [w] });
+    render(<PerDonorExpression datasetId="kang" gene="ISG15" groupColumn="cluster" />);
+    expect((await screen.findByTestId("perdonor-technology-caution")).textContent).toBe(w);
+  });
+
   it("says a donor column is needed when the dataset has none (paul15)", async () => {
     getPerDonorExpression.mockResolvedValue({
       ...RESULT, sample_key: null, sample_key_detected: false, condition_key: null, points: [],

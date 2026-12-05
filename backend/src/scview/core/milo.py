@@ -57,7 +57,7 @@ import scipy.sparse as sp
 
 from scview.core import results_store
 from scview.core.composition import MIN_CELLS_PER_SAMPLE, MIN_SAMPLES, _labels, _order
-from scview.core.confounding import check, for_comparison
+from scview.core.confounding import check, for_comparison, technology_warnings
 
 logger = logging.getLogger(__name__)
 
@@ -569,7 +569,8 @@ def plan(adata, condition_key: str, sample_key: str | None, *,
     if X.shape[0] - X.shape[1] < 1:
         raise MiloError("Too few samples for the design: no residual degrees of freedom.")
 
-    warnings = design_warnings(adata, condition_key, keep, batch_key)
+    warnings = design_warnings(adata, condition_key, keep, batch_key, sample_key=sample_key,
+                               covariates=covariates)
     outside = outside_note(cond, chosen, condition_key)
     if outside:
         warnings.append(outside)
@@ -619,7 +620,8 @@ def design_matrix(s_cond: np.ndarray, chosen: list[str], donors: np.ndarray | No
 
 
 def design_warnings(adata, condition_key: str, keep: np.ndarray,
-                    batch_key: str | None) -> list[str]:
+                    batch_key: str | None, *, sample_key: str | None = None,
+                    covariates: list[str] | tuple = ()) -> list[str]:
     """Where the design, not the test, limits what a neighbourhood shift means."""
     obs = adata.obs
     out: list[str] = []
@@ -628,6 +630,13 @@ def design_warnings(adata, condition_key: str, keep: np.ndarray,
     if hit is not None:
         out.append(f"{hit.message} A difference in abundance is then also a difference between "
                    "batches (capture, dissociation, sequencing run).")
+    # A technology that lines up with the conditions, or is on one side only (as composition).
+    cond = obs[condition_key].astype(str).where(obs[condition_key].notna()).to_numpy()
+    keep = np.asarray(keep, bool)
+    levels = pd.unique(cond[keep & pd.notna(cond)])
+    out += technology_warnings(obs, {str(lv): keep & (cond == lv) for lv in levels},
+                               skip=[c for c in (condition_key, sample_key) if c], sample_key=sample_key,
+                               what="composition", covariates=covariates)
     if batch_key and batch_key in obs.columns:
         same = batch_key == condition_key
         if same or check(obs, batch_key, condition_key, keep) is not None:
