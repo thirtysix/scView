@@ -42,6 +42,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import large_layout, large_mode, uns_keys
+from scview.core.replicates import is_attribute_column
 
 # CELLxGENE Discover dataset schema the readiness report follows:
 # https://github.com/chanzuckerberg/single-cell-curation/blob/main/schema/5.3.0/schema.md
@@ -683,7 +684,7 @@ def readiness(p: Plan, species: str | None = None, title: str | None = None,
     if "donor_id" in obs.columns:
         items.append(_item("donor_id", "donor id", "ok", f"{obs['donor_id'].nunique():,} donors."))
     else:
-        hints = [c for c in obs.columns if _DONOR_HINTS.search(str(c))]
+        hints = [c for c in obs.columns if _DONOR_HINTS.search(str(c)) and not is_attribute_column(str(c))]
         hint = f" Column(s) {', '.join(repr(c) for c in hints[:3])} may hold it." if hints else ""
         items.append(_item("donor_id", "donor id", "missing", "Not in the cell metadata." + hint))
     if "is_primary_data" in obs.columns:

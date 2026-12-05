@@ -26,6 +26,9 @@ export interface PerDonorExpression {
   /** The donor-group samples left out for too few cells (first 100; absent from older servers). */
   dropped?: { group: string; condition: string; sample: string; n_cells: number }[];
   warnings: string[];
+  /** A technology that lines up with the tested conditions, or a value on one side only
+   *  (backend core/confounding.py technology_warnings, as DE gives them). */
+  technology_warnings?: string[];
   /** e.g. why 'Unassigned' is left out of the tests (absent from older servers). */
   notes?: string[];
   /** The two levels the tests compare, reference first; null: none (one level, or more than

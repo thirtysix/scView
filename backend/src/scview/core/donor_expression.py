@@ -41,6 +41,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import paired_design
+from scview.core.confounding import technology_warnings
 from scview.core.replicates import donor_candidates, pick_donor
 
 Method = Literal["mean", "cpm"]
@@ -269,6 +270,7 @@ def per_donor_expression(
         "source": None, "layer": layer,
         "min_cells": MIN_CELLS, "groups": [], "conditions": [], "points": [],
         "n_donors": {}, "n_dropped": 0, "dropped": [], "warnings": [], "notes": [],
+        "technology_warnings": [],
         "message": None, "tested_conditions": None, "reference": None, "difference": None,
         "design": {"paired": False, "n_pairs": 0, "conditions": []}, "paired_tests": {},
         "unpaired_tests": {},
@@ -357,6 +359,13 @@ def per_donor_expression(
             out["paired_tests"] = paired_design.group_paired_tests(points, tested, group_order)
         else:  # different donors in each: rank-sum + Welch on donor values
             out["unpaired_tests"] = paired_design.group_unpaired_tests(points, tested, group_order)
+        # A technology that lines up with the tested conditions, or is on one side only
+        # (core/confounding.py), under the name DE gives it.
+        cond_all = cond.to_numpy()
+        out["technology_warnings"] = technology_warnings(
+            obs, {k: keep & (cond_all == k) for k in tested},
+            skip=[x for x in (group_key, sample_key, condition_key) if x],
+            sample_key=sample_key, what="per_donor")
     # Of the tested conditions only: QA round 7 asked CD vs UC and was warned "normal: 0".
     few = {k: n for k, n in out["n_donors"].items() if n < FEW_DONORS and (not tested or k in tested)}
     if few:

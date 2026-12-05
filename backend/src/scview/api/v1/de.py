@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -31,7 +32,7 @@ from scview.dependencies import get_dataset_manager
 from scview.core import activity_registry
 from scview.core import de_composition, de_methods, de_prefilter, de_results, transcriptome_size
 from scview.core import large_mode, memory_budget, preflight, selection_facts, working_copy
-from scview.core.confounding import for_comparison, one_sided_levels, recorded_batch_key
+from scview.core.confounding import for_comparison, recorded_batch_key, technology_warnings
 from scview.core.replicates import (
     donor_candidates, few_cell_donors, few_donors, on_both_sides, paired_subset, partly_paired, pick_donor,
     repeated_donors,
@@ -409,17 +410,19 @@ def _sex_adjusted(sex: dict, obs, body: _CompareScope) -> dict:
         "only: read XIST and Y-chromosome genes with care.")}
 
 
-def _one_sided(obs, body: _CompareScope, mask_a, mask_b, key: str | None, extra) -> list[str]:
-    """The cell-level test's technology / batch values found on one side only, as warnings
-    (core/confounding.py one_sided_levels); a confounded batch is already ``confounding``."""
+def _one_sided(obs, body: _CompareScope, mask_a, mask_b, key: str | None, extra,
+               what: str = "de", covariates: Sequence[str] = ()) -> list[str]:
+    """The test's technology / batch cautions (core/confounding.py technology_warnings): a
+    technology that lines up with the sides, then values found on one side only; a
+    confounded batch is already ``confounding``. ``what`` "pseudobulk" for the donor test."""
     try:
-        hits = one_sided_levels(
+        return technology_warnings(
             obs, {str(body.group_a): mask_a, str(body.group_b): mask_b},
-            skip=[c for c in (body.split_by, body.within_column) if c], sample_key=key, extra=extra)
+            skip=[c for c in (body.split_by, body.within_column) if c], sample_key=key, extra=extra,
+            what=what, covariates=covariates)
     except Exception as e:  # noqa: BLE001 - a caution, never the reason DE fails
         logger.warning("Technology check of a DE comparison failed: %s", e)
         return []
-    return [h["message"] for h in hits]
 
 
 def _replicate_guard(obs, mask_a, mask_b, key: str | None) -> dict:
@@ -922,6 +925,8 @@ async def differential_expression_compare(
     if body.method == "pseudobulk":
         resp = await _pseudobulk_compare(adata, body, mask_a, mask_b, dataset_id, adaptor, dm)
         resp.confounding = confounding
+        resp.technology_warnings = _one_sided(obs, body, mask_a, mask_b, resp.replicate_key, extra,
+                                              "pseudobulk", resp.covariates)
         resp.composition = composition
         resp.sex = sex
         return resp
