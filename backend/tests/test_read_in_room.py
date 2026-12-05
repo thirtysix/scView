@@ -2,20 +2,22 @@
 
 QA round 11 (89,637 x 32,596 at 6 GB): one marker request read the backed dataset in and it
 stayed in memory (4.9 of 6 GB); copy number was then refused "raise the memory limit" although
-putting that copy back on its file made the room, and nothing could close the dataset.
+putting that copy back on its file made the room, and nothing could close the dataset. A merge
+by rename was refused "wait for it to finish" with nothing running: the merge's own read-in.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
 from mcp import Client
 
 from scview.core import memory_budget, preflight, working_copy
-from scview.core.dataset_manager import DatasetMemoryError
+from scview.core.dataset_manager import DatasetMemoryError, RunMemoryError
 from scview.core.obs_writes import dataset_edit
 from scview.mcp.server import SERVER
 from tests.test_working_copy import API, GB, _register, backed  # noqa: F401 - the fixture
@@ -113,6 +115,46 @@ async def test_a_copy_a_request_is_reading_is_never_put_back(dataset_manager, ba
         async with working_copy.reading(dataset_manager, did, int(1.5 * GB), "Scoring"):
             pass
     assert not (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+
+
+# -- a request's own read-in is part of its need, never something to wait for ----------------
+
+
+async def test_a_merge_s_own_read_in_is_said_as_its_need(dataset_manager, backed, monkeypatch):
+    # The merge holds its read-in (make_room), then asks for its markers: refused "needs 4.1 GB
+    # more ... wait for it to finish" with nothing running, after 10 s of waiting (QA round 11).
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    _budget(monkeypatch, 6, 1.6)  # 4.4 GB free
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: int(4.1 * GB))
+    t = time.monotonic()
+    async with dataset_edit(did):
+        assert await working_copy.make_room(dataset_manager, did, adaptor) is True
+        with pytest.raises(DatasetMemoryError) as e:
+            async with working_copy.reading(dataset_manager, did, int(0.4 * GB),
+                                            "Marker genes for 'grp' after the merge"):
+                pass
+    assert time.monotonic() - t < 5  # nothing to wait for
+    text = str(e.value)
+    assert not isinstance(e.value, RunMemoryError) and "wait for it" not in text
+    assert "after the merge needs about 4.5 GB at its peak; scView has 4.4 GB free" in text
+    assert "Most of that is reading the dataset into memory (4.1 GB)" in text
+
+
+async def test_another_request_s_read_in_is_still_one_to_wait_for(dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    other = _register(Path(dataset_manager.data_dir), "other")
+    _budget(monkeypatch, 6, 1.6)
+    monkeypatch.setattr("scview.core.dataset_manager.REFUSAL_WAIT_SECONDS", 0)
+    async def elsewhere():  # another request's task holds it
+        return dataset_manager.hold_read(other, int(4.1 * GB), "Reading other into memory")
+
+    release = await asyncio.create_task(elsewhere())
+    try:
+        with pytest.raises(RunMemoryError, match="wait for it to finish"):
+            await dataset_manager.reserve(did, int(0.4 * GB), what="Marker genes", strict=True)
+    finally:
+        release()
 
 
 # -- closing a dataset -------------------------------------------------------------------------

@@ -98,6 +98,20 @@ def _gb_pair(need: int, available: int) -> tuple[str, str]:
     return a, b
 
 
+def _current_task() -> object:
+    """The asyncio task running now, or None outside one (a worker thread)."""
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def _own(r: "RunReservation", dataset_id: str | None) -> bool:
+    """Whether ``r`` is a read of ``dataset_id`` held by the request asking now
+    (``RunReservation.owner``): a merge's read-in, asked about by the merge's markers."""
+    return r.owner is not None and r.dataset_id == dataset_id and r.owner is _current_task()
+
+
 def read_in_bytes(adaptor: AnnDataAdaptor) -> int:
     """Memory an adaptor's dataset takes read into memory: its file's matrices, as
     ``working_copy.copy_bytes`` estimates them for the same file opened backed."""
@@ -187,6 +201,10 @@ class RunReservation:
     waiting: bool = False
     # A run on a dataset not in the library yet (a joint embedding): its name in sentences.
     name: str = ""
+    # A request's read: the asyncio task that holds it (``hold_read``). Its own growth to come
+    # is counted against its later asks on the same dataset, but never named as work to wait
+    # for (``_own``).
+    owner: object = None
 
     def outstanding(self, used_now: int) -> int:
         """Bytes the run is still expected to grow by from ``used_now``."""
@@ -476,7 +494,7 @@ class DatasetManager:
         self._runs.pop(dataset_id, None)
         self._run_ended_at = time.monotonic()
 
-    def _may_free_soon(self) -> bool:
+    def _may_free_soon(self, keep: str | None = None) -> bool:
         """Whether memory may come free by itself within ``REFUSAL_WAIT_SECONDS``: a run is
         running or ended that recently (its copy is let go a moment after), a request's read is
         held, or a read's memory is being given back (``working_copy._releasing``). Otherwise a
@@ -484,7 +502,8 @@ class DatasetManager:
         an idle backend refused after the full wait, 14.5 s)."""
         from scview.core import working_copy
 
-        return bool(self._runs or self._busy or self._reads or working_copy._releasing
+        others = any(not _own(r, keep) for r in list(self._reads.values()))
+        return bool(self._runs or self._busy or others or working_copy._releasing
                     or time.monotonic() - self._run_ended_at < REFUSAL_WAIT_SECONDS)
 
     def run_reservations(self) -> dict[str, RunReservation]:
@@ -503,7 +522,7 @@ class DatasetManager:
         self._reading.update(ids)
         if need > 0 and used is not None:
             self._reads[token] = RunReservation(ids[0], used + self.outstanding(used), int(need),
-                                                label=label)
+                                                label=label, owner=_current_task())
         released = False
 
         def release() -> None:
@@ -545,30 +564,40 @@ class DatasetManager:
             r.waiting = bool(waiting)
 
     def _run_holding(self, keep: str, need: int, free: int | None) -> tuple[RunReservation, int, int] | None:
-        """When ``need`` bytes are refused only because of the running runs' and reads'
-        outstanding growth: (the reservation growing most, its outstanding bytes, bytes
-        free now); None when the need would not fit even without them."""
+        """When ``need`` bytes are refused only because of the running runs' and other
+        requests' reads' outstanding growth: (the reservation growing most, its outstanding
+        bytes, bytes free now); None when the need would not fit even without them. The
+        asking request's own reads (``_own``) are not among them: nothing to wait for."""
         from scview.core import preflight
 
         budget = memory_budget.read_budget()
         if free is None or budget.limit_bytes is None or budget.used_bytes is None:
             return None
         used = budget.used_bytes
-        held = self.outstanding(used, keep)
+        others = ([r for d, r in self._runs.items() if d != keep]
+                  + [r for r in list(self._reads.values()) if not _own(r, keep)])
+        held = sum(r.outstanding(used) for r in others)
         if held <= 0 or need * (1 - preflight.ERROR_BAND) > free + held:
             return None
-        others = [r for d, r in self._runs.items() if d != keep] + list(self._reads.values())
         r = max(others, key=lambda x: x.outstanding(used))
         return r, r.outstanding(used), max(0, budget.limit_bytes - used)
 
-    def _reads_hold(self, need: float, free: int | None) -> bool:
+    def _reads_hold(self, need: float, free: int | None, keep: str | None = None) -> bool:
         """Whether ``need`` (bytes, its error band applied) fits once the growth other
         requests' reads still hold (``hold_read``) is over: it is refused only for them."""
         used = memory_budget.read_budget().used_bytes
         if free is None or used is None:
             return False
-        reads = sum(r.outstanding(used) for r in list(self._reads.values()))
+        reads = sum(r.outstanding(used) for r in list(self._reads.values()) if not _own(r, keep))
         return reads > 0 and need <= free + reads
+
+    def _own_growth(self, dataset_id: str) -> int:
+        """Bytes the asking request's own reads of ``dataset_id`` (``_own``: a merge's read-in,
+        held by ``working_copy.make_room``) are still expected to grow by: part of its need."""
+        used = memory_budget.read_budget().used_bytes
+        if used is None:
+            return 0
+        return sum(r.outstanding(used) for r in list(self._reads.values()) if _own(r, dataset_id))
 
     def _run_name(self, r: RunReservation) -> str:
         return r.name or self.dataset_name(r.dataset_id)
@@ -683,9 +712,9 @@ class DatasetManager:
             if (err := run_refusal(free)) is not None:
                 raise err
             if i >= REFUSAL_WAIT_SECONDS and (i >= REFUSAL_WAIT_SECONDS + read_wait
-                                              or not self._reads_hold(need * (1 - band), free)):
+                                              or not self._reads_hold(need * (1 - band), free, dataset_id)):
                 break
-            if i == 0 and not self._may_free_soon():
+            if i == 0 and not self._may_free_soon(dataset_id):
                 break
             if i == 0:
                 logger.info("%s (%s) needs about %.1f GB; %.1f GB free: waiting up to %d s for the "
@@ -699,9 +728,12 @@ class DatasetManager:
             if (err := run_refusal(free, last=True)) is not None:
                 raise err
             limit = memory_budget.read_budget().limit_bytes
-            if put_back := await self._put_back_for(dataset_id, need * (1 - band), free):
+            # The request's own read still to come (a merge's read-in, then its markers) is
+            # part of what it needs, said as such: never "wait for it to finish" (QA round 11).
+            own = self._own_growth(dataset_id)
+            if own <= 0 and (put_back := await self._put_back_for(dataset_id, need * (1 - band), free)):
                 raise DatasetMemoryError(dataset_id, need, max(0, free), limit, what, put_back=put_back)
-            raise DatasetMemoryError(dataset_id, need, max(0, free), limit, what)
+            raise DatasetMemoryError(dataset_id, need + own, max(0, free) + own, limit, what, read_in=own)
 
     def get_dataset(self, dataset_id: str) -> AnnDataAdaptor | None:
         return self._handed(self._datasets.get(dataset_id))

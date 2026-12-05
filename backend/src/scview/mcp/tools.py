@@ -1397,7 +1397,7 @@ async def rename_category(
     it into another value when the new name exists already, as the UI's legend rename does. Saved
     with the dataset (the original upload untouched); label qualifiers, ontology ids, colours and order follow.
     A merge works the column's markers out again (it reads the matrix: on a backed dataset that
-    needs the memory get_dataset's storage says)."""
+    needs get_dataset's storage read_in_gb plus the markers' own memory, together)."""
     before = (await _obs_values(dataset_id, column)).value_counts()
     if old not in before.index:
         shown = ", ".join(map(str, list(before.index)[:40]))
