@@ -300,7 +300,8 @@ def aliased_columns(obs: pd.DataFrame, sides: dict[str, np.ndarray], *,
     sub = obs.loc[keep]
     side = pd.Series(side_of[keep], index=sub.index)
     named = [str(c) for c in obs.columns if TECH_RE.search(str(c)) or PROTOCOL_RE.search(str(c))]
-    named.sort(key=lambda c: c.endswith("_ontology_term_id"))  # the readable name first
+    # The technology leads the warning, then the protocol; a readable name before its term id.
+    named.sort(key=lambda c: (c.endswith("_ontology_term_id"), not TECH_RE.search(c)))
     out: list[dict] = []
     for col in dict.fromkeys([*extra, *named]):
         if col not in obs.columns or col in skip:

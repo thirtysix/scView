@@ -33,6 +33,9 @@ def _liver(a):
     a.obs["suspension_derivation_process"] = pd.Categorical(
         np.where(psc, "enzymatic dissociation,mechanical dissociation", "enzymatic dissociation"))
     a.obs["sequencing_platform"] = pd.Categorical(np.where(psc, "unknown", "Illumina HiSeq 2500"))
+    # Listed first in CELLxGENE files: the technology still leads the warning.
+    a.obs["donor_living_at_sample_collection"] = pd.Categorical(np.where(psc, "True", "False"))
+    a.obs = a.obs[["donor_living_at_sample_collection", *a.obs.columns[:-1]]]
     return a
 
 
@@ -44,12 +47,14 @@ def test_aliased_columns_and_one_message():
     a = _liver(_counts(PSC, NORMAL, seed=3))
     hits = aliased_columns(a.obs, _sides(a.obs), skip=["cond"])
     # The term-id twin is not said twice; an 'unknown' platform on one side says nothing.
-    assert [h["column"] for h in hits] == ["assay", "suspension_derivation_process"]
+    assert [h["column"] for h in hits] == ["assay", "donor_living_at_sample_collection",
+                                           "suspension_derivation_process"]
     assert hits[0]["values"] == {"A": ["10x 5' v2"], "B": ["10x 5' v1"]}
     w = technology_warnings(a.obs, _sides(a.obs), skip=["cond"], sample_key="donor")
     assert len(w) == 1
     assert w[0].startswith("'assay' lines up with the compared groups ('10x 5' v2' only in A; "
-                           "'10x 5' v1' only in B), and so does 'suspension_derivation_process'.")
+                           "'10x 5' v1' only in B), and so do 'donor_living_at_sample_collection' and "
+                           "'suspension_derivation_process'.")
     assert "cannot separate" in w[0]
     assert "Add 'assay' as a covariate" not in w[0] and "leave those samples out" not in w[0]
 
