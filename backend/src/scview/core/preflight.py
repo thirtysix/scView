@@ -3534,20 +3534,30 @@ def label_transfer_need(ref: Header, query: Header, *, method: str, ref_open: bo
 CNV_BLOCK_BYTES = 14  # per cell x gene of a block: log values, the difference, masks, a float64 copy
 # Measured on maynard2020_3k (3,000 cells, 23,182 genes, 2,099 windows): 411 MiB above
 # the open dataset at the peak; estimated 449 MiB.
-CNV_CLUSTER_BYTES = 10  # per cell x window: the sparse float64 copy PCA reads (about half non-zero)
+CNV_CLUSTER_BYTES = 2  # per cell x window: the denoised sparse float64 copy PCA reads (1.7 measured)
+# The Leiden child (core/leiden.py) runs while the parent holds the profile and that copy. QA round
+# 11 liver (89,637 cells, 12,890 genes kept, 1,072 windows, backed, 6 GB, 2 CPUs): anon rose 1,987
+# MiB in a fresh backend and 1,659 MiB on a re-run (numba compiled), the child alone 936 MiB; the
+# old estimate (no child, half the copy non-zero) said 1,480 MiB. Now 1,710 MiB warm, and cold
+# 2,360 with ``numba_warm.library_bytes`` (the neighbour graph's compile; it rose 328 MiB here).
+CNV_LEIDEN_FIXED = 60 * MiB
+CNV_LEIDEN_PER_CELL = 10_500
 CNV_FIXED = 100 * MiB
 
 
 def cnv_need(n_cells: int, n_genes: int, n_windows: int) -> int:
     """Peak memory of a copy-number run beyond the open dataset: its result (cells x
     windows, float32) plus the larger of one block of cells (dense, every positioned
-    gene) and the copy the CNV clustering reads."""
+    gene) and the clustering (the copy it reads, the PCA, the Leiden child), and the
+    neighbour graph's compile while it is still to come (``numba_warm.library_bytes``)."""
+    from scview.core import numba_warm
     from scview.core.cnv import CHUNK, N_PCS
 
     result = n_cells * n_windows * 4
     block = min(CHUNK, n_cells) * n_genes * CNV_BLOCK_BYTES
-    clustering = n_cells * n_windows * CNV_CLUSTER_BYTES + n_cells * N_PCS * 8 * 3
-    return int(result + max(block, clustering) + CNV_FIXED)
+    clustering = (n_cells * n_windows * CNV_CLUSTER_BYTES + n_cells * N_PCS * 8 * 3
+                  + CNV_LEIDEN_FIXED + n_cells * CNV_LEIDEN_PER_CELL)
+    return int(result + max(block, clustering) + numba_warm.library_bytes("euclidean") + CNV_FIXED)
 
 
 # RNA velocity (core/velocity.py). Calibrated at 2 CPUs on pancreas and dentate gyrus (scVelo's

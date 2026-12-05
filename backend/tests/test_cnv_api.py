@@ -149,3 +149,26 @@ async def test_the_call_needs_tumour_context_and_the_user_can_give_it(client, da
     r = await client.post(f"{API}/datasets/{_register(dataset_manager, _tumour(n_t=40, n_b=40, n_epi=40), 'cnt3')}"
                           "/cnv/call", json={"tumour": True})
     assert r.status_code == 404 and "run it first" in r.json()["detail"]
+
+
+async def test_the_card_shows_the_estimate_the_run_reserves(client, dataset_manager, monkeypatch):
+    # QA round 11: the card counted every placed gene (4.29 GB), the run its kept genes and
+    # their windows (1.5 GB): two numbers for one run. Both now come from cnv.need_estimate.
+    a = _tumour()
+    did = _register(dataset_manager, a, "cn_est")
+    est = (await client.get(f"{API}/datasets/{did}/cnv")).json()["estimate"]
+    asked = []
+    real = dataset_manager.reserve
+
+    async def spy(dataset_id, need, *args, **kw):
+        if str(kw.get("what", "")).startswith("Copy number"):
+            asked.append(need)
+        return await real(dataset_id, need, *args, **kw)
+
+    monkeypatch.setattr(dataset_manager, "reserve", spy)
+    r = await client.post(f"{API}/datasets/{did}/cnv/run",
+                          json={"reference_column": "cell_type", "reference_groups": ["T", "B"]})
+    assert r.status_code == 200, r.text
+    start = _events(r.text)[0][1]
+    assert asked == [est["need_bytes"]]
+    assert est["n_windows"] == start["n_windows"] and est["n_genes"] == start["n_genes"]

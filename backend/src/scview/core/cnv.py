@@ -1088,6 +1088,58 @@ def runnable(adata) -> dict[str, Any]:
                 "source": None, "n_placed": None, "match": None}
 
 
+# The genes a run keeps (detected in at least ``min_frac`` of the cells) decide its windows and
+# so its memory. The card and the run take them from the same sample of the cells (blocks of
+# consecutive rows spread over the file: cheap on a backed dataset, exact up to 10,000 cells),
+# so the estimate the card shows is the one the run reserves. QA round 11: the card counted
+# every placed gene (4.29 GB), the run its kept genes (1.5 GB).
+SAMPLE_BLOCKS = 20
+SAMPLE_BLOCK_ROWS = 500
+
+
+def _nonzero_per_gene(block, m: int) -> np.ndarray:
+    if sp.issparse(block):
+        csr = sp.csr_matrix(block)
+        return np.bincount(csr.indices[csr.data != 0], minlength=m)
+    return (np.asarray(block) != 0).sum(axis=0)
+
+
+def sampled_detection(src: Source) -> np.ndarray:
+    """Share of cells with a non-zero value per gene, from at most ``SAMPLE_BLOCKS`` blocks of
+    ``SAMPLE_BLOCK_ROWS`` consecutive cells spread evenly over the matrix (all cells when
+    there are no more than that)."""
+    M = src.M
+    n, m = M.shape
+    rows = SAMPLE_BLOCKS * SAMPLE_BLOCK_ROWS
+    if n <= rows:
+        return detected_fraction(src)
+    nz = np.zeros(m, dtype=np.int64)
+    for s in np.linspace(0, n - SAMPLE_BLOCK_ROWS, SAMPLE_BLOCKS).astype(int):
+        nz += _nonzero_per_gene(M[int(s):int(s) + SAMPLE_BLOCK_ROWS], m)
+    return nz / rows
+
+
+def need_estimate(adata, *, window: int | None = None, step: int | None = None,
+                  exclude: list[str] | None = None, min_frac: float | None = None,
+                  genome: str = "auto") -> dict[str, Any]:
+    """The ONE memory and time estimate of a run with these settings, for the card (``GET
+    /cnv``, default settings) and the run's own reservation: the kept genes from
+    ``sampled_detection``, their windows, ``preflight.cnv_need``. Raises CnvError as ``plan``."""
+    from scview.core import preflight
+
+    genome, _ = pick_genome(adata, genome)
+    window, step, exclude, min_frac, _ = clean_params(window, step, exclude, min_frac, None, genome)
+    src = expression_source(adata)
+    genes, _ = place_genes(src.names, ensembl_ids(adata, src.names), genome, exclude)
+    if len(genes):
+        genes = genes[sampled_detection(src)[genes["col"].to_numpy()] >= min_frac]
+    n_cells, n_genes = int(src.M.shape[0]), int(len(genes))
+    n_windows = int(window_weights(genes["chromosome"].to_numpy(dtype=object), window, step)[0].shape[1]
+                    ) if n_genes else 0
+    return {"need_bytes": preflight.cnv_need(n_cells, n_genes, max(1, n_windows)), "n_genes": n_genes,
+            "n_windows": n_windows, "seconds": estimate_seconds(n_cells, n_genes, max(1, n_windows))}
+
+
 def estimate_seconds(n_cells: int, n_genes: int, n_windows: int) -> float:
     """Seconds for a run, from maynard2020_3k (3,000 cells, 23,182 genes kept, 2 cores:
     ~17 s, of which ~6 s PCA + graph + Leiden, growing about as n^1.15)."""

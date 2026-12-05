@@ -17,7 +17,7 @@ from scview.config import Settings
 from scview.dependencies import get_settings_dep, get_dataset_manager
 from scview.core import assessment_gate, assessment_memory, cell_outlines, conversion, crispr, hashing, provenance, replay_script, run_manifest, spatial, transcripts, xenium
 from scview.core.atac_import import dataset_state as atac_state
-from scview.core.dataset_manager import DatasetManager, DatasetMemoryError
+from scview.core.dataset_manager import DatasetInUseError, DatasetManager, DatasetMemoryError
 from scview.core.obs_writes import is_locked
 from scview.models.enums import DatasetStatus
 from scview.models.schemas import DatasetUploadResponse
@@ -580,6 +580,27 @@ async def rename_dataset(
     if name is None:
         raise HTTPException(status_code=404, detail="Dataset not found.")
     return {"id": dataset_id, "name": name}
+
+
+@router.post("/datasets/{dataset_id}/close")
+async def close_dataset(
+    dataset_id: str,
+    dm: DatasetManager = Depends(get_dataset_manager),
+):
+    """Close a dataset: drop it from memory (its copy read in from a backed file included).
+    It stays in the library; the next request opens it again. 409 while a run, an edit or a
+    request's read holds it."""
+    if dm.get_dataset_info(dataset_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    try:
+        out = await dm.close_dataset(dataset_id)
+    except DatasetInUseError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    gb = 1024**3
+    used = (out["used_before"], out["used_after"])
+    return {"id": dataset_id, "was_open": out["was_open"],
+            "memory_used_gb_before": round(used[0] / gb, 2) if used[0] is not None else None,
+            "memory_used_gb_after": round(used[1] / gb, 2) if used[1] is not None else None}
 
 
 @router.delete("/datasets/{dataset_id}", status_code=204)

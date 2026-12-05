@@ -1424,11 +1424,15 @@ class AnnDataAdaptor:
         this adaptor opens the file backed again (a file handle and the tables, never the
         matrix) instead of the copy. Only for a dataset that opens backed (``close`` keeps
         an in-memory dataset on purpose); a no-op otherwise."""
+        if self.holds_read_in():
+            self._adata = None
+
+    def holds_read_in(self) -> bool:
+        """Whether this adaptor serves an in-memory copy (``to_memory``) of a file that opens
+        backed: ``drop_read_in`` would put the dataset back on disk."""
         if self._large.large or self._adata is None or getattr(self._adata, "isbacked", False):
-            return
-        if not (self.force_backed or opens_backed(Path(self.h5ad_path).stat().st_size)):
-            return
-        self._adata = None
+            return False
+        return bool(self.force_backed or opens_backed(Path(self.h5ad_path).stat().st_size))
 
     # ------------------------------------------------------------------
     # Large datasets: matrices on disk (core/large_mode.py)

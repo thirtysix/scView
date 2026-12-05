@@ -89,6 +89,20 @@ DELETE /datasets/{dataset_id}
 {"message": "Dataset deleted."}
 ```
 
+### Close a Dataset
+
+```
+POST /datasets/{dataset_id}/close
+```
+
+Drops the dataset from memory, including a copy read in from a backed file; it stays in the
+library and the next request opens it again. 409 while a run, an edit or a request's read holds it.
+
+**Response** (200):
+```json
+{"id": "abc123", "was_open": true, "memory_used_gb_before": 4.94, "memory_used_gb_after": 1.02}
+```
+
 ### Make a Dataset from Some Cells (subset)
 
 ```
@@ -865,7 +879,8 @@ and `variable_gene_check` (jobs over their streams); `rename_category` (rename o
 server under `MCP_IMPORT_DIRS`, sent to `POST /deconvolution/upload`, or the last file again),
 `deconvolution_check` (a job over `POST /deconvolution/validate`) and `get_deconvolution`.
 `get_dataset` says how the matrices are held (`storage`: in memory, backed or large mode, with the
-read-in a backed dataset needs and what large mode turns off). 86 tools in all.
+read-in a backed dataset needs and what large mode turns off); `close_dataset` drops a dataset
+from memory (`POST /datasets/{id}/close`; it stays in the library). 87 tools in all.
 
 ---
 
