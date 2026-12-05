@@ -246,9 +246,11 @@ def test_celltypist_healthy_model_on_a_tumour_dataset_is_cautioned():
     # Without a copy-number result: run it
     c = _celltypist_on(_tumour_like())[0]
     assert "Run Copy number" in c and "CNV-high" not in c
-    # CNV-high cells and no disease metadata
-    c = _celltypist_on(_with_cnv(_tumour_like(disease=None)))[0]
+    # CNV-high cells and no disease metadata: called because the user said tumour (v0.94)
+    c = _celltypist_on(_with_call(_tumour_like(disease=None), tumour=True, said=True))[0]
     assert c.startswith("The copy-number result calls some cells CNV-high")
+    # ... a call saved before v0.94 without it in the metadata calls nothing: no caution
+    assert _celltypist_on(_with_cnv(_tumour_like(disease=None))) == []
     # An older run (no recorded condition) reads it from the model's name
     assert _celltypist_on(_with_cnv(_tumour_like()), condition=None)
     # A tumour model, a normal dataset, or a copy-number result with nothing called: no caution
@@ -340,3 +342,44 @@ def test_a_tumour_dataset_names_malignant_only_from_its_own_cnv_note(monkeypatch
     assert P.TUMOUR_RULE in sent[0]
     fit, sent = _annotate(monkeypatch, _tumour_like(disease=None), "tissue: blood")
     assert P.TUMOUR_RULE not in sent[0]  # normal tissue: the prompt as in 0.91.0
+
+
+def _with_call(a: ad.AnnData, tumour: bool, said: bool | None = None, why: str = "") -> ad.AnnData:
+    """``_with_cnv`` with a v0.94 call: decided with its tumour context (clusters empty without it)."""
+    a = _with_cnv(a, called=tumour)
+    entry = dict(a.uns[cnv.UNS_KEY])
+    info = json.loads(entry["info"])
+    info["call"].update(tumour=tumour, said=said, why=why, candidates=["1"], n_candidate_cells=N_PER)
+    entry["info"] = json.dumps(info)
+    a.uns[cnv.UNS_KEY] = entry
+    return a
+
+
+@pytest.mark.parametrize("disease", [None, "primary sclerosing cholangitis"])
+def test_a_cnv_result_on_a_dataset_without_tumour_sends_nothing_cnv_to_the_ai(monkeypatch, disease):
+    """QA round 11 (normal and PSC livers): 0.92-0.93 called hepatocyte clusters CNV-high and the
+    annotator sent them to the AI as likely tumour cells under the tumour rule. Without tumour
+    context the prompt is byte-identical to the prompt without a copy-number result, for a result
+    saved by v0.94 (nothing called) and one saved before (its call ignored)."""
+    _fit, base = _annotate(monkeypatch, _tumour_like(disease=disease), "tissue: liver")
+    for a in (_with_call(_tumour_like(disease=disease), tumour=False, why="no tumour"),
+              _with_cnv(_tumour_like(disease=disease))):  # the second: a 0.92-0.93 call
+        fit, sent = _annotate(monkeypatch, a, "tissue: liver")
+        assert sent[0] == base[0]
+        assert "CNV" not in sent[0] and P.TUMOUR_RULE not in sent[0]
+        assert P.CNV_NOTED not in fit and P.CNV_SUGGEST not in fit
+        assert cnv.high_groups(a, "cluster") == {}
+        rep = CE.build(a, "cluster", cluster_qc.cluster_qc(a, "cluster"), db=None)
+        tumour = {ln.kind: ln for ln in {c.group: c for c in rep.clusters}["tumour"].lines}
+        assert "cnv" not in tumour or not tumour["cnv"].fired
+
+
+def test_the_users_word_makes_a_dataset_a_tumour(monkeypatch):
+    a = _with_call(_tumour_like(disease=None), tumour=True, said=True, why="you said these cells come from a tumour")
+    fit, sent = _annotate(monkeypatch, a, "tissue: breast")
+    assert P.TUMOUR_RULE in sent[0] and fit[P.CNV_NOTED] == ["tumour"]
+    # ... and the other way: a carcinoma the user says is not a tumour sample gets no tumour rule
+    b = _with_call(_tumour_like(), tumour=False, said=False, why="you said these cells do not come from a tumour")
+    fit, sent = _annotate(monkeypatch, b, "tissue: breast")
+    assert P.TUMOUR_RULE not in sent[0] and P.CNV_NOTED not in fit
+

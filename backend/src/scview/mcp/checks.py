@@ -80,6 +80,11 @@ def _cnv_reply(r: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any]:
         out["note"] = ("A CNV cluster is 'high' when its mean score is at least 2 times the reference cells' "
                        "(ratio) and under half of it is reference cells. Per cell: obs cnv_score and cnv_cluster; "
                        "get_cnv(groupby=...) gives the score per group of any column.")
+        context = r.get("tumour") or {}
+        if context and not context.get("tumour"):
+            out["note"] += (f" No CNV-high call ('called' false everywhere; 'candidate' = passes the rule): "
+                            f"{context.get('why')}. The call is made only on tumour cells; run cnv again with "
+                            "tumour=true if these cells do come from a tumour.")
     return out
 
 
@@ -103,6 +108,9 @@ async def cnv(
     denoise: Annotated[bool, Field(description="False: no denoising (threshold off).")] = True,
     genome: Annotated[Literal["auto", "human", "mouse"], Field(description=(
         "The gene positions (auto: told from the gene names)."))] = "auto",
+    tumour: Annotated[bool | None, Field(description=(
+        "Whether the cells come from a tumour. CNV-high clusters are called (obs cnv_call) only then; "
+        "null: the dataset's metadata decides (obs disease or the title naming a cancer)."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Copy-number inference from expression, inferCNV-style: each cell's expression along the
@@ -120,7 +128,8 @@ async def cnv(
     if info.get("running"):
         raise ToolError("Copy number is already running on this dataset (started in the UI or another client).")
     body = _body(reference_column=reference_column, reference_groups=reference_groups, window=window, step=step,
-                 exclude_chromosomes=exclude_chromosomes, min_frac=min_frac, threshold=threshold, genome=genome)
+                 exclude_chromosomes=exclude_chromosomes, min_frac=min_frac, threshold=threshold, genome=genome,
+                 tumour=tumour)
     if not denoise:
         body["threshold"] = None
     n = clamp(limit)

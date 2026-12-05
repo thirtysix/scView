@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   getCnv: vi.fn(),
   getCnvHeatmap: vi.fn(),
   runCnv: vi.fn(),
+  setCnvTumour: vi.fn(),
 }));
 vi.mock("@/api/cnv", async (orig) => ({ ...(await orig<typeof import("@/api/cnv")>()), ...api }));
 const refresh = vi.hoisted(() => vi.fn(async () => ({})));
@@ -167,6 +168,51 @@ describe("CnvSubtab", () => {
     expect(useSettingsStore.getState().colorBy).toBe("cnv_call");
     const t = await hoverTip(screen.getByText("CNV clusters"));
     expect(t).toMatch(/above every cluster made mostly of reference cells \(1.33x here\)/);
+  });
+
+  it("calls nothing without tumour context and lets the user say the cells come from a tumour", async () => {
+    // QA round 11 (v0.94): a liver with no cancer had 25,386 cells called CNV-high.
+    const notCalled: CnvSummary = {
+      ...SAVED,
+      clusters: [
+        { ...SAVED.clusters![0]!, called: false, candidate: true },
+        { ...SAVED.clusters![1]!, called: false, candidate: false },
+      ],
+      call: { version: 1, floor: 1.33, min_floor: 1.2, high_ratio: 2, clusters: [], n_cells: 0, tumour: false,
+        said: null, why: "the dataset's metadata names no tumour", candidates: ["2"], n_candidate_cells: 90 },
+      tumour: { tumour: false, said: null, why: "the dataset's metadata names no tumour" },
+    };
+    api.getCnv.mockResolvedValue(notCalled);
+    render(<CnvSubtab />);
+    await waitFor(() => screen.getByTestId("cnv-tumour-context"));
+    expect(screen.getByTestId("cnv-tumour-context").textContent).toMatch(
+      /No CNV-high call: the dataset's metadata names no tumour\. No cell is marked CNV-high/);
+    expect(screen.getByText(/1 cluster \(90 cells\) pass the CNV-high rule, but nothing is called/)).toBeTruthy();
+    expect(screen.getByText("not called")).toBeTruthy();
+    expect(screen.queryByText("CNV-high")).toBeNull();
+    expect(screen.queryByText("CNV call")).toBeNull(); // no call column to colour by
+    expect(screen.queryByText(/Follow the dataset/)).toBeNull();
+    expect(await hoverTip(screen.getByText("No CNV-high call"))).toMatch(/only on tumour cells/);
+
+    const said: CnvSummary = {
+      ...notCalled,
+      clusters: [{ ...notCalled.clusters![0]!, called: true }, notCalled.clusters![1]!],
+      call: { ...notCalled.call!, clusters: ["2"], n_cells: 90, tumour: true, said: true,
+        why: "you said these cells come from a tumour" },
+      tumour: { tumour: true, said: true, why: "you said these cells come from a tumour" },
+    };
+    api.setCnvTumour.mockResolvedValue(said);
+    api.getCnv.mockResolvedValue(said);
+    fireEvent.click(screen.getByText("These cells come from a tumour: call them"));
+    expect(api.setCnvTumour).toHaveBeenCalledWith("d1", true);
+    await waitFor(() => screen.getByTestId("cnv-call-note"));
+    expect(screen.getByTestId("cnv-tumour-context").textContent).toMatch(
+      /CNV-high clusters are called because you said these cells come from a tumour/);
+    expect(screen.getByText("CNV call")).toBeTruthy();
+    expect(refresh).toHaveBeenCalledWith("d1", "cnv_score"); // cnv_call came or went
+    api.setCnvTumour.mockResolvedValue(notCalled);
+    fireEvent.click(screen.getByText("Follow the dataset's metadata instead"));
+    expect(api.setCnvTumour).toHaveBeenLastCalledWith("d1", null);
   });
 
   it("explains the form and the result on hover, with no info icons", async () => {

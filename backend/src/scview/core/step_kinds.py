@@ -82,6 +82,7 @@ RECORDED_STEPS: tuple[str, ...] = (
     "pseudotime",
     "paga",
     "cnv",
+    "cnv_call",
     "gene_programs",
     "tf_motif_enrichment",
     "gwas_traits",

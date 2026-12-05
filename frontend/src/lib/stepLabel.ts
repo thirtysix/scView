@@ -77,6 +77,7 @@ export const STEP_LABELS: Record<string, string> = {
   pseudotime: "Pseudotime",
   paga: "PAGA",
   cnv: "Copy-number inference",
+  cnv_call: "CNV-high call decided again",
   gene_programs: "Gene programs (NMF)",
   tf_motif_enrichment: "Upstream TF candidates (promoter motifs)",
   gwas_traits: "GWAS trait links",

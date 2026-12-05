@@ -2325,14 +2325,20 @@ def decide_clusters(check, report, marker_map, cnv_high: dict[str, dict] | None 
 
 
 def _is_tumour_dataset(adata: ad.AnnData) -> bool:
-    """A cancer dataset (``disease_context.dataset_disease`` kind cancer) or one with a copy-number
-    result: the annotation prompt then gets ``TUMOUR_RULE``. Best effort."""
+    """A tumour dataset: the annotation prompt then gets ``TUMOUR_RULE``. With a copy-number result,
+    the tumour context its CNV-high call was made with (``cnv.summary_context``: the user's word, else
+    the metadata); without one, ``disease_context.dataset_disease`` kind cancer. A copy-number result
+    alone no longer makes a dataset a tumour (v0.94, QA round 11: 0.92-0.93 sent a normal liver's
+    hepatocytes to the AI as CNV-high under the tumour rule). Best effort."""
     from scview.core import cnv
     from scview.core.disease_context import dataset_disease
 
     try:
+        info = cnv.stored(adata)
+        if info is not None:
+            return bool(cnv.summary_context(adata, info)["tumour"])
         disease = dataset_disease(adata)
-        return bool(disease and disease["kind"] == "cancer") or cnv.stored(adata) is not None
+        return bool(disease and disease["kind"] == "cancer")
     except Exception:  # noqa: BLE001 - a prompt sentence only
         return False
 
