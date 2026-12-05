@@ -2226,7 +2226,10 @@ def _annotation_qc_notes(adata: ad.AnnData, groupby: str) -> dict[str, str]:
         if row.median_genes is not None and t.get("median_genes"):
             parts.append(f"median {row.median_genes:,.0f} genes/cell vs {t['median_genes']:,.0f} typical")
         if row.median_pct_mt is not None and t.get("median_pct_mt") is not None:
-            parts.append(f"{row.median_pct_mt:.1f}% mitochondrial vs {t['median_pct_mt']:.1f}%")
+            mito, typical = f"{row.median_pct_mt:.1f}", f"{t['median_pct_mt']:.1f}"
+            # Both 0.0 in single-nucleus data (median % mito 0): the part says nothing (v0.94)
+            if not (mito == typical == "0.0"):
+                parts.append(f"{mito}% mitochondrial vs {typical}%")
         if "low_malat1" in flags and row.median_pct_malat1 is not None:
             parts.append(f"low MALAT1 ({row.median_pct_malat1:.2f}% of reads)")
         if "doublet_rich" in flags and row.doublet_fraction is not None:
