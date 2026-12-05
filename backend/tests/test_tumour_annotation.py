@@ -372,6 +372,7 @@ def test_a_cnv_result_on_a_dataset_without_tumour_sends_nothing_cnv_to_the_ai(mo
         rep = CE.build(a, "cluster", cluster_qc.cluster_qc(a, "cluster"), db=None)
         tumour = {ln.kind: ln for ln in {c.group: c for c in rep.clusters}["tumour"].lines}
         assert "cnv" not in tumour or not tumour["cnv"].fired
+        assert any(n.startswith("Copy number: no cell is called CNV-high (") for n in rep.notes)
 
 
 def test_the_users_word_makes_a_dataset_a_tumour(monkeypatch):
