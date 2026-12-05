@@ -1,0 +1,111 @@
+"""A backed dataset's copy read into memory counts as room.
+
+QA round 11 (89,637 x 32,596 at 6 GB): one marker request read the backed dataset in and it
+stayed in memory (4.9 of 6 GB); copy number was then refused "raise the memory limit" although
+putting that copy back on its file made the room.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from scview.core import memory_budget, preflight, working_copy
+from scview.core.dataset_manager import DatasetMemoryError
+from tests.test_working_copy import API, GB, _register, backed  # noqa: F401 - the fixture
+
+
+def _budget(monkeypatch, limit: float, used: float) -> None:
+    monkeypatch.setattr(memory_budget, "read_budget", lambda *a, **k: memory_budget.MemoryBudget(
+        int(limit * GB), int(used * GB), True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: None)
+
+
+async def _read_in(dm, did: str):
+    """The dataset read into memory, as marker genes leave it."""
+    adaptor = await dm.get_or_load_dataset(did)
+    await asyncio.to_thread(working_copy.in_memory, adaptor)
+    assert not adaptor.adata.isbacked and adaptor.holds_read_in()
+    return adaptor
+
+
+# -- marker genes keep the copy only while the working reserve stays free ------------------
+
+
+async def test_markers_put_the_copy_back_when_it_leaves_less_than_the_reserve(
+        client, dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    _budget(monkeypatch, 6, 4.9)  # 1.1 GB free after the read-in: under the 1.5 GB reserve
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: 1)  # the read-in itself fits
+    r = await client.get(f"{API}/datasets/{did}/markers", params={"groupby_column": "grp", "format": "json"})
+    assert r.status_code == 200, r.text
+    assert set(r.json()["groups"]) == {"a", "b", "c"}
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    assert adaptor.adata.isbacked and adaptor.has_markers(column="grp")  # saved, then put back
+
+
+async def test_markers_keep_the_copy_when_the_reserve_stays_free(client, dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    _budget(monkeypatch, 16, 5)
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: 1)
+    r = await client.get(f"{API}/datasets/{did}/markers", params={"groupby_column": "grp", "format": "json"})
+    assert r.status_code == 200, r.text
+    assert not (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+
+
+async def test_scoring_that_read_the_dataset_in_puts_it_back_when_short(
+        client, dataset_manager, backed, monkeypatch):
+    from scview.api.v1 import genesets
+
+    did = _register(Path(dataset_manager.data_dir))
+    _budget(monkeypatch, 6, 4.9)
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: 1)
+    monkeypatch.setattr(genesets, "_ranks_on_disk", lambda adaptor: False)  # AUCell reads it in
+    r = await client.post(f"{API}/datasets/{did}/genesets/score",
+                          json={"gene_set": ["G5", "G6", "G7"], "method": "aucell", "max_rank": 20})
+    assert r.status_code == 200, r.text
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+
+
+# -- a refusal puts the dataset's own copy back first ------------------------------------------
+
+
+async def test_a_refusal_puts_the_copy_back_and_says_to_ask_again(dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    await _read_in(dataset_manager, did)
+    _budget(monkeypatch, 6, 4.7)  # 1.3 GB free beside the 4.1 GB copy
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: int(4.1 * GB))
+    monkeypatch.setattr("scview.core.dataset_manager.REFUSAL_WAIT_SECONDS", 0)
+    with pytest.raises(DatasetMemoryError) as e:
+        await dataset_manager.reserve(did, int(1.5 * GB), what="Copy number inference", strict=True)
+    text = str(e.value)
+    assert "needs about 1.5 GB" in text and "(4.1 GB) is now put back on its file" in text
+    assert "ask again" in text and "SCVIEW_MEMORY_GB" not in text
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    _budget(monkeypatch, 6, 0.6)  # the copy is gone: asked again, it fits
+    await dataset_manager.reserve(did, int(1.5 * GB), what="Copy number inference", strict=True)
+
+
+async def test_no_put_back_when_even_that_would_not_make_the_room(dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    await _read_in(dataset_manager, did)
+    _budget(monkeypatch, 6, 4.7)
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: int(0.5 * GB))
+    monkeypatch.setattr("scview.core.dataset_manager.REFUSAL_WAIT_SECONDS", 0)
+    with pytest.raises(DatasetMemoryError, match="SCVIEW_MEMORY_GB"):
+        await dataset_manager.reserve(did, 4 * GB, what="Copy number inference", strict=True)
+    assert not (await dataset_manager.get_or_load_dataset(did)).adata.isbacked  # left as it was
+
+
+async def test_a_copy_a_request_is_reading_is_never_put_back(dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    await _read_in(dataset_manager, did)
+    _budget(monkeypatch, 6, 4.7)
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: int(4.1 * GB))
+    monkeypatch.setattr("scview.core.dataset_manager.REFUSAL_WAIT_SECONDS", 0)
+    with pytest.raises(DatasetMemoryError, match="SCVIEW_MEMORY_GB"):  # its estimate counted the copy
+        async with working_copy.reading(dataset_manager, did, int(1.5 * GB), "Scoring"):
+            pass
+    assert not (await dataset_manager.get_or_load_dataset(did)).adata.isbacked

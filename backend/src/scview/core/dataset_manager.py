@@ -90,12 +90,24 @@ def _gb_pair(need: int, available: int) -> tuple[str, str]:
     return a, b
 
 
+def read_in_bytes(adaptor: AnnDataAdaptor) -> int:
+    """Memory an adaptor's dataset takes read into memory: its file's matrices, as
+    ``working_copy.copy_bytes`` estimates them for the same file opened backed."""
+    from scview.core import preflight
+
+    h = preflight.read_header(adaptor.h5ad_path, "h5ad")
+    if hasattr(h, "backed"):
+        h.backed = True
+    return int(preflight.backed_bytes(h))
+
+
 class DatasetMemoryError(Exception):
     """Opening a dataset would need more memory than scView has, even with every
     other dataset closed: refused, instead of the system stopping the backend."""
 
     def __init__(self, dataset_id: str, need: int, available: int, limit: int,
-                 what: str = "Opening this dataset", read_in: int = 0, instead: str = "") -> None:
+                 what: str = "Opening this dataset", read_in: int = 0, instead: str = "",
+                 put_back: int = 0) -> None:
         gb = 1024**3
         need_gb, free_gb = _gb_pair(need, available)
         # ``read_in``: the bytes of that need that read a backed dataset into memory (said when
@@ -103,17 +115,23 @@ class DatasetMemoryError(Exception):
         cost = (f" Most of that is reading the dataset into memory ({read_in / gb:.1f} GB): it "
                 "opened from its file because it does not fit in memory as a whole."
                 if read_in and read_in * 2 >= need else "")
+        # ``put_back``: the bytes of this dataset's copy read into memory by earlier work, put
+        # back on its file by this refusal (``DatasetManager.put_back_on_disk``): asked again,
+        # the work fits, so no advice on more memory.
+        tail = (f" This dataset's copy read into memory by earlier work ({put_back / gb:.1f} GB) is "
+                "now put back on its file, which makes the room: ask again." if put_back
+                else f" {memory_budget.more_memory_advice(limit_bytes=limit)}")
         super().__init__(
             f"{what} needs about {need_gb} GB at its peak; scView has "
             f"{free_gb} GB free of its {limit / gb:.1f} GB limit, even with the other "
-            f"datasets closed.{cost}{' ' + instead if instead else ''} "
-            f"{memory_budget.more_memory_advice(limit_bytes=limit)}")
+            f"datasets closed.{cost}{' ' + instead if instead else ''}{tail}")
         self.dataset_id = dataset_id
         self.args_ = (dataset_id, need, available, limit, what)
+        self.put_back = put_back
 
     def explained(self, read_in: int, instead: str = "") -> "DatasetMemoryError":
         """The same refusal, saying the read-in is the cost and what works without it."""
-        return DatasetMemoryError(*self.args_, read_in=read_in, instead=instead)
+        return DatasetMemoryError(*self.args_, read_in=read_in, instead=instead, put_back=self.put_back)
 
 
 class RunMemoryError(DatasetMemoryError):
@@ -672,8 +690,10 @@ class DatasetManager:
         if refused(free):
             if (err := run_refusal(free, last=True)) is not None:
                 raise err
-            raise DatasetMemoryError(dataset_id, need, max(0, free),
-                                     memory_budget.read_budget().limit_bytes, what)
+            limit = memory_budget.read_budget().limit_bytes
+            if put_back := await self._put_back_for(dataset_id, need * (1 - band), free):
+                raise DatasetMemoryError(dataset_id, need, max(0, free), limit, what, put_back=put_back)
+            raise DatasetMemoryError(dataset_id, need, max(0, free), limit, what)
 
     def get_dataset(self, dataset_id: str) -> AnnDataAdaptor | None:
         return self._handed(self._datasets.get(dataset_id))
@@ -681,6 +701,78 @@ class DatasetManager:
     def cached_ids(self) -> list[str]:
         """The datasets held in memory, least recently used first."""
         return list(self._load_order)
+
+    # -- a backed dataset's copy read into memory ------------------------------------
+    #
+    # Work that needs a whole matrix (marker genes, some scoring) reads a dataset opened
+    # backed into memory, and the adaptor serves that copy from then on. QA round 11 (89,637
+    # x 32,596 at 6 GB): one marker request left 4.9 GB in memory for good, and copy number
+    # was then refused "raise the memory limit" although putting that copy back on its file
+    # made the room; the only way out was opening another dataset.
+
+    def _in_use(self, dataset_id: str) -> str:
+        """What keeps the dataset from being let go of now, in words; "" when nothing does."""
+        if dataset_id in self._busy or dataset_id in self._runs:
+            return "a run is working on it"
+        if is_locked(dataset_id):
+            return "an edit is saving it"
+        if dataset_id in self._reading:
+            return "a request is reading it"
+        if dataset_id in self._loading:
+            return "it is being opened"
+        return ""
+
+    def _read_in_copy(self, dataset_id: str) -> bool:
+        """Whether the cached adaptor of ``dataset_id`` serves a copy read into memory from a
+        file that opens backed (``AnnDataAdaptor.holds_read_in``) and nothing uses it now."""
+        adaptor = self._datasets.get(dataset_id)
+        return bool(adaptor is not None and not self._in_use(dataset_id) and adaptor.holds_read_in())
+
+    def put_back_on_disk(self, dataset_id: str) -> bool:
+        """Let go of ``dataset_id``'s copy read into memory (``_read_in_copy``): the next
+        request opens it backed again, as it opened before the read-in. Whether it was let
+        go of (the memory comes back with ``memory_budget.release_memory``)."""
+        if not self._read_in_copy(dataset_id):
+            return False
+        adaptor = self._datasets[dataset_id]
+        self.evict(dataset_id)
+        adaptor.drop_read_in()  # requests still holding the adaptor read the file again
+        logger.info("Put dataset %s back on disk (its copy read into memory let go)", dataset_id)
+        return True
+
+    async def _put_back_for(self, dataset_id: str, need: float, free: int | None) -> int:
+        """Before refusing ``need`` bytes (its error band applied) for work on ``dataset_id``:
+        when the dataset's own copy read into memory is what keeps the work out, put it back
+        on disk (``put_back_on_disk``) and return its size; 0 otherwise. The work's estimate
+        was made on the copy, so the request is still refused, saying to ask again."""
+        if free is None or not self._read_in_copy(dataset_id):
+            return 0
+        adaptor = self._datasets[dataset_id]
+        try:
+            size = await asyncio.to_thread(read_in_bytes, adaptor)
+        except Exception as e:  # noqa: BLE001 - refused as before
+            logger.warning("No read-in estimate for %s: %s", dataset_id, e)
+            return 0
+        if need > max(0, free) + size or not self.put_back_on_disk(dataset_id):
+            return 0
+        await asyncio.to_thread(memory_budget.release_memory)
+        return size
+
+    async def settle_read_in(self, dataset_id: str) -> bool:
+        """After work that read ``dataset_id`` into memory from its backed file (marker
+        genes, scoring) and has ended: keep the copy for the next request only while the
+        working reserve stays free beside it, else put it back on disk. Whether it was put
+        back. Without a container limit nothing is checked."""
+        budget = memory_budget.read_budget()
+        if not budget.limited or budget.limit_bytes is None or budget.used_bytes is None:
+            return False
+        if not self._read_in_copy(dataset_id):
+            return False
+        free = budget.limit_bytes - budget.used_bytes - self.outstanding(budget.used_bytes)
+        if free >= working_reserve(budget.limit_bytes) or not self.put_back_on_disk(dataset_id):
+            return False
+        await asyncio.to_thread(memory_budget.release_memory)
+        return True
 
     async def get_or_load_dataset(self, dataset_id: str) -> AnnDataAdaptor | None:
         """Get from cache or load from disk.
