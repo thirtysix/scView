@@ -79,6 +79,14 @@ class DatasetBusyError(Exception):
         self.dataset_id = dataset_id
 
 
+class DatasetInUseError(Exception):
+    """A dataset cannot be closed now: a run, an edit or a request's read holds it (a 409)."""
+
+    def __init__(self, dataset_id: str, why: str) -> None:
+        super().__init__(f"This dataset cannot be closed now: {why}. Close it once that has ended.")
+        self.dataset_id = dataset_id
+
+
 def _gb_pair(need: int, available: int) -> tuple[str, str]:
     """Need and free memory in GB, to one decimal unless that shows them equal: "needs about
     4.3 GB; 4.3 GB free" and refused read as a contradiction (QA round 10: 4.33 vs 4.27)."""
@@ -773,6 +781,23 @@ class DatasetManager:
             return False
         await asyncio.to_thread(memory_budget.release_memory)
         return True
+
+    async def close_dataset(self, dataset_id: str) -> dict[str, Any]:
+        """Drop ``dataset_id`` from memory; it stays in the library and the next request opens
+        it again. ``DatasetInUseError`` while a run, an edit or a request's read holds it.
+        Returns whether it was open, and the memory in use before and after (bytes)."""
+        why = self._in_use(dataset_id)
+        if why:
+            raise DatasetInUseError(dataset_id, why)
+        before = memory_budget.read_budget().used_bytes
+        adaptor = self._datasets.get(dataset_id)
+        if adaptor is None:
+            return {"was_open": False, "used_before": before, "used_after": before}
+        self.evict(dataset_id)
+        adaptor.drop_read_in()
+        await asyncio.to_thread(memory_budget.release_memory)
+        return {"was_open": True, "used_before": before,
+                "used_after": memory_budget.read_budget().used_bytes}
 
     async def get_or_load_dataset(self, dataset_id: str) -> AnnDataAdaptor | None:
         """Get from cache or load from disk.

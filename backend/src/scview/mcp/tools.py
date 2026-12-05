@@ -410,6 +410,16 @@ async def memory_status() -> str:
     return dumps(out)
 
 
+@tool(WRITE)
+async def close_dataset(dataset_id: DatasetId) -> str:
+    """Close a dataset: drop it from memory, a copy read in from its file included (after cell-
+    level markers on a backed dataset, get_dataset's storage says in_memory). It stays in the
+    library and opens again on the next call. Use it when memory_status shows little left for
+    the next tool. Refused while a run, an edit or another request is working on it."""
+    r = await _post(f"{_ds(dataset_id)}/close")
+    return dumps({"dataset_id": dataset_id, **{k: v for k, v in r.items() if k != "id"}})
+
+
 # --- public datasets (CELLxGENE Discover) -----------------------------------------------------
 
 @tool(WEB_READ)

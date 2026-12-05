@@ -1,19 +1,23 @@
-"""A backed dataset's copy read into memory counts as room.
+"""A backed dataset's copy read into memory counts as room, and a dataset can be closed.
 
 QA round 11 (89,637 x 32,596 at 6 GB): one marker request read the backed dataset in and it
 stayed in memory (4.9 of 6 GB); copy number was then refused "raise the memory limit" although
-putting that copy back on its file made the room.
+putting that copy back on its file made the room, and nothing could close the dataset.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
+from mcp import Client
 
 from scview.core import memory_budget, preflight, working_copy
 from scview.core.dataset_manager import DatasetMemoryError
+from scview.core.obs_writes import dataset_edit
+from scview.mcp.server import SERVER
 from tests.test_working_copy import API, GB, _register, backed  # noqa: F401 - the fixture
 
 
@@ -109,3 +113,50 @@ async def test_a_copy_a_request_is_reading_is_never_put_back(dataset_manager, ba
         async with working_copy.reading(dataset_manager, did, int(1.5 * GB), "Scoring"):
             pass
     assert not (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+
+
+# -- closing a dataset -------------------------------------------------------------------------
+
+
+async def test_close_drops_the_dataset_and_its_read_in(client, dataset_manager, backed):
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await _read_in(dataset_manager, did)
+    r = await client.post(f"{API}/datasets/{did}/close")
+    assert r.status_code == 200, r.text
+    assert r.json()["was_open"] is True and did not in dataset_manager.cached_ids()
+    assert adaptor._adata is None  # a request still holding it reads the file again
+    r = await client.post(f"{API}/datasets/{did}/close")
+    assert r.status_code == 200 and r.json()["was_open"] is False
+    r = await client.get(f"{API}/datasets/{did}")
+    assert r.status_code == 200  # still in the library, opens again
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+
+
+async def test_close_is_refused_while_a_run_an_edit_or_a_read_holds_it(client, dataset_manager, backed):
+    did = _register(Path(dataset_manager.data_dir))
+    await dataset_manager.get_or_load_dataset(did)
+    dataset_manager.mark_busy(did)
+    r = await client.post(f"{API}/datasets/{did}/close")
+    assert r.status_code == 409 and "a run is working on it" in r.json()["detail"]
+    dataset_manager.mark_idle(did)
+    async with dataset_edit(did):
+        r = await client.post(f"{API}/datasets/{did}/close")
+        assert r.status_code == 409 and "an edit" in r.json()["detail"]
+    release = dataset_manager.hold_read(did, 0)
+    r = await client.post(f"{API}/datasets/{did}/close")
+    assert r.status_code == 409 and "reading it" in r.json()["detail"]
+    release()
+    assert did in dataset_manager.cached_ids()
+    r = await client.post(f"{API}/datasets/nosuch/close")
+    assert r.status_code == 404
+
+
+async def test_close_dataset_tool(client, dataset_manager, backed):
+    did = _register(Path(dataset_manager.data_dir))
+    await _read_in(dataset_manager, did)
+    async with Client(SERVER) as c:
+        r = await c.call_tool("close_dataset", {"dataset_id": did})
+    assert not r.is_error, r.content
+    out = json.loads("".join(getattr(b, "text", "") for b in r.content))
+    assert out["dataset_id"] == did and out["was_open"] is True
+    assert did not in dataset_manager.cached_ids()
