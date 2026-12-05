@@ -801,14 +801,14 @@ HOW_TO = ("No TCR/BCR contigs are attached. Add Cell Ranger's filtered_contig_an
 def sample_choices(adata) -> list[dict]:
     """Columns a contig table's sample can be named by: sample-like columns first,
     then the barcode suffix when the cells come from several libraries."""
-    from scview.core.replicates import donor_candidates
+    from scview.core.replicates import donor_candidates, is_attribute_column
 
     obs = adata.obs
     like = re.compile(r"sample|batch|library|orig|gem|channel|lane|donor|patient", re.I)
     names = list(donor_candidates(obs))
     for col in obs.columns:
         name = str(col)
-        if name in names or name in our_columns(adata) or not like.search(name):
+        if name in names or name in our_columns(adata) or not like.search(name) or is_attribute_column(name):
             continue
         if 2 <= obs[col].nunique(dropna=True) <= 100:
             names.append(name)

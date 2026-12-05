@@ -463,8 +463,10 @@ def pick_sample_column(obs: pd.DataFrame) -> str | None:
     the one with most values, so "Donor" (8) wins over "orig_ident" (CTRL/STIM)."""
     from scview.core.selection_facts import _SAMPLE_RE
 
+    from scview.core.replicates import is_attribute_column
+
     cands = [str(c) for c in obs.columns if not str(c).startswith("_") and _SAMPLE_RE.search(str(c))
-             and _usable(obs, str(c))]
+             and not is_attribute_column(str(c)) and _usable(obs, str(c))]
     if not cands:
         return None
     return max(cands, key=lambda c: (obs[c].nunique(dropna=True), -cands.index(c)))

@@ -39,10 +39,53 @@ export function replicateColumns(
   );
 }
 
-/** Pre-select the most donor-like column by name, or "" when none looks like one. */
+/** Words that make a donor- or sample-named column an attribute of the person or sample
+ *  (CELLxGENE's donor_age, donor_cause_of_death, sample_preservation_method), never the
+ *  person. The same list and rule as backend core/replicates.py ATTRIBUTE_WORDS (a test
+ *  compares them). */
+export const ATTRIBUTE_WORDS: ReadonlySet<string> = new Set([
+  "age", "ages", "sex", "gender", "bmi", "cause", "death", "living", "alive", "ethnicity", "ethnic",
+  "race", "ancestry", "weight", "height", "smoker", "smoking", "alcohol", "status", "disease",
+  "diagnosis", "condition", "type", "group", "cohort", "tissue", "organ", "site", "region",
+  "location", "time", "day", "days", "year", "years", "date", "stage", "grade", "treatment",
+  "therapy", "history", "collection", "method", "process", "derivation", "preservation", "source",
+  "origin", "development", "genotype", "phenotype", "outcome", "survival", "response", "protocol",
+  "assay", "chemistry", "interval", "handling", "batch",
+]);
+/** Words that say WHICH person or sample (donor_id, sample_uuid, orig.ident). */
+const WHO_WORDS: ReadonlySet<string> = new Set([
+  "donor", "donors", "patient", "patients", "individual", "ind", "subject", "participant",
+  "replicate", "rep", "sample", "samples", "orig", "ident",
+  "id", "ids", "name", "label", "code", "key", "nr", "no", "num", "number", "uuid", "barcode",
+  "tag", "hash", "accession", "short", "index", "idx", "alias",
+]);
+const NOT_AN_ENDING = new Set(["donor", "patient", "sample", "subject"]);
+
+function nameWords(name: string): string[] {
+  return (name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g) ?? []).map((w) => w.toLowerCase());
+}
+
+/** A donor- or sample-named column holding an attribute (donor_age), not the person.
+ *  A name ending in an identifier word (donor_id, patient_group_id) is the person. */
+export function isAttributeColumn(name: string): boolean {
+  const words = nameWords(name);
+  const last = words[words.length - 1];
+  if (last === undefined || (WHO_WORDS.has(last) && !NOT_AN_ENDING.has(last))) return false;
+  return words.some((w) => ATTRIBUTE_WORDS.has(w));
+}
+
+/** Every word says who (donor_id, Donor): ranked before other matches of its pattern. */
+function namesWho(name: string): boolean {
+  return nameWords(name).every((w) => WHO_WORDS.has(w) || /^\d+$/.test(w));
+}
+
+/** Pre-select the most donor-like column by name, or "" when none looks like one:
+ *  per pattern, an id-like name (donor_id) first; attributes (donor_age) never. */
 export function suggestReplicateColumn(cols: ObsColumnInfo[]): string {
+  const usable = cols.filter((c) => !isAttributeColumn(c.name));
   for (const re of REPLICATE_PATTERNS) {
-    const hit = cols.find((c) => re.test(c.name));
+    const hits = usable.filter((c) => re.test(c.name));
+    const hit = hits.find((c) => namesWho(c.name)) ?? hits[0];
     if (hit) return hit.name;
   }
   return "";

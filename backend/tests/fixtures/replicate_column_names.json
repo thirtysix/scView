@@ -1,0 +1,13 @@
+{
+  "_note": "Read by backend tests/test_donor_attribute_columns.py and frontend src/lib/de.test.ts: core/replicates.is_attribute_column and lib/de.ts isAttributeColumn give the same answer.",
+  "attribute": [
+    "donor_age", "donor_sex", "donor_BMI", "donor_cause_of_death", "donor_living_at_sample_collection",
+    "sample_preservation_method", "sample_derivation_process", "DonorAge", "patient_group", "age_of_donor",
+    "donor_organism.sex", "sample_type", "patient_disease_status", "subject_ethnicity"
+  ],
+  "person": [
+    "donor_id", "Donor", "donor", "patient", "PatientID", "patient_group_id", "sample_uuid", "sample",
+    "orig.ident", "orig_ident", "individual", "ind", "subject_id", "replicate", "donor_split",
+    "donor_organism.biomaterial_core.biomaterial_id", "sample_name"
+  ]
+}
