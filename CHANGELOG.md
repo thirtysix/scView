@@ -6,6 +6,10 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- `opentelemetry-api` now excludes only 1.46.0 instead of everything from 1.46: 1.46.1 works with FastAPI's
+  request telemetry again (full backend suite green on it).
+
 ## [0.93.0] - 2026-12-04
 
 Follow-ups from v0.92.0: saves of datasets opened from disk without reading them in, the header names long

@@ -7,7 +7,8 @@ dependencies = [
     "fastapi>=0.115.0",
     # 1.46.0 changed get_logger(); fastapi 0.165.1's ASGI telemetry still calls it with
     # positional arguments, so requests failed with a TypeError (CI, 2026-12-04).
-    "opentelemetry-api<1.46",
+    # 1.46.1 works again (full suite green, 2026-12-05), so only 1.46.0 is excluded.
+    "opentelemetry-api!=1.46.0",
     "uvicorn[standard]>=0.32.0",
     # 0.13 refuses "/" in h5 keys, which marker tables for labels like
     # "Tcm/Naive helper T cells" still write (as pts columns).
