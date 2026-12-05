@@ -245,6 +245,23 @@ def cnv_line(group: str, cnv_high: dict[str, dict] | None, n_cells: int) -> Line
                                   "CNV-high clusters (obs 'cnv_call')."))
 
 
+def _cnv_note(adata) -> str:
+    """The evidence note on the saved copy-number result: what CNV-high means, or (v0.94) why no
+    cell is called."""
+    from scview.core import cnv
+
+    try:
+        info = cnv.stored(adata)
+        context = cnv.summary_context(adata, info) if info is not None else None
+    except Exception:  # noqa: BLE001 - a note only
+        context = None
+    if context is not None and not context["tumour"]:
+        return (f"Copy number: no cell is called CNV-high ({context['why']}): the call is made only on tumour "
+                "cells (Copy number tab).")
+    return ("Copy number: from the saved copy-number result; CNV-high is inferred from expression "
+            "(likely malignant cells), not a diagnosis.")
+
+
 def cnv_shares(adata, column: str) -> tuple[dict[str, dict] | None, dict[str, dict] | None]:
     """(groups with any CNV-high cell, groups mostly CNV-high) for ``column``; (None, None) without a
     copy-number result. Best effort."""
@@ -517,8 +534,7 @@ def build(adata, column: str, report: cluster_qc.ClusterQCReport, db=None, index
     rules = decide_clusters(check or marker_randomness.RandomCheck(skipped="not compared"), report,
                             markers, cnv_high)[1] if markers else {}
     if cnv_some is not None:
-        out.notes.append("Copy number: from the saved copy-number result; CNV-high is inferred from expression "
-                         "(likely malignant cells), not a diagnosis.")
+        out.notes.append(_cnv_note(adata))
     rec = recorded_annotation(adata, column)
     out.annotation = rec["target"] if rec else None
 

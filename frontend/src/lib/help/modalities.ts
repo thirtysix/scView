@@ -90,6 +90,8 @@ export const MODALITIES_HELP: Record<string, string> = {
     "Colour the main plot by each cell's CNV score (how far its profile is from the reference overall) or by its CNV cluster (cells with similar profiles). Malignant cells usually stand out with high scores.",
   "cnv.call":
     "Obs column cnv_call: CNV-high for cells in a CNV-high cluster, reference-like for the rest. Colour by it, filter on it, or compare it with your labels. Copy number from RNA can miss tumours with few changes and can call normal cells of another tissue than the reference.",
+  "cnv.not_called":
+    "scView calls CNV-high clusters only on tumour cells: the dataset's metadata (obs disease or its title) names a cancer, or you say so here. On normal tissue, genes of one lineage that sit together on a chromosome (hepatocytes, for example) or ambient RNA read as gains against an immune reference.",
   "cnv.rows_by":
     "Which column groups the heatmap rows and the score boxes. The reference column is the default; choose clusters or samples to see whether a profile belongs to one of them.",
   "cnv.heatmap":

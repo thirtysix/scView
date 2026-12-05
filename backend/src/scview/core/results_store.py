@@ -114,7 +114,7 @@ def dataset_id_of(adaptor: Any) -> str | None:
 # (tests/test_step_kinds.py). Add a NEW kind freely; moving a kind that histories already
 # hold changes their counts, so results stored before would all turn stale once.
 ADDITIVE_STEPS = frozenset({
-    "spatial_autocorr", "gene_programs", "pseudotime", "paga", "cnv", "label_transfer",
+    "spatial_autocorr", "gene_programs", "pseudotime", "paga", "cnv", "cnv_call", "label_transfer",
     "annotation_crosscheck", "annotation_confidence", "annotation_confidence_unknown", "qc_state_label",
     "tf_motif_enrichment",
     "gwas_traits",

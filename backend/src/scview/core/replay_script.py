@@ -3790,8 +3790,9 @@ def _cnv(p: dict, ctx: _Ctx) -> Snippet:
                                                          if x not in ("genes", "chromosomes")})],
                        "genes or reference not recorded")
     _need(ctx, "infer_cnv")
-    if p.get("call_rule"):
+    if p.get("call_rule") and p.get("call_tumour", True):
         _need(ctx, "cnv_call")
+    ctx.runs["cnv"] = p  # a later cnv_call step decides the call again on these variables
     return Snippet(EXACT, [
         "# Copy number inferred from expression (inferCNV-style): the genes scView placed on the",
         f"# {p.get('assembly', 'genome')} genome (Ensembl {p.get('ensembl_release', '?')}), in genomic order.",
@@ -3816,9 +3817,14 @@ def _cnv(p: dict, ctx: _Ctx) -> Snippet:
 
 
 def _cnv_call_lines(p: dict, col: str, groups: list) -> list[str]:
-    """The per-dataset CNV-high call (v0.92); a run recorded before it has none."""
+    """The per-dataset CNV-high call (v0.92); a run recorded before it has none, and one
+    recorded without tumour context (v0.94, ``call_tumour`` false) calls nothing."""
     if not p.get("call_rule"):
         return []
+    if not p.get("call_tumour", True):
+        return [f"# No CNV-high call: {comment_text(p.get('call_why') or 'no tumour context')} (scView calls",
+                "# CNV-high clusters only on tumour cells).",
+                'adata.obs = adata.obs.drop(columns=["cnv_call"], errors="ignore")']
     return [
         "# Each CNV cluster called CNV-high or reference-like, as scView called it (an inference from",
         "# expression, not a diagnosis).",
@@ -3828,6 +3834,21 @@ def _cnv_call_lines(p: dict, col: str, groups: list) -> list[str]:
         f"limit={_lit(p.get('call_chrom_limit', 0.0))}, high_ratio={_lit(p.get('call_high_ratio', 2.0))}, "
         f"min_floor={_lit(p.get('call_min_floor', 1.2))}), categories=[\"CNV-high\", \"reference-like\"])",
     ]
+
+def _cnv_call(p: dict, ctx: _Ctx) -> Snippet:
+    """The CNV-high call decided again on the saved result (v0.94, ``cnv.recall``): the run's own
+    rule with the tumour context the user gave."""
+    run = ctx.runs.get("cnv")
+    if not run or not run.get("call_rule"):
+        return Snippet(NOT_REPLAYABLE, ["# The CNV-high call was decided again here, on a copy-number run this",
+                                        "# script does not recompute. Recorded:", *_param_comment(p)],
+                       "copy-number run not in the script")
+    q = {**run, "call_tumour": bool(p.get("tumour")), "call_why": p.get("why")}
+    if q["call_tumour"]:
+        _need(ctx, "cnv_call")
+    return Snippet(EXACT, ["# The CNV-high call decided again with the tumour context given in scView.",
+                           *_cnv_call_lines(q, run.get("reference_column"), run.get("reference_groups") or [])])
+
 
 def _keep_layout(p: dict, ctx: _Ctx) -> Snippet:
     key, seed, k = p.get("key"), p.get("seed"), p.get("n_neighbors")
@@ -4701,6 +4722,7 @@ _STEP_CODE: dict[str, Callable[[dict, _Ctx], Snippet]] = {
     "mito_refilter": _mito_refilter,
     "gene_programs": _gene_programs,
     "cnv": _cnv,
+    "cnv_call": _cnv_call,
     "keep_layout": _keep_layout,
     "label_transfer": _label_transfer,
     "hashing_demux": _hashing_demux,

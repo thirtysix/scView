@@ -55,6 +55,16 @@ and pericytes (1.24x), outside the reference, have no chromosome change and stay
 call is an inference from expression, never a diagnosis: the column says "CNV-high", not
 "malignant". Results saved before v0.92 have no call: they read with the strict cut.
 
+The call needs tumour context (v0.94, ``tumour_context``): the dataset's metadata names a cancer
+(``disease_context.dataset_disease``), or the user says the cells come from a tumour. QA round 11
+(Andrews 2024 PSC liver, no cancer, 89,637 cells) had 25,386 cells called CNV-high, 21,540 of them
+from the 6 normal livers: hepatocyte genes sit in chromosomal clusters (chr4 albumin/fibrinogen,
+chr16, chr9/11 apolipoproteins) that read as gains against an immune reference, the HLA region on
+chr6 as a loss, and ambient hepatocyte RNA gave control T cells the same profile. Without tumour
+context the clusters that pass the rule are kept as ``candidates`` and nothing is called: no
+``cnv_call`` column, and the annotator, cluster evidence and CellTypist see no CNV-high cells.
+A result saved before v0.94 is read the same way, its context from the metadata.
+
 What it cannot say: this is inferred from expression, not measured on DNA. It
 needs a true normal reference from the same samples; a reference of another
 tissue or batch shows as "copy number". Low depth gives noisy profiles, and
@@ -646,9 +656,10 @@ def _chrom_spans(windows: pd.DataFrame) -> list[dict[str, Any]]:
 
 
 def save(adata, p: CnvPlan, res: CnvResult, *, resources: dict | None = None,
-         fingerprint: str | None = None) -> dict[str, Any]:
+         fingerprint: str | None = None, tumour: bool | None = None) -> dict[str, Any]:
     """Store the result in ``adata`` (obsm, obs, uns, a provenance step); return
-    the summary. Replaces the uns entry, so ``write_derived`` sees it changed."""
+    the summary. Replaces the uns entry, so ``write_derived`` sees it changed.
+    ``tumour``: the user's word on tumour context, None to read the metadata (``tumour_context``)."""
     from scview.core import provenance
 
     created = datetime.now(timezone.utc).isoformat()
@@ -673,15 +684,7 @@ def save(adata, p: CnvPlan, res: CnvResult, *, resources: dict | None = None,
     adata.obs[SCORE_COL] = res.score.astype(np.float32)
     adata.obs[CLUSTER_COL] = pd.Categorical(np.asarray(res.labels).astype(str),
                                             categories=[str(c) for c in res.labels.categories])
-    rows = cluster_table(adata, info)
-    floor = call_floor(rows)
-    called = [r["cluster"] for r in rows if is_called(r, floor)]
-    labels = adata.obs[CLUSTER_COL].astype(str).to_numpy()
-    high_cells = np.isin(labels, called)
-    info["call"] = {"version": CALL_VERSION, "floor": floor, "min_floor": CALL_MIN_FLOOR,
-                    "high_ratio": HIGH_RATIO, "clusters": called, "n_cells": int(high_cells.sum())}
-    adata.obs[CALL_COL] = pd.Categorical(np.where(high_cells, CALL_HIGH, CALL_REFLIKE),
-                                         categories=[CALL_HIGH, CALL_REFLIKE])
+    apply_call(adata, info, tumour)
     adata.uns[UNS_KEY] = {
         "info": json.dumps(info),
         "window_chromosome": p.windows["chromosome"].to_numpy(dtype=object).astype(str),
@@ -690,7 +693,8 @@ def save(adata, p: CnvPlan, res: CnvResult, *, resources: dict | None = None,
     }
     limit = CHROM_CALL * (info.get("cut") or info.get("noise_sd") or 0.0)
     params = {**replay_params(p), "call_rule": CALL_VERSION, "call_high_ratio": HIGH_RATIO,
-              "call_min_floor": CALL_MIN_FLOOR, "call_chrom_limit": round(float(limit), 8)}
+              "call_min_floor": CALL_MIN_FLOOR, "call_chrom_limit": round(float(limit), 8),
+              "call_tumour": info["call"]["tumour"], "call_why": info["call"]["why"]}
     provenance.record_step(adata, step="cnv", tool="scview.cnv", params=params, resources=resources)
     return summary(adata, p.ref_column)
 
@@ -833,6 +837,78 @@ def call_text(info: dict[str, Any]) -> str:
             f"({call['floor']:g}x here) with at least one chromosome gained or lost")
 
 
+def tumour_context(adata, said: bool | None = None) -> dict[str, Any]:
+    """{tumour, said, why}: whether the CNV-high call applies. The user's word (``said``) wins;
+    else the dataset's metadata (``disease_context.dataset_disease``: obs ``disease`` or the title)
+    must name a cancer. ``why`` is a phrase for the UI and notes. Reads obs and uns only."""
+    if said is not None:
+        return {"tumour": bool(said), "said": bool(said),
+                "why": "you said these cells come from a tumour" if said
+                else "you said these cells do not come from a tumour"}
+    from scview.core.disease_context import dataset_disease
+
+    try:
+        disease = dataset_disease(adata)
+    except Exception as exc:  # noqa: BLE001 - unreadable metadata names no tumour
+        logger.warning("Disease metadata not read for the CNV call: %s", exc)
+        disease = None
+    if disease and disease["kind"] == "cancer":
+        return {"tumour": True, "said": None, "why": f"the dataset is from {disease['text']} ({disease['from']})"}
+    if disease:
+        return {"tumour": False, "said": None,
+                "why": f"the dataset's metadata names {disease['text']} ({disease['from']}), not a tumour"}
+    return {"tumour": False, "said": None, "why": "the dataset's metadata names no tumour"}
+
+
+def summary_context(adata, info: dict[str, Any]) -> dict[str, Any]:
+    """The tumour context a saved result's call was made with (before v0.94: the metadata now)."""
+    call = info.get("call")
+    if call and "tumour" in call:
+        return {k: call.get(k) for k in ("tumour", "said", "why")}
+    return tumour_context(adata)
+
+
+def apply_call(adata, info: dict[str, Any], said: bool | None = None) -> dict[str, Any]:
+    """Decide the per-dataset call on a saved profile and write it: ``info["call"]`` and, with
+    tumour context, obs ``cnv_call``; without it the column is removed and the clusters that pass
+    the rule are kept only as ``candidates``. Returns ``info`` (changed in place)."""
+    rows = cluster_table(adata, info)
+    floor = call_floor(rows)
+    candidates = [r["cluster"] for r in rows if is_called(r, floor)]
+    ctx = tumour_context(adata, said)
+    called = candidates if ctx["tumour"] else []
+    labels = adata.obs[CLUSTER_COL].astype(str).to_numpy()
+    high_cells = np.isin(labels, called)
+    info["call"] = {"version": CALL_VERSION, "floor": floor, "min_floor": CALL_MIN_FLOOR,
+                    "high_ratio": HIGH_RATIO, "clusters": called, "n_cells": int(high_cells.sum()),
+                    "tumour": ctx["tumour"], "said": ctx["said"], "why": ctx["why"], "candidates": candidates,
+                    "n_candidate_cells": int(np.isin(labels, candidates).sum())}
+    if ctx["tumour"]:
+        adata.obs[CALL_COL] = pd.Categorical(np.where(high_cells, CALL_HIGH, CALL_REFLIKE),
+                                             categories=[CALL_HIGH, CALL_REFLIKE])
+    elif CALL_COL in adata.obs.columns:
+        del adata.obs[CALL_COL]
+    return info
+
+
+def recall(adata, said: bool | None) -> dict[str, Any]:
+    """Decide the call again on the saved result with the user's word on tumour context (None:
+    the metadata), without running copy number again; a provenance step ``cnv_call``. Returns the
+    summary. Replaces the uns entry, so ``write_derived`` sees it changed."""
+    from scview.core import provenance
+
+    info = stored(adata)
+    if info is None or CLUSTER_COL not in adata.obs.columns:
+        raise CnvError("No copy-number result for this dataset yet: run it first.")
+    apply_call(adata, info, said)
+    adata.uns[UNS_KEY] = {**adata.uns[UNS_KEY], "info": json.dumps(info)}
+    call = info["call"]
+    provenance.record_step(adata, step="cnv_call", tool="scview.cnv",
+                           params={"tumour": call["tumour"], "said": call["said"], "why": call["why"],
+                                   "run_id": info.get("run_id")})
+    return summary(adata, info["reference_column"])
+
+
 def _quick_rows(adata, info: dict) -> list[dict[str, Any]]:
     """Per CNV cluster: ratio and reference share only (no chromosome means): the strict cut."""
     labels = adata.obs[CLUSTER_COL].astype(str).to_numpy()
@@ -851,11 +927,14 @@ def _quick_rows(adata, info: dict) -> list[dict[str, Any]]:
 
 def called_clusters(adata, info: dict | None = None) -> set[str] | None:
     """The CNV clusters called CNV-high (the saved call; a result saved before v0.92: the strict
-    cut), or None without a result. Reads obs only."""
+    cut), or None without a result. Empty without tumour context (``tumour_context``; a result
+    saved before v0.94 takes it from the metadata). Reads obs only."""
     info = info if info is not None else stored(adata)
     if info is None or CLUSTER_COL not in adata.obs.columns:
         return None
     call = info.get("call")
+    if not summary_context(adata, info)["tumour"]:
+        return set()
     if call:
         return {str(c) for c in call.get("clusters") or []}
     return {r["cluster"] for r in _quick_rows(adata, info) if is_high(r)}
@@ -900,13 +979,23 @@ def summary(adata, groupby: str | None = None) -> dict[str, Any]:
         out["by_group"] = None
         out["by_group_error"] = str(exc)
     out["clusters"] = cluster_table(adata, info)
-    called = set((info.get("call") or {}).get("clusters") or [])
+    # The saved per-dataset call (a result saved before v0.92 has none: the strict cut), empty
+    # without tumour context (``called_clusters``); ``candidate``: passes the rule all the same.
+    called = called_clusters(adata, info) or set()
+    call = info.get("call")
+    context = summary_context(adata, info)
+    if call and "tumour" in call:
+        candidates = {str(c) for c in call.get("candidates") or []}
+    else:
+        candidates = ({str(c) for c in call.get("clusters") or []} if call
+                      else {r["cluster"] for r in out["clusters"] if is_high(r)})
     for r in out["clusters"]:
         r["high"] = is_high(r)
-        # The saved per-dataset call; a result saved before v0.92 has none: the strict cut
-        r["called"] = r["cluster"] in called if info.get("call") else r["high"]
-    out["call"] = info.get("call")
+        r["called"] = r["cluster"] in called
+        r["candidate"] = r["cluster"] in candidates
+    out["call"] = call
     out["call_rule"] = call_text(info)
+    out["tumour"] = context
     return out
 
 
@@ -1051,6 +1140,9 @@ def grounding_lines(adata) -> tuple[list[str], str]:
         if info.get("call"):
             parts.append(f" obs '{CALL_COL}' marks their cells '{CALL_HIGH}' and the rest '{CALL_REFLIKE}': "
                          "likely malignant cells by this inference, not a diagnosis.")
+    elif not (context := summary_context(adata, info))["tumour"]:
+        parts.append(f" Not called: {context['why']}, and the CNV-high call is made only on tumour cells (on other "
+                     "tissue, lineage genes that sit together on a chromosome or ambient RNA read as gains).")
     else:
         parts.append(f" No CNV cluster is called CNV-high ({call_text(info)}).")
     if any(str(n).startswith("layers['counts'] holds log values") for n in info.get("notes") or []):

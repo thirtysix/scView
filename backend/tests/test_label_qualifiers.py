@@ -150,6 +150,17 @@ def test_qc_notes_name_damaged_clusters_with_their_numbers():
     assert "genes/cell vs" in notes["4"] and "mitochondrial vs" in notes["4"] and "flagged low quality" in notes["4"]
 
 
+def test_qc_notes_leave_out_mito_when_both_medians_are_zero():
+    # Single-nucleus data (median % mito 0): every note read "0.0% mitochondrial vs 0.0%" (v0.94).
+    a = _qc_data()
+    a.obs["pct_counts_mt"] = np.where(np.arange(a.n_obs) % 10 == 0, 0.4, 0.0)  # mito reads in 1 nucleus of 10
+    notes = P._annotation_qc_notes(a, "cluster")
+    assert set(notes) == {"4"} and "mitochondrial" not in notes["4"]
+    assert notes["4"].startswith("median ") and "flagged low genes" in notes["4"]
+    a.obs["pct_counts_mt"] = np.r_[np.zeros(4 * N), np.full(N, 0.1)]  # not both zero: kept
+    assert "0.1% mitochondrial vs 0.0%" in P._annotation_qc_notes(a, "cluster")["4"]
+
+
 def test_annotator_sees_qc_notes_and_a_low_quality_answer_is_kept_without_an_id(monkeypatch):
     a = _qc_data()
     sent: list[str] = []
