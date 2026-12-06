@@ -457,6 +457,92 @@ async def test_a_failed_edit_lets_go_of_the_copy_it_read_in(dataset_manager, bac
     assert cached.adata.isbacked and cached.adata.n_obs == 300
 
 
+async def test_a_failed_edit_frees_its_copy_before_the_hold_ends(dataset_manager, backed, monkeypatch):
+    # v0.94 (QA round 11): the work raised in its worker thread while it held the copy as a
+    # local; the error's traceback kept that frame, so the give-back's collection, which runs
+    # while the error still propagates, freed nothing. The hold ended anyway, 5.6 GB stayed
+    # in use, and the next request's load was OOM-killed at 6 GB.
+    from scview.core.obs_writes import dataset_edit
+
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    refs: list = []
+    seen: list[bool] = []
+
+    def collect():
+        gc.collect()
+        seen.append(refs[0]() is None)
+
+    monkeypatch.setattr(memory_budget, "release_memory", collect)
+
+    def work():
+        adata = working_copy.in_memory(adaptor)
+        refs.append(weakref.ref(adata))
+        raise LookupError(f"'NoSuchLabel' is not a category ({adata.n_obs} cells)")
+
+    with pytest.raises(LookupError):
+        async with dataset_edit(did) as held:
+            await working_copy.make_room(dataset_manager, did, adaptor)
+            await held.run(work)
+    await _given_back()
+    assert seen == [True]  # unreachable when the memory is given back, not only later
+
+
+async def test_a_failed_held_read_frees_its_work_before_the_hold_ends(dataset_manager, monkeypatch):
+    # The same for ``reading`` outside an edit: what the failed work held as locals (a block
+    # of scores, a dense copy) is unreachable when the memory is given back.
+    did = _register(Path(dataset_manager.data_dir))
+    await dataset_manager.get_or_load_dataset(did)
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *a, **k: memory_budget.MemoryBudget(8 * GB, 1 * GB, True, "container limit"))
+
+    class Block:
+        pass
+
+    refs: list = []
+    seen: list[bool] = []
+
+    def collect():
+        gc.collect()
+        seen.append(refs[0]() is None)
+
+    monkeypatch.setattr(memory_budget, "release_memory", collect)
+
+    def work():
+        block = Block()
+        block.self = block  # a cycle, as an AnnData has: only the collection frees it
+        refs.append(weakref.ref(block))
+        raise LookupError("no such gene set")
+
+    with pytest.raises(LookupError):
+        async with working_copy.reading(dataset_manager, did, 2 * GB, "Scoring") as held:
+            await held.run(work)
+    await _given_back()
+    assert seen == [True]
+
+
+async def test_a_rename_of_a_missing_label_reads_nothing_in(client, dataset_manager, backed, monkeypatch):
+    # v0.94 (QA round 11): "NoSuchLabel" -> an existing label counted as a merge, so the route
+    # read the whole backed dataset in (5.6 GB of 6) before it found the label missing.
+    did = _register(Path(dataset_manager.data_dir))
+    await dataset_manager.get_or_load_dataset(did)
+    reads: list[str] = []
+    real = working_copy.make_room
+
+    async def counting(*a, **k):
+        reads.append("make_room")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(working_copy, "make_room", counting)
+    for body, code in (({"old": "NoSuchLabel", "new": "a"}, 404), ({"old": "a", "new": "b"}, None)):
+        r = await client.post(f"{API}/datasets/{did}/metadata/grp/rename", json=body)
+        if code:
+            assert r.status_code == code and "NoSuchLabel" in r.json()["detail"]
+            assert reads == [] and await _is_backed(dataset_manager, did)
+    r = await client.post(f"{API}/datasets/{did}/metadata/nosuchcolumn/rename", json={"old": "a", "new": "b"})
+    assert r.status_code == 404 and reads == ["make_room"]  # only the real merge read in
+
+
 async def test_make_room_outside_an_edit_is_an_error_for_a_backed_dataset(dataset_manager, backed):
     did = _register(Path(dataset_manager.data_dir))
     adaptor = await dataset_manager.get_or_load_dataset(did)

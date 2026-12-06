@@ -298,6 +298,7 @@ async def get_markers(
     # Markers for a specific obs column: stored ones, else computed once and stored
     # under the column's key (as the pipeline does), so the next visit is instant.
     if groupby_column:
+        read_in = 0
         if not adaptor.has_markers(column=groupby_column):
             # Saving rewrites the dataset's file, so one edit at a time; a request
             # that waited here usually finds the markers already computed.
@@ -320,6 +321,12 @@ async def get_markers(
                                                     instead=MARKERS_INSTEAD) as read:
                         await read.run_with(held, _compute_and_save, dm, dataset_id, adaptor,
                                             groupby_column)
+                    read_in = copy
+        if read_in:
+            # Read in from its file for them: the copy stays for the next request only while
+            # the working reserve stays free beside it (QA round 11: 4.9 of 6 GB left held,
+            # copy number then refused).
+            await dm.settle_read_in(dataset_id)
         adaptor = await ensure_specificity(dm, dataset_id, adaptor, groupby_column)
         df = adaptor.get_markers(
             groupby=groupby if groupby else None,

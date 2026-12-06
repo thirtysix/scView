@@ -701,3 +701,43 @@ def test_a_file_processed_elsewhere_compares_with_the_clustering_the_app_shows()
     assert active_clustering(a) == "leiden"  # the same order as the app's own pick
     del a.obs["cluster"], a.obs["leiden"]
     assert active_clustering(a) is None
+
+
+# -- a dataset opened backed: why, and the way forward (QA round 11) --------------------------
+
+
+def _backed(tmp_path: Path) -> ad.AnnData:
+    path = tmp_path / "data.h5ad"
+    _counts().write_h5ad(path)
+    return ad.read_h5ad(path, backed="r")
+
+
+def test_a_backed_file_over_the_size_says_its_size_and_offers_a_subset(tmp_path, monkeypatch):
+    from scview.core import anndata_adaptor
+
+    a = _backed(tmp_path)
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 1024)
+    with pytest.raises(hs.SensitivityError) as e:
+        hs.check(a)
+    text = str(e.value)
+    assert "its file is 0.0 GB, over the 0.0 GB scView opens in memory" in text
+    assert "New dataset" in text and "subset_dataset" in text and "over 2 GB" not in text
+    assert "SCVIEW_MEMORY_GB" not in text  # more memory would not open it in memory
+
+
+def test_a_file_opened_backed_for_memory_says_so_and_offers_more_memory(tmp_path, monkeypatch):
+    # A 1.26 GB file at 6 GB was told "over 2 GB": it was backed because 4.2 GB in memory
+    # does not fit beside the working reserve.
+    from scview.core import anndata_adaptor, dataset_manager, memory_budget
+
+    a = _backed(tmp_path)
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 2 * 1024**3)
+    monkeypatch.setattr(dataset_manager, "load_plan",
+                        lambda path: dataset_manager.LoadPlan(int(4.2 * 1024**3), 10**8))
+    monkeypatch.setattr(memory_budget, "read_budget", lambda *x, **k: memory_budget.MemoryBudget(
+        6 * 1024**3, 1024**3, True, "container limit"))
+    with pytest.raises(hs.SensitivityError) as e:
+        hs.check(a)
+    text = str(e.value)
+    assert "in memory it needs about 4.2 GB, which does not fit beside the working reserve" in text
+    assert "6.0 GB limit" in text and "New dataset" in text and "SCVIEW_MEMORY_GB" in text

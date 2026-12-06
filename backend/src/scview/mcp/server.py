@@ -35,9 +35,9 @@ from scview.mcp import (  # noqa: F401 - these register their tools
 
 INSTRUCTIONS = """\
 scView: single-cell RNA-seq analysis running locally; these tools call the same routes as its browser UI.
-- Start: list_datasets, get_dataset (columns, steps, storage: what in memory/backed/large mode allows), assess_dataset.
-- preflight before a big run. Long work is a job (run_pipeline, annotate_celltypist, milo, import_public_dataset, cnv,
-  joint_embedding; others wait 20 s first): job_status(job_id, wait_seconds=50) until complete; cancel_job stops it.
+- Start: list_datasets, get_dataset (columns, steps, storage: in memory/backed/large mode), assess_dataset; close_dataset
+  drops one from memory (stays in the library). preflight before a big run. Long work is a job (run_pipeline, annotate_celltypist,
+  milo, import_public_dataset, cnv, joint_embedding; others wait 20 s first): job_status(job_id, wait_seconds=50); cancel_job.
 - Conditions with donors: be donor-aware. differential_expression(method="pseudobulk") within a cell type,
   per_donor_expression, composition_test (donors as replicates), not cell-level p alone. Read the warnings.
 - Cell types: annotate_celltypist (celltypist_models: your tissue's), marker_db_check, annotation_crosscheck; set_labels

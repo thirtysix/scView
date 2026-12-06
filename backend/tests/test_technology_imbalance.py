@@ -10,7 +10,7 @@ import pytest
 
 from scview.api.v1.de import differential_expression_compare
 from scview.core.composition import composition_test
-from scview.core.confounding import one_sided_levels
+from scview.core.confounding import aliased_columns, one_sided_levels
 from tests.test_pseudobulk_covariates import _req
 from tests.test_pseudobulk_voom import _DM, _counts
 
@@ -51,8 +51,9 @@ def test_a_technology_that_is_the_condition_is_named():
     a = _kidney()
     a.obs["assay"] = a.obs["cond"].map({"A": "5p", "B": "3p"}).astype("category")
     sides = {"A": (a.obs["cond"] == "A").to_numpy(), "B": (a.obs["cond"] == "B").to_numpy()}
-    hits = one_sided_levels(a.obs, sides, skip=["cond"])
-    assert {h["value"] for h in hits} == {"5p", "3p"}
+    # Said once as aliased (tests/test_technology_aliased.py), not per value with covariate advice.
+    assert one_sided_levels(a.obs, sides, skip=["cond"]) == []
+    assert [h["column"] for h in aliased_columns(a.obs, sides, skip=["cond"])] == ["assay"]
     # A batch-named column nested in the sides is the usual design: the replicate guard's job.
     a.obs["batch"] = a.obs["library"]
     assert all(h["column"] != "batch" for h in one_sided_levels(a.obs, sides, skip=["cond"]))

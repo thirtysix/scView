@@ -24,16 +24,74 @@ DONOR_PATTERNS = [
 ]
 
 
+# A donor-named column that says something ABOUT the person or sample, not which one it is:
+# CELLxGENE's schema adds donor_age, donor_cause_of_death, donor_living_at_sample_collection,
+# sample_preservation_method and sample_derivation_process to every Discover dataset, others
+# donor_sex, donor_BMI, patient_group. Taken as the person, age bins pooled unrelated people
+# (QA round 11, PSC liver). Words of the name (camelCase split), any of these: an attribute.
+ATTRIBUTE_WORDS = frozenset((
+    "age", "ages", "sex", "gender", "bmi", "cause", "death", "living", "alive", "ethnicity", "ethnic",
+    "race", "ancestry", "weight", "height", "smoker", "smoking", "alcohol", "status", "disease",
+    "diagnosis", "condition", "type", "group", "cohort", "tissue", "organ", "site", "region",
+    "location", "time", "day", "days", "year", "years", "date", "stage", "grade", "treatment",
+    "therapy", "history", "collection", "method", "process", "derivation", "preservation", "source",
+    "origin", "development", "genotype", "phenotype", "outcome", "survival", "response", "protocol",
+    "assay", "chemistry", "interval", "handling", "batch",
+))
+# Words that name WHICH person or sample (donor_id, sample_uuid, PatientNumber, orig.ident).
+_WHO_WORDS = frozenset((
+    "donor", "donors", "patient", "patients", "individual", "ind", "subject", "participant",
+    "replicate", "rep", "sample", "samples", "orig", "ident",
+    "id", "ids", "name", "label", "code", "key", "nr", "no", "num", "number", "uuid", "barcode",
+    "tag", "hash", "accession", "short", "index", "idx", "alias",
+))
+_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def _words(name: str) -> list[str]:
+    return [w.lower() for w in _WORD_RE.findall(str(name))]
+
+
+def is_attribute_column(name: str) -> bool:
+    """A donor- or sample-named column that holds an attribute of the person or sample
+    (donor_age, donor_cause_of_death, sample_preservation_method), never the person: the
+    ONE rule for every donor/sample detector (here, selection facts, learned gates, the
+    CELLxGENE check, V(D)J sample choices; the frontend's lib/de.ts mirrors it). A name
+    that ends in an identifier word (donor_id, patient_group_id) is the person."""
+    words = _words(name)
+    if not words or words[-1] in _WHO_WORDS - {"donor", "patient", "sample", "subject"}:
+        return False
+    return any(w in ATTRIBUTE_WORDS for w in words)
+
+
+def _names_who(name: str) -> bool:
+    """Every word of the name says who (donor_id, Donor, sample_uuid): ranked before the
+    other matches of its pattern (donor_split), so donor_id wins when present."""
+    return all(w in _WHO_WORDS or w.isdigit() for w in _words(name))
+
+
+def _measured(s) -> bool:
+    """A float column with non-whole values (a BMI, an age in years): a measurement."""
+    if not pd.api.types.is_float_dtype(s):
+        return False
+    v = np.asarray(s, dtype=float)
+    v = v[np.isfinite(v)]
+    return bool(v.size) and not np.all(v == np.round(v))
+
+
 def donor_candidates(obs, exclude: Iterable[str] = ()) -> list[str]:
-    """Donor-like obs columns with more than one value, best-named first."""
+    """Donor-like obs columns with more than one value, best-named first: per pattern, the
+    names that only say who (donor_id) before the rest; attributes of the person or sample
+    (``is_attribute_column``) and measured values never count."""
     skip = set(exclude)
     out: list[str] = []
     for pattern in DONOR_PATTERNS:
-        for col in obs.columns:
-            name = str(col)
-            if name in skip or name in out or not pattern.search(name):
+        hits = [str(c) for c in obs.columns if pattern.search(str(c))]
+        for name in sorted(hits, key=lambda n: not _names_who(n)):
+            if name in skip or name in out or is_attribute_column(name):
                 continue
-            if obs[col].nunique(dropna=True) > 1:
+            col = obs[name]
+            if col.nunique(dropna=True) > 1 and not _measured(col):
                 out.append(name)
     return out
 

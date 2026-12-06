@@ -45,6 +45,7 @@ from scipy.stats import norm, rankdata
 
 from scview.core.gene_filters import is_ribo_mito
 from scview.core.marker_selection import MAX_PADJ, MIN_LOGFC, MIN_PTS
+from scview.core.replicates import is_attribute_column
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,8 @@ def composition_columns(obs: pd.DataFrame, color_by: str | None = None) -> list[
             name = str(col)
             if name in out or name.startswith("_") or not rx.search(name):
                 continue
+            if rx is _SAMPLE_RE and is_attribute_column(name):
+                continue  # donor_age, sample_preservation_method: not the sample
             if _usable(obs, name):
                 out.append(name)
                 break

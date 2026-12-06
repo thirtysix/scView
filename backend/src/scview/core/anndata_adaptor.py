@@ -18,7 +18,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import (
-    category_order, expression_range, haemoglobin, large_layout, large_mode, marker_specificity,
+    category_order, cnv, expression_range, haemoglobin, large_layout, large_mode, marker_specificity,
     protein, request_pins, scaling, spatial,
 )
 from scview.core import gene_store as gene_store_mod
@@ -508,6 +508,7 @@ class AnnDataAdaptor:
             # Spatial coordinates in scanpy/squidpy's layout (obs and uns are in memory
             # even when X is backed): library_id, uns["scview_spatial"].
             spatial.adopt(adata)
+            cnv.drop_earlier_call(adata)  # a 0.92-0.93 call without tumour context
             self._large.opened(self.h5ad_path, large)
             # The markers / enrichment as saved, so a re-run's save keeps the old ones.
             uns_history.capture(self, adata)
@@ -541,6 +542,7 @@ class AnnDataAdaptor:
                 mem = _read_in_keeping_open(adata)  # arrays already in memory are shared
                 protein.adopt_obsm(mem)  # as an in-memory open does
                 spatial.adopt(mem)
+                cnv.drop_earlier_call(mem)
                 self._adata = mem
                 request_pins.let_go(self)  # the request that reads it in is done with the file
                 self._retire(adata)
@@ -1424,11 +1426,15 @@ class AnnDataAdaptor:
         this adaptor opens the file backed again (a file handle and the tables, never the
         matrix) instead of the copy. Only for a dataset that opens backed (``close`` keeps
         an in-memory dataset on purpose); a no-op otherwise."""
+        if self.holds_read_in():
+            self._adata = None
+
+    def holds_read_in(self) -> bool:
+        """Whether this adaptor serves an in-memory copy (``to_memory``) of a file that opens
+        backed: ``drop_read_in`` would put the dataset back on disk."""
         if self._large.large or self._adata is None or getattr(self._adata, "isbacked", False):
-            return
-        if not (self.force_backed or opens_backed(Path(self.h5ad_path).stat().st_size)):
-            return
-        self._adata = None
+            return False
+        return bool(self.force_backed or opens_backed(Path(self.h5ad_path).stat().st_size))
 
     # ------------------------------------------------------------------
     # Large datasets: matrices on disk (core/large_mode.py)

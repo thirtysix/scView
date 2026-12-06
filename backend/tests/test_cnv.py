@@ -265,7 +265,7 @@ def test_mouse_genome_is_picked_from_the_symbols():
 def saved(tumour_run):
     a0, p, r = tumour_run
     a = a0.copy()
-    cnv.save(a, p, r, fingerprint="fp")
+    cnv.save(a, p, r, fingerprint="fp", tumour=True)  # the fixture has no disease metadata
     return a, p, r
 
 
@@ -341,8 +341,10 @@ def test_save_writes_the_call_and_old_results_read_with_the_strict_cut(saved):
     lines, detail = cnv.grounding_lines(a)
     assert "CNV-high clusters" in lines[1] and f"obs '{cnv.CALL_COL}'" in lines[1] and "not a diagnosis" in lines[1]
     assert "called CNV-high" in detail
-    # A result saved before v0.92: no call in its info, no column. It reads with the strict cut.
+    # A result saved before v0.92: no call in its info, no column. It reads with the strict cut
+    # (when its metadata names a cancer, v0.94).
     old = a.copy()
+    old.obs["disease"] = "carcinoma"
     entry = dict(old.uns[cnv.UNS_KEY])
     old_info = json.loads(entry["info"])
     old_info.pop("call")
@@ -356,6 +358,133 @@ def test_save_writes_the_call_and_old_results_read_with_the_strict_cut(saved):
     assert cnv.called_cells(ad.AnnData(X=np.zeros((3, 3)))) is None
     assert cnv.high_groups(ad.AnnData(X=np.zeros((3, 3)), obs=pd.DataFrame({"g": list("abc")},
                                                                          index=list("xyz"))), "g") is None
+
+
+def _saved_with(tumour_run, disease=None, tumour=None):
+    a0, p, r = tumour_run
+    a = a0.copy()
+    if disease is not None:
+        a.obs["disease"] = pd.Categorical([disease] * a.n_obs)
+    cnv.save(a, p, r, fingerprint="fp", tumour=tumour)
+    return a
+
+
+def test_without_tumour_context_nothing_is_called(tumour_run):
+    """QA round 11 (v0.94): a liver with no cancer had 25,386 cells called CNV-high (hepatocyte gene
+    clusters read as gains). The call needs tumour context; without it the clusters that pass the
+    rule are kept as candidates, no cnv_call column is written and no reader sees CNV-high cells."""
+    a = _saved_with(tumour_run)  # no metadata at all
+    epi = (a.obs["cell_type"] == "Epi").to_numpy()
+    call = cnv.stored(a)["call"]
+    assert call["tumour"] is False and call["said"] is None and call["why"] == "the dataset's metadata names no tumour"
+    assert call["clusters"] == [] and call["n_cells"] == 0
+    assert call["candidates"] and call["n_candidate_cells"] == int(epi.sum())
+    assert cnv.CALL_COL not in a.obs.columns
+    assert cnv.called_clusters(a) == set() and not cnv.called_cells(a).any()
+    assert cnv.high_groups(a, "cell_type") == {}
+    s = cnv.summary(a)
+    assert s["tumour"] == {"tumour": False, "said": None, "why": "the dataset's metadata names no tumour"}
+    assert not any(c["called"] for c in s["clusters"])
+    assert {c["cluster"] for c in s["clusters"] if c["candidate"]} == set(call["candidates"])
+    lines, detail = cnv.grounding_lines(a)
+    assert "Not called: the dataset's metadata names no tumour" in lines[1] and "0 CNV cluster(s)" in detail
+    step = provenance.read_provenance(a)["history"][-1]["params"]
+    assert step["call_tumour"] is False
+    # A disease that is not a cancer is named; a cancer in the metadata calls them
+    b = _saved_with(tumour_run, disease="primary sclerosing cholangitis")
+    assert cnv.stored(b)["call"]["why"] == ("the dataset's metadata names primary sclerosing cholangitis "
+                                            "(obs 'disease'), not a tumour")
+    assert not cnv.called_cells(b).any()
+    c = _saved_with(tumour_run, disease="hepatocellular carcinoma")
+    assert cnv.stored(c)["call"]["tumour"] is True and np.array_equal(cnv.called_cells(c), epi)
+    assert (c.obs[cnv.CALL_COL].astype(str).to_numpy()[epi] == cnv.CALL_HIGH).all()
+    # The user's word wins over the metadata, both ways
+    d = _saved_with(tumour_run, disease="hepatocellular carcinoma", tumour=False)
+    assert cnv.stored(d)["call"]["why"] == "you said these cells do not come from a tumour"
+    assert not cnv.called_cells(d).any()
+
+
+def test_the_call_is_decided_again_without_a_rerun(tumour_run):
+    a = _saved_with(tumour_run)
+    epi = (a.obs["cell_type"] == "Epi").to_numpy()
+    profile = a.obsm[cnv.OBSM_KEY].copy()
+    before = id(a.uns[cnv.UNS_KEY])
+    s = cnv.recall(a, True)
+    assert id(a.uns[cnv.UNS_KEY]) != before  # replaced, so write_derived saves it
+    assert s["tumour"]["said"] is True and {c["cluster"] for c in s["clusters"] if c["called"]} == set(
+        s["call"]["candidates"])
+    assert np.array_equal(cnv.called_cells(a), epi) and (a.obsm[cnv.OBSM_KEY] == profile).all()
+    assert list(a.obs[cnv.CALL_COL].cat.categories) == [cnv.CALL_HIGH, cnv.CALL_REFLIKE]
+    step = provenance.read_provenance(a)["history"][-1]
+    assert step["step"] == "cnv_call" and step["params"]["tumour"] is True
+    # Back to the metadata: nothing called, the column goes
+    cnv.recall(a, None)
+    assert cnv.CALL_COL not in a.obs.columns and not cnv.called_cells(a).any()
+    with pytest.raises(cnv.CnvError, match="run it first"):
+        cnv.recall(ad.AnnData(X=np.zeros((3, 3))), True)
+
+
+def test_a_call_saved_before_v094_follows_the_metadata(saved):
+    """A 0.92-0.93 call (no tumour context in it) on a dataset whose metadata names no cancer: no
+    CNV-high cells for the annotator; with a cancer in the metadata the saved clusters stand."""
+    a, _, _ = saved
+    old = a.copy()
+    entry = dict(old.uns[cnv.UNS_KEY])
+    info = json.loads(entry["info"])
+    for k in ("tumour", "said", "why", "candidates", "n_candidate_cells"):
+        info["call"].pop(k)
+    entry["info"] = json.dumps(info)
+    old.uns[cnv.UNS_KEY] = entry
+    assert cnv.called_clusters(old) == set() and cnv.summary(old)["tumour"]["tumour"] is False
+    assert {c["cluster"] for c in cnv.summary(old)["clusters"] if c["candidate"]} == set(info["call"]["clusters"])
+    # The card says what the earlier version called; on open the stale column goes (user, 2026-12-06)
+    earlier = cnv.summary(old)["earlier_call"]
+    assert earlier == {"clusters": [str(c) for c in info["call"]["clusters"]], "n_cells": info["call"]["n_cells"]}
+    assert earlier["n_cells"] > 0 and cnv.CALL_COL in old.obs.columns
+    kept = old.copy()
+    assert cnv.drop_earlier_call(old) and cnv.CALL_COL not in old.obs.columns
+    assert not cnv.drop_earlier_call(old) and cnv.summary(old)["earlier_call"] == earlier
+    # A call made with tumour context, or a cancer in the metadata, stays
+    assert not cnv.drop_earlier_call(a) and cnv.CALL_COL in a.obs.columns
+    assert cnv.summary(a)["earlier_call"] is None
+    kept.obs["disease"] = "lung adenocarcinoma"
+    assert not cnv.drop_earlier_call(kept) and cnv.CALL_COL in kept.obs.columns
+    assert cnv.summary(kept)["earlier_call"] is None
+    old.obs["disease"] = "lung adenocarcinoma"
+    assert cnv.called_clusters(old) == set(info["call"]["clusters"])
+
+
+def test_an_earlier_call_is_dropped_when_the_dataset_opens(saved, tmp_path):
+    """The adaptor's open removes a 0.92-0.93 call column that no longer applies, in memory."""
+    from scview.core.anndata_adaptor import AnnDataAdaptor
+
+    a, _, _ = saved
+    old = a.copy()
+    entry = dict(old.uns[cnv.UNS_KEY])
+    info = json.loads(entry["info"])
+    for k in ("tumour", "said", "why", "candidates", "n_candidate_cells"):
+        info["call"].pop(k)
+    entry["info"] = json.dumps(info)
+    old.uns[cnv.UNS_KEY] = entry
+    path = tmp_path / "old.h5ad"
+    old.write_h5ad(path)
+    opened = AnnDataAdaptor(str(path)).adata
+    assert cnv.CALL_COL not in opened.obs.columns and cnv.summary(opened)["earlier_call"]["n_cells"] > 0
+
+
+def test_replay_follows_the_tumour_context(tumour_run):
+    a = _saved_with(tumour_run)
+    script = replay_script.build_script(a)
+    assert "def cnv_call(" not in script and 'adata.obs.drop(columns=["cnv_call"]' in script
+    assert "# No CNV-high call: the dataset's metadata names no tumour" in script
+    cnv.recall(a, True)
+    script = replay_script.build_script(a)
+    assert "def cnv_call(" in script and replay_script.describe(a)[-1]["status"] == replay_script.EXACT
+    tail = script.split("The CNV-high call decided again")[1]
+    assert 'adata.obs["cnv_call"] = pd.Categorical(cnv_call(' in tail
+    # A call decided again with no copy-number run in the script
+    snip = replay_script._cnv_call({"tumour": True}, replay_script._Ctx(adata=a))
+    assert snip.status == replay_script.NOT_REPLAYABLE
 
 
 def test_heatmap_decodes_to_sampled_cells_by_genome(saved):
@@ -448,3 +577,30 @@ def test_a_counts_layer_holding_log_values_is_flagged():
     assert "Caution: the counts layer held log values" in cnv.grounding_lines(b)[0][1]
     a.layers["counts"] = sp.csr_matrix(np.round(a.raw.X.toarray() * 3))  # integers: real counts
     assert cnv.log_counts_layer(a) is None
+
+
+def test_the_sampled_detection_is_exact_on_small_data_and_close_on_large():
+    rng = np.random.default_rng(3)
+    p = rng.uniform(0.0, 0.2, 300)
+    small = sp.csr_matrix((rng.random((4000, 300)) < p).astype(np.float32))
+    src = cnv.Source(small, pd.Index([f"g{i}" for i in range(300)]), "log", "x")
+    assert np.array_equal(cnv.sampled_detection(src), cnv.detected_fraction(src))
+    big = sp.csr_matrix((rng.random((60_000, 300)) < p).astype(np.float32))
+    src = cnv.Source(big, src.names, "log", "x")
+    got = cnv.sampled_detection(src)
+    assert np.abs(got - cnv.detected_fraction(src)).max() < 0.02
+    assert np.array_equal(got, cnv.sampled_detection(src))  # the same sample every time
+    dense = cnv.Source(big.toarray(), src.names, "log", "x")
+    assert np.array_equal(cnv.sampled_detection(dense), got)
+
+
+@pytest.mark.parametrize("compiled, measured_mib", [(True, 1659), (False, 1987)])
+def test_preflight_need_covers_a_measured_large_run(monkeypatch, compiled, measured_mib):
+    # QA round 11 liver, 89,637 cells, 12,890 genes kept, 1,072 windows: anon rise of a re-run
+    # (numba compiled) and of a fresh backend's first run. The old estimate said 1,480 MiB.
+    from scview.core import numba_warm
+
+    monkeypatch.setattr(numba_warm, "graph_compiled", lambda: compiled)
+    monkeypatch.setattr(numba_warm, "search_metrics", lambda: {"euclidean"} if compiled else set())
+    need = preflight.cnv_need(89_637, 12_890, 1_072) / 2**20
+    assert measured_mib <= need <= measured_mib * 1.25

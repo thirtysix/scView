@@ -3,7 +3,9 @@
 ``GET /cnv`` says whether a run can start (genome, genes with a position, the
 time and memory estimate) and gives the saved result with each group's score
 box and the CNV clusters; ``POST /cnv/run`` runs it and streams it (SSE), then
-saves it into the dataset; ``GET /cnv/heatmap`` gives sampled cells x genome.
+saves it into the dataset; ``GET /cnv/heatmap`` gives sampled cells x genome;
+``POST /cnv/call`` decides the CNV-high call again with the user's word on tumour
+context (v0.94), without running copy number again.
 
 The run reads the dataset's matrix block by block and keeps only its own
 cells x windows result, so the dataset stays open to other requests meanwhile;
@@ -55,6 +57,14 @@ class RunRequest(BaseModel):
     # Values below this many SDs set to 0; null turns denoising off.
     threshold: float | None = cnv.DEFAULT_THRESHOLD
     genome: str = "auto"
+    # Whether the cells come from a tumour: the CNV-high call is made only then. null: the
+    # dataset's metadata decides (obs 'disease' or the title naming a cancer).
+    tumour: bool | None = None
+
+
+class CallRequest(BaseModel):
+    # true: the cells come from a tumour (call CNV-high clusters); false: they do not; null: the metadata.
+    tumour: bool | None = None
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -75,14 +85,13 @@ def _defaults() -> dict[str, Any]:
             "min_ref_cells": cnv.MIN_REF_CELLS, "high_ratio": cnv.HIGH_RATIO}
 
 
-def _estimate(n_cells: int, n_genes: int | None, window: int, step: int) -> dict[str, Any]:
-    n_genes = int(n_genes or 0)
-    n_windows = max(1, n_genes // step)
-    need = preflight.cnv_need(n_cells, n_genes, n_windows)
+def _estimate(adata) -> dict[str, Any]:
+    """The default settings' estimate (``cnv.need_estimate``: what a run with them reserves)."""
+    est = cnv.need_estimate(adata)
     avail = preflight.available_memory()
-    return {"need_bytes": need, "available_bytes": avail.available_bytes,
-            "level": preflight.memory_level(need, avail.available_bytes),
-            "seconds": cnv.estimate_seconds(n_cells, n_genes, n_windows)}
+    return {"need_bytes": est["need_bytes"], "available_bytes": avail.available_bytes,
+            "level": preflight.memory_level(est["need_bytes"], avail.available_bytes),
+            "seconds": est["seconds"], "n_genes": est["n_genes"], "n_windows": est["n_windows"]}
 
 
 @router.get("/datasets/{dataset_id}/cnv")
@@ -107,8 +116,10 @@ async def get_cnv(
         out = {**cnv.summary(adata, groupby or None), "runnable": runnable, "defaults": _defaults(),
                "n_cells_total": int(adata.n_obs)}
         if runnable["ok"]:
-            out["estimate"] = _estimate(adata.n_obs, runnable["n_placed"], cnv.DEFAULT_WINDOW,
-                                        cnv.DEFAULT_STEP)
+            try:
+                out["estimate"] = _estimate(adata)
+            except cnv.CnvError as exc:  # too few genes kept: said as not runnable
+                out["runnable"] = runnable = {**runnable, "ok": False, "reason": str(exc)}
         return out
 
     out = await asyncio.to_thread(work)
@@ -117,7 +128,7 @@ async def get_cnv(
 
 
 async def _save(dm: DatasetManager, dataset_id: str, plan: cnv.CnvPlan, res: cnv.CnvResult,
-                resources: dict, fingerprint: str) -> dict[str, Any]:
+                resources: dict, fingerprint: str, tumour: bool | None = None) -> dict[str, Any]:
     """Store the result in the dataset under its edit lock and save it."""
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adaptor(dm, dataset_id)
@@ -133,7 +144,7 @@ async def _save(dm: DatasetManager, dataset_id: str, plan: cnv.CnvPlan, res: cnv
         def work() -> dict[str, Any]:
             data = editable(adaptor, labels_only=True)
             before = uns_snapshot(data)
-            out = cnv.save(data, plan, res, resources=resources, fingerprint=fingerprint)
+            out = cnv.save(data, plan, res, resources=resources, fingerprint=fingerprint, tumour=tumour)
             save_edit(adaptor, data, output_path, before, obsm_keys=(cnv.OBSM_KEY,))
             return out
 
@@ -164,17 +175,24 @@ async def run_cnv(
     if dataset_id in _running:
         raise HTTPException(status_code=409, detail="Copy number is already running on this dataset.")
     adata = adaptor.adata
+
+    def planned(adata) -> tuple[cnv.CnvPlan, int]:
+        plan = cnv.plan(adata, body.reference_column, body.reference_groups, window=body.window,
+                        step=body.step, exclude=body.exclude_chromosomes, min_frac=body.min_frac,
+                        threshold=body.threshold, genome=body.genome)
+        # The card's estimate for these settings (``cnv.need_estimate``), not one of its own.
+        need = cnv.need_estimate(adata, window=body.window, step=body.step,
+                                 exclude=body.exclude_chromosomes, min_frac=body.min_frac,
+                                 genome=body.genome)["need_bytes"]
+        return plan, need
+
     try:
-        plan = await asyncio.to_thread(
-            cnv.plan, adata, body.reference_column, body.reference_groups, window=body.window,
-            step=body.step, exclude=body.exclude_chromosomes, min_frac=body.min_frac,
-            threshold=body.threshold, genome=body.genome)
+        plan, need = await asyncio.to_thread(planned, adata)
     except cnv.CnvError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     fingerprint = await asyncio.to_thread(adaptor.cells_fingerprint)
     del adata, adaptor
     # Its estimate is reserved here (a 507 before the stream) and held while it runs.
-    need = preflight.cnv_need(plan.n_cells, len(plan.genes), int(plan.W.shape[1]))
     what = working_copy.subject(dm, dataset_id, need, "Copy number inference")
     await dm.reserve(dataset_id, need, what=what, strict=True)
 
@@ -235,7 +253,8 @@ async def run_cnv(
                     release()
                     result = await _save(dm, dataset_id, plan, item["result"],
                                          {"peak_gb": resources["peak_gb"], "limit_gb": resources["limit_gb"],
-                                          "seconds": round(item["result"].seconds, 1)}, fingerprint)
+                                          "seconds": round(item["result"].seconds, 1)}, fingerprint,
+                                         body.tumour)
                     yield _sse("result", {**result, "resources": resources})
                 else:
                     yield _sse(item["type"], {k: v for k, v in item.items() if k != "type"})
@@ -261,6 +280,47 @@ async def run_cnv(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/datasets/{dataset_id}/cnv/call")
+async def call_cnv(
+    dataset_id: str,
+    body: CallRequest,
+    dm: DatasetManager = Depends(get_dataset_manager),
+):
+    """Decide the CNV-high call of the saved result again: ``tumour`` true calls the clusters
+    that pass the rule (obs ``cnv_call``), false calls none, null follows the metadata. obs and
+    uns only, so a backed dataset is not read in. Returns the summary, as ``GET /cnv``."""
+    if dataset_id in _running:
+        raise HTTPException(status_code=409, detail="Copy number is running on this dataset: wait for it to finish.")
+    async with dataset_edit(dataset_id) as held:
+        adaptor = await _adaptor(dm, dataset_id)
+        large_mode.check(adaptor, _WHAT, _WHY)
+        if cnv.stored(adaptor.adata) is None:
+            raise HTTPException(status_code=404, detail="No copy-number result for this dataset yet: run it first.")
+        output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True)
+
+        def work() -> dict[str, Any]:
+            data = editable(adaptor, labels_only=True)
+            before = uns_snapshot(data)
+            out = cnv.recall(data, body.tumour)
+            save_edit(adaptor, data, output_path, before)
+            return out
+
+        try:
+            result = await held.run(work)
+        except cnv.CnvError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            dm.evict(dataset_id)  # the cached copy may hold a call that was never saved
+            raise
+        if backed:
+            await working_copy.reopen_backed(dm, dataset_id, adaptor)
+        else:
+            dm.saved_in_place(dataset_id, adaptor, output_path)
+    result["running"] = False
+    return result
 
 
 @router.get("/datasets/{dataset_id}/cnv/heatmap")

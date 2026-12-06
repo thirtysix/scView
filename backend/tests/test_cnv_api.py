@@ -113,3 +113,62 @@ async def test_a_backed_dataset_s_result_is_saved_without_reading_it_in(client, 
     saved = ad.read_h5ad(adaptor.h5ad_path)
     dense = getattr(saved.X, "toarray", lambda: saved.X)()
     assert np.array_equal(dense, getattr(a.X, "toarray", lambda: a.X)())  # the matrix copied as it was
+
+
+async def test_the_call_needs_tumour_context_and_the_user_can_give_it(client, dataset_manager):
+    # QA round 11 (v0.94): a liver with no cancer had 25,386 cells called CNV-high.
+    a = _tumour()  # no disease metadata
+    did = _register(dataset_manager, a, "cnt")
+    r = await _run(client, did)
+    result = _events(r.text)[-2][1]
+    assert result["call"]["tumour"] is False and result["call"]["clusters"] == []
+    assert result["tumour"]["why"] == "the dataset's metadata names no tumour"
+    assert any(c["candidate"] for c in result["clusters"]) and not any(c["called"] for c in result["clusters"])
+    adata = (await dataset_manager.get_or_load_dataset(did)).adata
+    assert cnv.CALL_COL not in adata.obs.columns
+
+    # Said: the cells come from a tumour. Called without a rerun, and saved
+    r = await client.post(f"{API}/datasets/{did}/cnv/call", json={"tumour": True})
+    assert r.status_code == 200, r.text
+    s = r.json()
+    assert s["tumour"] == {"tumour": True, "said": True, "why": "you said these cells come from a tumour"}
+    assert {c["cluster"] for c in s["clusters"] if c["called"]} == set(s["call"]["candidates"])
+    dataset_manager.evict(did)
+    adata = (await dataset_manager.get_or_load_dataset(did)).adata
+    epi = (adata.obs["cell_type"] == "Epi").to_numpy()
+    assert (adata.obs[cnv.CALL_COL].astype(str).to_numpy()[epi] == cnv.CALL_HIGH).all()
+    assert provenance.read_provenance(adata)["history"][-1]["step"] == "cnv_call"
+    info = (await client.get(f"{API}/datasets/{did}/cnv")).json()
+    assert info["tumour"]["said"] is True and info["call"]["n_cells"] == int(epi.sum())
+
+    # A run told up front
+    did2 = _register(dataset_manager, _tumour(n_t=40, n_b=40, n_epi=40), "cnt2")
+    result = _events((await _run(client, did2, tumour=True)).text)[-2][1]
+    assert result["call"]["tumour"] is True and result["call"]["clusters"]
+
+    r = await client.post(f"{API}/datasets/{_register(dataset_manager, _tumour(n_t=40, n_b=40, n_epi=40), 'cnt3')}"
+                          "/cnv/call", json={"tumour": True})
+    assert r.status_code == 404 and "run it first" in r.json()["detail"]
+
+
+async def test_the_card_shows_the_estimate_the_run_reserves(client, dataset_manager, monkeypatch):
+    # QA round 11: the card counted every placed gene (4.29 GB), the run its kept genes and
+    # their windows (1.5 GB): two numbers for one run. Both now come from cnv.need_estimate.
+    a = _tumour()
+    did = _register(dataset_manager, a, "cn_est")
+    est = (await client.get(f"{API}/datasets/{did}/cnv")).json()["estimate"]
+    asked = []
+    real = dataset_manager.reserve
+
+    async def spy(dataset_id, need, *args, **kw):
+        if str(kw.get("what", "")).startswith("Copy number"):
+            asked.append(need)
+        return await real(dataset_id, need, *args, **kw)
+
+    monkeypatch.setattr(dataset_manager, "reserve", spy)
+    r = await client.post(f"{API}/datasets/{did}/cnv/run",
+                          json={"reference_column": "cell_type", "reference_groups": ["T", "B"]})
+    assert r.status_code == 200, r.text
+    start = _events(r.text)[0][1]
+    assert asked == [est["need_bytes"]]
+    assert est["n_windows"] == start["n_windows"] and est["n_genes"] == start["n_genes"]

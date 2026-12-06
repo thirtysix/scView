@@ -488,8 +488,43 @@ def check(adata) -> None:
     if adata.n_vars < MIN_GENES:
         raise SensitivityError(f"The check needs at least {MIN_GENES} genes; this dataset has {adata.n_vars}.")
     if getattr(adata, "isbacked", False):
-        raise SensitivityError("This dataset is read from disk as it is used (over 2 GB), "
-                               "which the check can't re-process.")
+        raise SensitivityError(backed_refusal(adata))
+
+
+SUBSET_WAY = ("Make a dataset of the cells to check (Unified View > New dataset…, or the MCP tool "
+              "subset_dataset) and run the check on it.")
+
+
+def backed_refusal(adata) -> str:
+    """Why a dataset opened backed (on disk) cannot be checked, and the way forward: the file
+    is over the size scView opens in memory, or in memory it does not fit beside the working
+    reserve (QA round 11: a 1.26 GB file was told "over 2 GB"); a subset of the cells, or for
+    the second, more memory. The checks re-process the whole matrix, so neither a read-in nor
+    large mode (refused there too) is offered."""
+    import os
+
+    from scview.core import anndata_adaptor, dataset_manager, memory_budget
+
+    gb = 1024**3
+    head = "This dataset is read from its file as it is used"
+    tail = ("The check re-runs normalisation, variable genes, PCA and the clustering on the whole "
+            "matrix in memory, so it does not run on it.")
+    try:
+        path = str(adata.filename)
+        size = os.path.getsize(path)
+        if anndata_adaptor.opens_backed(size):
+            return (f"{head}: its file is {size / gb:.1f} GB, over the "
+                    f"{anndata_adaptor.BACKED_MIN_BYTES / gb:.1f} GB scView opens in memory. "
+                    f"{tail} {SUBSET_WAY}")
+        need = dataset_manager.load_plan(path).in_memory
+        limit = memory_budget.read_budget().limit_bytes
+        if need and limit:
+            return (f"{head}: in memory it needs about {need / gb:.1f} GB, which does not fit "
+                    f"beside the working reserve in scView's {limit / gb:.1f} GB limit. {tail} "
+                    f"{SUBSET_WAY} {memory_budget.more_memory_advice(limit_bytes=limit)}")
+    except Exception as e:  # noqa: BLE001 - said without the reason
+        logger.warning("No reason for the backed refusal: %s", e)
+    return f"{head}. {tail} {SUBSET_WAY}"
 
 
 def _round_genes(n: float) -> int:

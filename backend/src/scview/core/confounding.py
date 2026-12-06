@@ -19,6 +19,10 @@ A third shape is checked for cell-level DE and the composition test
 a fair share of that side's cells (Wilson 2022: the one 3' library is 37% of the
 control nuclei, every DKD library 5'; half the cell-level DKD genes are also 5'-vs-3'
 genes). Such a column is crossed with the condition, so ``check`` lets it pass.
+A technology or protocol column whose values never meet across the sides (``aliased_columns``,
+QA round 11's PSC liver: 5' v1 normal, 5' v2 PSC) cannot be separated by any design: one
+warning, no covariate advice. ``technology_warnings`` is the one call for DE (cell-level and
+pseudobulk), composition, Milo and per-donor values.
 Donor columns are not batches here: donors nested in conditions are the normal
 design, handled by the replicate guard and pseudobulk.
 
@@ -189,7 +193,7 @@ def one_sided_levels(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: S
     each holding at least ONE_SIDED_SHARE of that side's cells: ``{"column", "value",
     "side", "share", "n_cells", "samples", "n_samples", "message"}``, largest share first.
     ``samples`` names the ``sample_key`` values behind it (one sample: the effect rests on
-    one library). ``what`` ("de" or "composition") words the consequence."""
+    one library). ``what`` ("de", "pseudobulk", "per_donor" or "composition") words the consequence."""
     labels = list(sides)
     if len(labels) < 2:
         return []
@@ -218,9 +222,10 @@ def one_sided_levels(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: S
         if (present.sum(axis=0) == 0).any():
             continue  # a side with no value present: too few cells to say anything
         n_sides = present.sum(axis=1)
-        if (n_sides[n_sides > 0] == 1).all() and not (
-                TECH_RE.search(col) and (present.sum(axis=0) == 1).all()):
-            continue  # every value on one side: samples nested in the sides (the usual design)
+        if (n_sides[n_sides > 0] == 1).all():
+            # Every value on one side: samples nested in the sides (the usual design), or,
+            # for a technology, the sides cannot be told apart from it (``aliased_columns``).
+            continue
         side_sizes = counts.sum(axis=0)
         for level in counts.index[n_sides == 1]:
             k = present.columns[present.loc[level].to_numpy()][0]
@@ -254,8 +259,111 @@ def _one_sided_message(col: str, level: str, side: str, share: float, samples: l
     if what == "composition":
         return (f"{head}: technologies and batches recover cell types differently, so a difference "
                 f"in composition is partly a '{col}' difference. Add '{col}' as a covariate, or {drop}.")
+    if what == "pseudobulk":
+        return (f"{head}: a test between the sides' donors is partly a '{level}' vs other '{col}' "
+                f"test. Add '{col}' as a covariate, or {drop}.")
+    if what == "per_donor":
+        return (f"{head}: the per-donor values compare partly '{level}' vs other '{col}'. To check, "
+                f"{drop}.")
     return (f"{head}: a cell-level test between the sides is partly a '{level}' vs other '{col}' "
             f"test. Compare donors (pseudobulk) with '{col}' as a covariate, or {drop}.")
+
+
+# How the cells were made beyond the technology: the dissociation, how the tissue was taken
+# and kept (CELLxGENE's suspension_derivation_process, sample_derivation_process, the donor
+# type donor_living_at_sample_collection). Checked for aliasing only, never per value.
+PROTOCOL_RE = re.compile(r"dissociation|derivation_process|preservation|living_at_sample", re.I)
+# Values that say nothing about the cells' technology ('unknown' platform on one side).
+_NO_VALUE = frozenset(("", "nan", "none", "unknown", "na", "n/a", "not reported", "unspecified"))
+MAX_VALUES_SHOWN = 3
+
+
+def aliased_columns(obs: pd.DataFrame, sides: dict[str, np.ndarray], *,
+                    skip: Sequence[str] = (), extra: Sequence[str] = ()) -> list[dict]:
+    """Technology and protocol columns whose values line up with the sides exactly: every
+    known value on one side only, every side with its own (QA round 11: on the PSC liver
+    all normal donors are 10x 5' v1 with enzymatic dissociation, all PSC donors 5' v2 with
+    added mechanical dissociation). No design can separate such a column from the sides:
+    as a covariate it is refused (collinear), and leaving its samples out leaves one side.
+    ``{"column", "values": {side: [values]}}``, a CELLxGENE ``*_ontology_term_id`` twin of
+    a listed column left out."""
+    labels = list(sides)
+    if len(labels) < 2:
+        return []
+    side_of = np.full(len(obs), None, dtype=object)
+    for k in labels:
+        m = np.asarray(sides[k], bool) & pd.isna(side_of)
+        side_of[m] = k
+    keep = pd.notna(side_of)
+    if not keep.any():
+        return []
+    sub = obs.loc[keep]
+    side = pd.Series(side_of[keep], index=sub.index)
+    named = [str(c) for c in obs.columns if TECH_RE.search(str(c)) or PROTOCOL_RE.search(str(c))]
+    # The technology leads the warning, then the protocol; a readable name before its term id.
+    named.sort(key=lambda c: (c.endswith("_ontology_term_id"), not TECH_RE.search(c)))
+    out: list[dict] = []
+    for col in dict.fromkeys([*extra, *named]):
+        if col not in obs.columns or col in skip:
+            continue
+        v = sub[col].astype(str).where(sub[col].notna())
+        v = v.where(~v.str.strip().str.lower().isin(_NO_VALUE))
+        ok = v.notna()
+        if not 2 <= v[ok].nunique() <= ONE_SIDED_MAX_LEVELS:
+            continue
+        counts = pd.crosstab(v[ok], side[ok]).reindex(columns=labels, fill_value=0)
+        sizes = counts.sum(axis=1)
+        present = (counts >= MIN_CELLS) & (counts.div(sizes, axis=0) >= MIN_SHARE)
+        present = present[present.any(axis=1)]
+        if present.empty or (present.sum(axis=0) == 0).any() or (present.sum(axis=1) != 1).any():
+            continue  # a side without a known value, or a value on several sides: separable
+        if col.removesuffix("_ontology_term_id") in {h["column"] for h in out}:
+            continue  # CELLxGENE's term-id twin of a listed column
+        out.append({"column": col, "values": {k: [str(lv) for lv in present.index[present[k].to_numpy()]]
+                                              for k in labels}})
+    return out
+
+
+def aliased_message(hits: list[dict], what: str = "de") -> str | None:
+    """One warning for every aliased column (``aliased_columns``): the comparison cannot
+    separate them from the sides, with no covariate or subset advice (both would fail)."""
+    if not hits:
+        return None
+    first = hits[0]
+
+    def shown(vals: list[str]) -> str:
+        more = f" and {len(vals) - MAX_VALUES_SHOWN} more" if len(vals) > MAX_VALUES_SHOWN else ""
+        return ", ".join(f"'{x}'" for x in vals[:MAX_VALUES_SHOWN]) + more
+
+    split = "; ".join(f"{shown(vals)} only in {k}" for k, vals in first["values"].items())
+    others = [f"'{h['column']}'" for h in hits[1:]]
+    also = ""
+    if others:
+        also = f", and so {'do' if len(others) > 1 else 'does'} " + (
+            ", ".join(others[:-1]) + " and " + others[-1] if len(others) > 1 else others[0])
+    what_differs = {"composition": "a difference in composition",
+                    "per_donor": "a difference between the donors' values"}.get(what, "a gene's difference")
+    return (f"'{first['column']}' lines up with the compared groups ({split}){also}. This comparison "
+            f"cannot separate them from the groups: {what_differs} is equally a difference in "
+            f"'{first['column']}'. A covariate for it cannot be fitted (it is the comparison itself) and "
+            "leaving its samples out leaves one side, so neither helps here; only data with both "
+            "on each side can separate them.")
+
+
+def technology_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
+                        sample_key: str | None = None, extra: Sequence[str] = (),
+                        what: str = "de", covariates: Sequence[str] = ()) -> list[str]:
+    """The ONE technology check of a comparison (cell-level and pseudobulk DE, composition,
+    per-donor values, Milo): the aliased columns first (``aliased_message``), then values
+    on one side only (``one_sided_levels``) of the other columns. ``covariates`` already
+    in the design are not warned about (they are adjusted for)."""
+    skipped = [*skip, *covariates]
+    hits = aliased_columns(obs, sides, skip=skipped, extra=extra)
+    out = [m] if (m := aliased_message(hits, what)) else []
+    done = {h["column"] for h in hits}
+    out += [h["message"] for h in one_sided_levels(obs, sides, skip=skipped, sample_key=sample_key,
+                                                   extra=extra, what=what) if h["column"] not in done]
+    return out
 
 
 def one_level_samples(values: Sequence, sample_names: Sequence[str]) -> list[tuple[str, str]]:

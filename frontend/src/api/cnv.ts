@@ -56,6 +56,17 @@ export interface CnvCluster {
   high: boolean;
   /** Called CNV-high by the saved per-dataset call (a result saved before v0.92: `high`). */
   called?: boolean;
+  /** Passes the call's rule; called only with tumour context (v0.94). */
+  candidate?: boolean;
+}
+
+/** Whether the CNV-high call applies: the user's word, else the dataset's metadata (v0.94). */
+export interface CnvTumourContext {
+  tumour: boolean;
+  /** true / false: the user said so; null: read from the metadata. */
+  said: boolean | null;
+  /** Why, as a phrase ("the dataset's metadata names no tumour"). */
+  why: string;
 }
 
 /** The per-dataset CNV-high call saved with a run (v0.92; absent on older results). */
@@ -67,6 +78,12 @@ export interface CnvCall {
   high_ratio: number;
   clusters: string[];
   n_cells: number;
+  /** v0.94: the tumour context the call was made with, and the clusters that pass the rule. */
+  tumour?: boolean;
+  said?: boolean | null;
+  why?: string;
+  candidates?: string[];
+  n_candidate_cells?: number;
 }
 
 /** GET /cnv: the saved result (when `available`), whether a run can start, defaults. */
@@ -81,6 +98,9 @@ export interface CnvSummary {
   genome?: string;
   assembly?: string;
   reference_column?: string;
+  /** v0.94: a CNV-high call saved by 0.92-0.93 without tumour context that no longer applies
+   * (its obs column is removed when the dataset opens). */
+  earlier_call?: { clusters: string[]; n_cells: number } | null;
   reference_groups?: string[];
   n_reference_cells?: number;
   n_cells?: number;
@@ -99,6 +119,7 @@ export interface CnvSummary {
   call?: CnvCall | null;
   /** The call's rule in words. */
   call_rule?: string;
+  tumour?: CnvTumourContext;
 }
 
 export interface CnvStart {
@@ -132,6 +153,8 @@ export interface CnvRunBody {
   min_frac?: number;
   threshold?: number | null;
   genome?: string;
+  /** Whether the cells come from a tumour (null / absent: the metadata decides). */
+  tumour?: boolean | null;
 }
 
 /** GET /cnv/heatmap: sampled cells x genome as int8 codes (value = code x scale). */
@@ -191,4 +214,12 @@ export async function runCnv(
   );
   if (!result) throw new Error("The copy-number run ended without a result; nothing was saved.");
   return result;
+}
+
+/**
+ * Decide the CNV-high call of the saved result again: `true` the cells come from a tumour,
+ * `false` they do not, `null` follow the dataset's metadata. No rerun; returns the summary.
+ */
+export function setCnvTumour(datasetId: string, tumour: boolean | null): Promise<CnvSummary> {
+  return apiFetch(`/datasets/${datasetId}/cnv/call`, { method: "POST", body: JSON.stringify({ tumour }) });
 }

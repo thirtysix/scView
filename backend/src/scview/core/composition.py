@@ -51,7 +51,7 @@ import pandas as pd
 from scipy import optimize, special, stats
 
 from scview.core import paired_design, results_store
-from scview.core.confounding import check, condition_columns, for_comparison, one_sided_levels
+from scview.core.confounding import check, condition_columns, for_comparison, technology_warnings
 from scview.core.replicates import few_cell_donors, few_donors, repeated_donors
 
 Transform = Literal["logit", "asin"]
@@ -645,10 +645,9 @@ def composition_test(
     warnings, notes = design_warnings(obs, condition_key, group_key, keep.to_numpy(), batch_key)
     result.warnings += warnings
     result.notes += notes
-    for hit in one_sided_levels(obs, sides, skip=[c for c in (condition_key, group_key, within_column, *covariates)
-                                                  if c],
-                                sample_key=sample_key, what="composition"):
-        result.warnings.append(hit["message"])
+    result.warnings += technology_warnings(
+        obs, sides, skip=[c for c in (condition_key, group_key, within_column) if c],
+        sample_key=sample_key, what="composition", covariates=covariates)
     only = _one_condition_groups(cell_counts, groups)
     if only:
         shown = ", ".join(only[:5]) + (f" and {len(only) - 5} more" if len(only) > 5 else "")

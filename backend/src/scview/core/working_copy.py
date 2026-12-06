@@ -397,6 +397,13 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
 
     try:
         yield held
+    except BaseException as exc:
+        # As ``dataset_edit``: work that failed holding what it read must not keep it alive
+        # through the error's traceback while the memory is given back.
+        from scview.core.obs_writes import clear_frames
+
+        clear_frames(exc)
+        raise
     finally:
         running = [t for t in held.tasks if not t.done()]
         if not running:

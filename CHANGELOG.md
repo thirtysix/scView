@@ -6,9 +6,44 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.94.0] - 2026-12-06
+
+Fixes from QA round 11 (Andrews 2024 PSC liver, 89,637 cells, opened from disk at 6 GB): an out-of-memory
+kill after a refused edit, copy-number calls on normal tissue, and design warnings.
+
+### Added
+- Close a dataset: `POST /datasets/{id}/close` and the MCP tool `close_dataset` (87 tools) let go of a dataset
+  and its memory; a 409 names what still holds it.
+
 ### Changed
+- Copy number calls CNV-high clusters only for tumour samples. The dataset's metadata must name a cancer, or
+  you say so with "These cells come from a tumour". On a liver dataset with no cancer, 0.92-0.93 called 25,386
+  of 89,637 cells CNV-high (hepatocyte gene clusters read as gains) and sent them to the AI annotator as likely
+  tumour cells. Clusters that pass the rule are still listed as candidates.
+- A CNV-high call saved by 0.92-0.93 on a dataset whose metadata names no cancer no longer applies: its
+  `cnv_call` column is removed when the dataset opens, and the copy-number card says how many cells the
+  earlier version called. One click ("These cells come from a tumour") restores it.
+- Donor attribute columns (CELLxGENE's `donor_age`, `donor_cause_of_death`, `sample_preservation_method`, ...)
+  are never taken as the person or sample column; `donor_id` wins when present. Composition and DE no longer
+  suggest pooling unrelated people by age bin.
+- When a technology or protocol column (assay, dissociation, donor type) lines up exactly with the compared
+  groups, cell-level and pseudobulk DE, composition, Milo and per-donor values all say the comparison cannot
+  separate them, instead of advising a covariate the test then refuses. Per-donor values now show their
+  technology caution.
+- A dataset read into memory from disk goes back on its file when the copy leaves less than the working
+  reserve: a 4.9 GB copy left by the marker table at 6 GB no longer blocks copy number.
+- The merge check's memory refusal says what it needs, at once (0.9 s, was 17.8 s), and the cluster checks
+  say why the dataset is read from disk and offer a subset.
+- The copy-number card and the run use one memory estimate, refit on 89,637 cells (the old one was under).
 - `opentelemetry-api` now excludes only 1.46.0 instead of everything from 1.46: 1.46.1 works with FastAPI's
   request telemetry again (full backend suite green on it).
+
+### Fixed
+- An edit that failed after reading a dataset opened from disk into memory still held the copy: the error's
+  traceback kept it alive through the give-back. On the 89,637-cell liver at 6 GB, a rename naming a label that
+  does not exist held 5.6 GB, and the next open was killed out of memory. The copy is now freed (a failed
+  sub-clustering held 0.48 GB instead of 4.43 GB), and a rename checks the label before reading anything in.
+- On single-nucleus data the AI annotator's QC notes no longer read "0.0% mitochondrial vs 0.0%".
 
 ## [0.93.0] - 2026-12-04
 

@@ -5,7 +5,7 @@ import { Caption } from "@/components/common/Caption";
 import { Help } from "@/components/common/Help";
 import { HoverTip } from "@/components/common/InfoTip";
 import { RequestError } from "@/components/common/RequestError";
-import { getCnv, getCnvHeatmap, type CnvHeatmap, type CnvSummary } from "@/api/cnv";
+import { getCnv, getCnvHeatmap, setCnvTumour, type CnvHeatmap, type CnvSummary } from "@/api/cnv";
 import { CnvRunForm } from "@/components/unified/CnvRunForm";
 import { DIVERGING_COLORSCALE } from "@/lib/cellHeatmap";
 import {
@@ -48,6 +48,7 @@ export function CnvSubtab() {
   const [loading, setLoading] = useState(false);
   const [heatLoading, setHeatLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saying, setSaying] = useState(false);
 
   const nCells = dataset?.n_cells ?? 0;
   const groupColumns = useMemo(() => (dataset ? referenceColumns(dataset.obs_columns, nCells) : []), [dataset, nCells]);
@@ -103,6 +104,19 @@ export function CnvSubtab() {
   const called = (summary?.clusters ?? []).filter((c) => c.called ?? c.high);
   const call = summary?.call ?? null;
   const calledCells = called.reduce((n, c) => n + c.n, 0);
+  // v0.94: no CNV-high call without tumour context (the user's word, else the metadata)
+  const tumour = summary?.tumour ?? null;
+  const notCalled = tumour?.tumour === false;
+  const candidates = (summary?.clusters ?? []).filter((c) => c.candidate && !(c.called ?? c.high));
+  const candidateCells = candidates.reduce((n, c) => n + c.n, 0);
+  const sayTumour = (value: boolean | null) => {
+    setSaying(true);
+    setError(null);
+    setCnvTumour(datasetId, value)
+      .then(() => useCnvRunStore.setState((s) => ({ version: s.version + 1 })))
+      .catch((e) => setError(errorText(e)))
+      .finally(() => setSaying(false));
+  };
   const xTicks = heat ? chromosomeTicks(heat) : null;
   const yTicks = heat ? groupTicks(heat) : null;
 
@@ -159,7 +173,7 @@ export function CnvSubtab() {
             <span className="text-[11px] text-slate-500">
               <Help id="cnv.colour_by">Colour the cells by</Help>
             </span>
-            {(call ? (["cnv_score", "cnv_leiden", "cnv_call"] as const) : (["cnv_score", "cnv_leiden"] as const)).map((c) => (
+            {(call && !notCalled ? (["cnv_score", "cnv_leiden", "cnv_call"] as const) : (["cnv_score", "cnv_leiden"] as const)).map((c) => (
               <button
                 key={c}
                 onClick={() => setColorBy(c)}
@@ -324,6 +338,14 @@ export function CnvSubtab() {
                               {call ? "CNV-high" : "high"}
                             </span>
                           )}
+                          {notCalled && c.candidate && !(c.called ?? c.high) && (
+                            <span
+                              className="ml-1 rounded bg-slate-100 px-1 text-[10px] text-slate-600"
+                              title="Passes the CNV-high rule, but nothing is called without a tumour"
+                            >
+                              not called
+                            </span>
+                          )}
                         </td>
                         <td className="px-2 py-1 text-right tabular-nums text-slate-600">{c.n.toLocaleString()}</td>
                         <td className="px-2 py-1 text-right tabular-nums text-slate-600">
@@ -337,7 +359,11 @@ export function CnvSubtab() {
                 </table>
               </div>
               <Caption n={{ value: summary.clusters.length, unit: "CNV clusters" }}>
-                {called.length === 0
+                {notCalled
+                  ? candidates.length > 0
+                    ? `${candidates.length} cluster${candidates.length === 1 ? "" : "s"} (${candidateCells.toLocaleString()} cells) pass the CNV-high rule, but nothing is called: see below.`
+                    : "No cluster passes the CNV-high rule, and nothing is called without a tumour."
+                  : called.length === 0
                   ? "No cluster scores well above the reference: no clear sign of malignant cells."
                   : call
                     ? `${called.length} cluster${called.length === 1 ? "" : "s"} called CNV-high (${calledCells.toLocaleString()} cells): likely malignant cells.`
@@ -348,6 +374,50 @@ export function CnvSubtab() {
                   <Help id="cnv.call">The CNV call column</Help> marks these cells CNV-high and the rest reference-like.
                   It is inferred from expression: a guide to which cells are likely malignant, not a diagnosis.
                 </p>
+              )}
+              {tumour && (notCalled || tumour.said !== null) && (
+                <div
+                  className={`mt-1.5 rounded border px-2 py-1.5 text-[11px] ${
+                    notCalled ? "border-amber-200 bg-amber-50 text-amber-800" : "border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                  data-testid="cnv-tumour-context"
+                >
+                  {notCalled ? (
+                    <>
+                      <Help id="cnv.not_called">No CNV-high call</Help>: {tumour.why}. No cell is marked CNV-high, and
+                      the AI annotator is not told about copy number.
+                      {summary?.earlier_call && summary.earlier_call.n_cells > 0 && (
+                        <span data-testid="cnv-earlier-call">
+                          {" "}An earlier version called {summary.earlier_call.n_cells.toLocaleString()} cells CNV-high
+                          here without tumour context; that call no longer applies and its cnv_call column is removed.
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>CNV-high clusters are called because {tumour.why}.</>
+                  )}
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {notCalled && (
+                      <button
+                        onClick={() => sayTumour(true)}
+                        disabled={saying}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        These cells come from a tumour: call them
+                      </button>
+                    )}
+                    {tumour.said !== null && (
+                      <button
+                        onClick={() => sayTumour(null)}
+                        disabled={saying}
+                        className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Follow the dataset&apos;s metadata instead
+                      </button>
+                    )}
+                    {saying && <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />}
+                  </div>
+                </div>
               )}
             </div>
           )}

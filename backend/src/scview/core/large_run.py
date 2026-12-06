@@ -240,7 +240,7 @@ def read_light(path: str | Path) -> ad.AnnData:
     pseudotime) on a large dataset, and for the large-dataset run itself."""
     from anndata.io import read_elem
 
-    from scview.core import protein
+    from scview.core import cnv, protein
 
     with h5py.File(str(path), "r") as f:
         def get(key, default=None):
@@ -253,6 +253,7 @@ def read_light(path: str | Path) -> ad.AnnData:
         logger.info("Re-keyed cached results saved under '/' keys")
     plain_params(light.uns)
     protein.adopt_obsm(light)  # as an in-memory open does
+    cnv.drop_earlier_call(light)
     if light.obs.index.name is not None and light.obs.index.name in light.obs.columns:
         light.obs.index.name = None  # as run_pipeline does
     return light

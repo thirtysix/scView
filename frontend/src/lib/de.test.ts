@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import type { DEGene, DEResponse } from "@/api/de";
 import type { ObsColumnInfo } from "@/api/types";
@@ -11,6 +13,8 @@ import {
   sexLinkedTitle,
   significantSexLinked,
   suggestReplicateColumn,
+  isAttributeColumn,
+  ATTRIBUTE_WORDS,
   type DEComparison,
 } from "./de";
 
@@ -35,6 +39,13 @@ describe("replicateColumns", () => {
 });
 
 describe("suggestReplicateColumn", () => {
+  it("never takes a donor attribute column as the person (QA round 11, CELLxGENE)", () => {
+    const cols = [col("donor_age", 4), col("donor_cause_of_death", 3), col("donor_id", 16)];
+    expect(suggestReplicateColumn(cols)).toBe("donor_id");
+    expect(suggestReplicateColumn([col("donor_age", 4), col("sample_preservation_method", 2)])).toBe("");
+    expect(suggestReplicateColumn([col("donor_split", 2), col("donor_id", 8)])).toBe("donor_id");
+  });
+
   it("prefers a donor column over a sample column", () => {
     expect(suggestReplicateColumn([col("sample_id", 16), col("donor_id", 8)])).toBe("donor_id");
   });
@@ -263,5 +274,25 @@ describe("sex-linked genes", () => {
     expect(sexLinkedTitle(base)).toContain("only if the sides balance");
     expect(sexLinkedTitle({ ...base, sex })).toContain("read this difference as sex");
     expect(sexLinkedTitle({ ...base, sex: { ...sex, adjusted: true } })).toContain("adjusted for");
+  });
+});
+
+describe("isAttributeColumn", () => {
+  const backend = resolve(__dirname, "../../../backend");
+  const names = JSON.parse(
+    readFileSync(resolve(backend, "tests/fixtures/replicate_column_names.json"), "utf8"),
+  ) as { attribute: string[]; person: string[] };
+
+  it("gives the backend's answer on the shared name list", () => {
+    for (const n of names.attribute) expect(isAttributeColumn(n), n).toBe(true);
+    for (const n of names.person) expect(isAttributeColumn(n), n).toBe(false);
+  });
+
+  it("holds the same attribute words as core/replicates.py", () => {
+    const py = readFileSync(resolve(backend, "src/scview/core/replicates.py"), "utf8");
+    const block = py.match(/ATTRIBUTE_WORDS = frozenset\(\(([\s\S]*?)\)\)/);
+    expect(block).not.toBeNull();
+    const words = [...(block?.[1] ?? "").matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+    expect(new Set(words)).toEqual(new Set(ATTRIBUTE_WORDS));
   });
 });

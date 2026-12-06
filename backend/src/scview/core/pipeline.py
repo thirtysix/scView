@@ -2226,7 +2226,10 @@ def _annotation_qc_notes(adata: ad.AnnData, groupby: str) -> dict[str, str]:
         if row.median_genes is not None and t.get("median_genes"):
             parts.append(f"median {row.median_genes:,.0f} genes/cell vs {t['median_genes']:,.0f} typical")
         if row.median_pct_mt is not None and t.get("median_pct_mt") is not None:
-            parts.append(f"{row.median_pct_mt:.1f}% mitochondrial vs {t['median_pct_mt']:.1f}%")
+            mito, typical = f"{row.median_pct_mt:.1f}", f"{t['median_pct_mt']:.1f}"
+            # Both 0.0 in single-nucleus data (median % mito 0): the part says nothing (v0.94)
+            if not (mito == typical == "0.0"):
+                parts.append(f"{mito}% mitochondrial vs {typical}%")
         if "low_malat1" in flags and row.median_pct_malat1 is not None:
             parts.append(f"low MALAT1 ({row.median_pct_malat1:.2f}% of reads)")
         if "doublet_rich" in flags and row.doublet_fraction is not None:
@@ -2322,14 +2325,20 @@ def decide_clusters(check, report, marker_map, cnv_high: dict[str, dict] | None 
 
 
 def _is_tumour_dataset(adata: ad.AnnData) -> bool:
-    """A cancer dataset (``disease_context.dataset_disease`` kind cancer) or one with a copy-number
-    result: the annotation prompt then gets ``TUMOUR_RULE``. Best effort."""
+    """A tumour dataset: the annotation prompt then gets ``TUMOUR_RULE``. With a copy-number result,
+    the tumour context its CNV-high call was made with (``cnv.summary_context``: the user's word, else
+    the metadata); without one, ``disease_context.dataset_disease`` kind cancer. A copy-number result
+    alone no longer makes a dataset a tumour (v0.94, QA round 11: 0.92-0.93 sent a normal liver's
+    hepatocytes to the AI as CNV-high under the tumour rule). Best effort."""
     from scview.core import cnv
     from scview.core.disease_context import dataset_disease
 
     try:
+        info = cnv.stored(adata)
+        if info is not None:
+            return bool(cnv.summary_context(adata, info)["tumour"])
         disease = dataset_disease(adata)
-        return bool(disease and disease["kind"] == "cancer") or cnv.stored(adata) is not None
+        return bool(disease and disease["kind"] == "cancer")
     except Exception:  # noqa: BLE001 - a prompt sentence only
         return False
 
