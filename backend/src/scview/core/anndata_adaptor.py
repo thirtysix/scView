@@ -18,7 +18,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import (
-    category_order, expression_range, haemoglobin, large_layout, large_mode, marker_specificity,
+    category_order, cnv, expression_range, haemoglobin, large_layout, large_mode, marker_specificity,
     protein, request_pins, scaling, spatial,
 )
 from scview.core import gene_store as gene_store_mod
@@ -508,6 +508,7 @@ class AnnDataAdaptor:
             # Spatial coordinates in scanpy/squidpy's layout (obs and uns are in memory
             # even when X is backed): library_id, uns["scview_spatial"].
             spatial.adopt(adata)
+            cnv.drop_earlier_call(adata)  # a 0.92-0.93 call without tumour context
             self._large.opened(self.h5ad_path, large)
             # The markers / enrichment as saved, so a re-run's save keeps the old ones.
             uns_history.capture(self, adata)
@@ -541,6 +542,7 @@ class AnnDataAdaptor:
                 mem = _read_in_keeping_open(adata)  # arrays already in memory are shared
                 protein.adopt_obsm(mem)  # as an in-memory open does
                 spatial.adopt(mem)
+                cnv.drop_earlier_call(mem)
                 self._adata = mem
                 request_pins.let_go(self)  # the request that reads it in is done with the file
                 self._retire(adata)

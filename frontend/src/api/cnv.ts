@@ -98,6 +98,9 @@ export interface CnvSummary {
   genome?: string;
   assembly?: string;
   reference_column?: string;
+  /** v0.94: a CNV-high call saved by 0.92-0.93 without tumour context that no longer applies
+   * (its obs column is removed when the dataset opens). */
+  earlier_call?: { clusters: string[]; n_cells: number } | null;
   reference_groups?: string[];
   n_reference_cells?: number;
   n_cells?: number;

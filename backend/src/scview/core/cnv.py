@@ -868,6 +868,36 @@ def summary_context(adata, info: dict[str, Any]) -> dict[str, Any]:
     return tumour_context(adata)
 
 
+def earlier_call(adata, info: dict[str, Any]) -> dict[str, Any] | None:
+    """A CNV-high call saved before v0.94 that no longer applies: made without tumour context,
+    and the metadata names no cancer now. ``{clusters, n_cells}`` for the card's note, else None."""
+    call = info.get("call")
+    if not call or "tumour" in call or not call.get("clusters"):
+        return None
+    if summary_context(adata, info)["tumour"]:
+        return None
+    return {"clusters": [str(c) for c in call["clusters"]], "n_cells": int(call.get("n_cells") or 0)}
+
+
+def drop_earlier_call(adata) -> bool:
+    """On open, in memory: the obs ``cnv_call`` column of a call that no longer applies
+    (``earlier_call``) is removed, so plots and the annotator agree; the next save of the
+    dataset leaves it out on disk too. The saved result and its candidates are kept. Returns
+    whether it removed the column. Best effort: an unreadable result changes nothing."""
+    if CALL_COL not in adata.obs.columns:
+        return False
+    try:
+        info = stored(adata)
+        if info is None or earlier_call(adata, info) is None:
+            return False
+    except Exception as exc:  # noqa: BLE001 - an open never fails on this
+        logger.warning("Earlier CNV call not checked: %s", exc)
+        return False
+    del adata.obs[CALL_COL]
+    logger.info("Removed the obs '%s' column of a CNV-high call made without tumour context", CALL_COL)
+    return True
+
+
 def apply_call(adata, info: dict[str, Any], said: bool | None = None) -> dict[str, Any]:
     """Decide the per-dataset call on a saved profile and write it: ``info["call"]`` and, with
     tumour context, obs ``cnv_call``; without it the column is removed and the clusters that pass
@@ -996,6 +1026,7 @@ def summary(adata, groupby: str | None = None) -> dict[str, Any]:
     out["call"] = call
     out["call_rule"] = call_text(info)
     out["tumour"] = context
+    out["earlier_call"] = earlier_call(adata, info)
     return out
 
 

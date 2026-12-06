@@ -437,8 +437,39 @@ def test_a_call_saved_before_v094_follows_the_metadata(saved):
     old.uns[cnv.UNS_KEY] = entry
     assert cnv.called_clusters(old) == set() and cnv.summary(old)["tumour"]["tumour"] is False
     assert {c["cluster"] for c in cnv.summary(old)["clusters"] if c["candidate"]} == set(info["call"]["clusters"])
+    # The card says what the earlier version called; on open the stale column goes (user, 2026-12-06)
+    earlier = cnv.summary(old)["earlier_call"]
+    assert earlier == {"clusters": [str(c) for c in info["call"]["clusters"]], "n_cells": info["call"]["n_cells"]}
+    assert earlier["n_cells"] > 0 and cnv.CALL_COL in old.obs.columns
+    kept = old.copy()
+    assert cnv.drop_earlier_call(old) and cnv.CALL_COL not in old.obs.columns
+    assert not cnv.drop_earlier_call(old) and cnv.summary(old)["earlier_call"] == earlier
+    # A call made with tumour context, or a cancer in the metadata, stays
+    assert not cnv.drop_earlier_call(a) and cnv.CALL_COL in a.obs.columns
+    assert cnv.summary(a)["earlier_call"] is None
+    kept.obs["disease"] = "lung adenocarcinoma"
+    assert not cnv.drop_earlier_call(kept) and cnv.CALL_COL in kept.obs.columns
+    assert cnv.summary(kept)["earlier_call"] is None
     old.obs["disease"] = "lung adenocarcinoma"
     assert cnv.called_clusters(old) == set(info["call"]["clusters"])
+
+
+def test_an_earlier_call_is_dropped_when_the_dataset_opens(saved, tmp_path):
+    """The adaptor's open removes a 0.92-0.93 call column that no longer applies, in memory."""
+    from scview.core.anndata_adaptor import AnnDataAdaptor
+
+    a, _, _ = saved
+    old = a.copy()
+    entry = dict(old.uns[cnv.UNS_KEY])
+    info = json.loads(entry["info"])
+    for k in ("tumour", "said", "why", "candidates", "n_candidate_cells"):
+        info["call"].pop(k)
+    entry["info"] = json.dumps(info)
+    old.uns[cnv.UNS_KEY] = entry
+    path = tmp_path / "old.h5ad"
+    old.write_h5ad(path)
+    opened = AnnDataAdaptor(str(path)).adata
+    assert cnv.CALL_COL not in opened.obs.columns and cnv.summary(opened)["earlier_call"]["n_cells"] > 0
 
 
 def test_replay_follows_the_tumour_context(tumour_run):

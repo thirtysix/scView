@@ -386,6 +386,12 @@ export function CnvSubtab() {
                     <>
                       <Help id="cnv.not_called">No CNV-high call</Help>: {tumour.why}. No cell is marked CNV-high, and
                       the AI annotator is not told about copy number.
+                      {summary?.earlier_call && summary.earlier_call.n_cells > 0 && (
+                        <span data-testid="cnv-earlier-call">
+                          {" "}An earlier version called {summary.earlier_call.n_cells.toLocaleString()} cells CNV-high
+                          here without tumour context; that call no longer applies and its cnv_call column is removed.
+                        </span>
+                      )}
                     </>
                   ) : (
                     <>CNV-high clusters are called because {tumour.why}.</>

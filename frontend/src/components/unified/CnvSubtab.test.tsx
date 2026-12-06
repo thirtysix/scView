@@ -170,6 +170,21 @@ describe("CnvSubtab", () => {
     expect(t).toMatch(/above every cluster made mostly of reference cells \(1.33x here\)/);
   });
 
+  it("says when a call saved by an earlier version no longer applies", async () => {
+    api.getCnv.mockResolvedValue({
+      ...SAVED,
+      clusters: [{ ...SAVED.clusters![0]!, called: false, candidate: true }],
+      call: { version: 1, floor: 1.33, min_floor: 1.2, high_ratio: 2, clusters: ["2"], n_cells: 1234 },
+      tumour: { tumour: false, said: null, why: "the dataset's metadata names no tumour" },
+      earlier_call: { clusters: ["2"], n_cells: 1234 },
+    } satisfies CnvSummary);
+    render(<CnvSubtab />);
+    await waitFor(() => screen.getByTestId("cnv-earlier-call"));
+    expect(screen.getByTestId("cnv-earlier-call").textContent).toMatch(
+      /An earlier version called 1,234 cells CNV-high here without tumour context; that call no longer applies/);
+    expect(screen.queryByText("CNV call")).toBeNull();
+  });
+
   it("calls nothing without tumour context and lets the user say the cells come from a tumour", async () => {
     // QA round 11 (v0.94): a liver with no cancer had 25,386 cells called CNV-high.
     const notCalled: CnvSummary = {
