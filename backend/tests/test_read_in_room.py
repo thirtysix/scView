@@ -187,6 +187,15 @@ async def test_close_is_refused_while_a_run_an_edit_or_a_read_holds_it(client, d
     release = dataset_manager.hold_read(did, 0)
     r = await client.post(f"{API}/datasets/{did}/close")
     assert r.status_code == 409 and "reading it" in r.json()["detail"]
+    # A long compute names itself (live: close during copy number said "a request is reading it")
+    from scview.core import activity_registry
+
+    leave = activity_registry.enter(did, "cnv")
+    try:
+        r = await client.post(f"{API}/datasets/{did}/close")
+        assert r.status_code == 409 and "Copy number is running on it" in r.json()["detail"]
+    finally:
+        leave()
     release()
     assert did in dataset_manager.cached_ids()
     r = await client.post(f"{API}/datasets/nosuch/close")

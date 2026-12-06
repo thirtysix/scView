@@ -757,7 +757,10 @@ class DatasetManager:
         if is_locked(dataset_id):
             return "an edit is saving it"
         if dataset_id in self._reading:
-            return "a request is reading it"
+            from scview.core import activity_registry
+
+            computes = activity_registry.running(dataset_id)  # a long compute names itself
+            return f"{computes[0]['label']} is running on it" if computes else "a request is reading it"
         if dataset_id in self._loading:
             return "it is being opened"
         return ""
