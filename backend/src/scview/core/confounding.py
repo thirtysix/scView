@@ -344,8 +344,8 @@ def aliased_message(hits: list[dict], what: str = "de") -> str | None:
     what_differs = {"composition": "a difference in composition",
                     "per_donor": "a difference between the donors' values"}.get(what, "a gene's difference")
     return (f"'{first['column']}' lines up with the compared groups ({split}){also}. This comparison "
-            f"cannot separate them from the groups: {what_differs} is equally a '{first['column']}' "
-            "difference. A covariate for it cannot be fitted (it is the comparison itself) and "
+            f"cannot separate them from the groups: {what_differs} is equally a difference in "
+            f"'{first['column']}'. A covariate for it cannot be fitted (it is the comparison itself) and "
             "leaving its samples out leaves one side, so neither helps here; only data with both "
             "on each side can separate them.")
 

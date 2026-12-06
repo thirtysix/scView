@@ -96,7 +96,7 @@ def test_composition_says_it_without_covariate_advice():
     obs.index = obs.index.astype(str)
     r = composition_test(obs, "cond", "donor", "group")
     lines = [w for w in r.warnings if LINES_UP in w]
-    assert len(lines) == 1 and "a difference in composition is equally a 'assay' difference" in lines[0]
+    assert len(lines) == 1 and "a difference in composition is equally a difference in 'assay'." in lines[0]
     assert not any("'assay' as a covariate" in w for w in r.warnings)
 
 
