@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.94.0] - 2026-12-06
+
 Fixes from QA round 11 (Andrews 2024 PSC liver, 89,637 cells, opened from disk at 6 GB): an out-of-memory
 kill after a refused edit, copy-number calls on normal tissue, and design warnings.
 
