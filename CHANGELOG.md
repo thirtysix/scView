@@ -6,6 +6,13 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Pseudobulk DE (and the DE audit's pseudobulk test) on a dataset opened from disk read every compared cell's
+  counts into memory before summing them by donor, and reserved about half of what that took. On a 709,372-cell
+  atlas at 16 GB, female vs male within 537,452 neural cells rose 22.8 GB and the server was killed. Counts
+  stored by rows on disk are now summed a block of cells at a time, as in large mode: 0.8 GB, the same genes
+  and p values.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.

@@ -661,6 +661,27 @@ def _counts_cells(adata, keep):
     return sub
 
 
+def _streamed_counts(adata):
+    """The counts matrix pseudobulk sums (``pseudobulk.raw_counts``) when ``adata`` is backed
+    and that matrix is on disk by rows: then it is summed in spans of rows
+    (``pseudobulk.sum_rows``), never read in. Reading the compared cells first held them
+    all: 537,452 of 709,372 cells rose 22.8 GB (killed at 16 GB) where summing in spans rose
+    0.8 GB, same result. None otherwise (in memory, a layer read with the dataset, a CSC on
+    disk, whose rows read all of it: ``_counts_cells``)."""
+    from scview.core import sparse_sums
+    from scview.core.pseudobulk import PseudobulkError, _in_memory, raw_counts
+
+    if not getattr(adata, "isbacked", False):
+        return None
+    try:
+        M, _, source = raw_counts(adata)
+    except PseudobulkError:
+        return None
+    if _in_memory(M) or sparse_sums.csc_on_disk(M):
+        return None
+    return {".raw": "raw/X", "X": "X"}.get(source)
+
+
 def _counts_bytes(adaptor, keep, key: str = "") -> int:
     """Memory ``_counts_cells`` takes on a backed dataset, from its header (the choice
     judged on the first rows); in memory, pseudobulk's copy of the ``keep`` cells' counts
@@ -687,6 +708,16 @@ def _counts_bytes(adaptor, keep, key: str = "") -> int:
             except PseudobulkError:  # said by the test itself
                 return 0
             return preflight.pseudobulk_memory_need(M, keep)
+        where = _streamed_counts(adata)
+        if where is not None:
+            # One span of rows as read and as CSR, the sums twice while a span is added,
+            # and the test (``pseudobulk_memory_need``'s fixed part).
+            from scview.core.pseudobulk import MAX_SAMPLES, SUM_ROW_BLOCK
+
+            donors = adata.obs[key].where(keep).nunique() if key in adata.obs else MAX_SAMPLES
+            n_samples = min(MAX_SAMPLES, 2 * int(donors))
+            span = working_copy.rows_bytes(adaptor, [where], SUM_ROW_BLOCK)
+            return int(2 * span + 2 * n_samples * adata.n_vars * 12 + preflight.DE_FIXED)
         raw = adata.raw
         in_layer = "counts" in adata.layers and looks_like_counts(adata.layers["counts"])
         raw_counts = raw is not None and looks_like_counts(raw.X)
@@ -1032,7 +1063,8 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
 
     def _run_large():
         # The whole dataset, the other cells without a donor: only the counts file's rows
-        # are read, in blocks (pseudobulk.sum_rows); nothing else touches the matrix.
+        # are read, in blocks (pseudobulk.sum_rows); nothing else touches the matrix. Also a
+        # backed dataset whose counts are on disk by rows (``_streamed_counts``).
         donors = adata.obs[key].where(keep)
         res = pseudobulk_de(
             adata, mask_a, donors,
@@ -1048,7 +1080,7 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
         return res, size
 
     def _run():
-        if large:
+        if large or _streamed_counts(adata) is not None:
             return _run_large()
         sub = _counts_cells(adata, keep) if getattr(adata, "isbacked", False) else adata[keep]
         res = pseudobulk_de(
@@ -1435,6 +1467,10 @@ async def differential_expression_audit(
     both = mask_a | mask_b
 
     def run_pseudobulk():
+        if _streamed_counts(adata) is not None:  # summed in spans of rows, never read in
+            return pseudobulk.pseudobulk_de(adata, mask_a, adata.obs[key].where(both),
+                                            label_a=scope.group_a, label_b=scope.group_b,
+                                            donor_key=key, method=pb_method)
         sub = _counts_cells(adata, both) if getattr(adata, "isbacked", False) else adata[both]
         return pseudobulk.pseudobulk_de(sub, mask_a[both], sub.obs[key], label_a=scope.group_a,
                                         label_b=scope.group_b, donor_key=key, method=pb_method)
