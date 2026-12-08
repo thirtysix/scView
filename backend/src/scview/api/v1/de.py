@@ -661,6 +661,11 @@ def _counts_cells(adata, keep):
     return sub
 
 
+# float64 samples x genes matrices pseudobulk's test holds at once (sums, CPM, logs,
+# weights, fits): 10 fits 0.46-0.57 GiB measured on 212 x 17,631 with the rest of the estimate.
+PB_STREAM_TEST_COPIES = 10
+
+
 def _streamed_counts(adata):
     """The counts matrix pseudobulk sums (``pseudobulk.raw_counts``) when ``adata`` is backed
     and that matrix is on disk by rows: then it is summed in spans of rows
@@ -710,14 +715,19 @@ def _counts_bytes(adaptor, keep, key: str = "") -> int:
             return preflight.pseudobulk_memory_need(M, keep)
         where = _streamed_counts(adata)
         if where is not None:
-            # One span of rows as read and as CSR, the sums twice while a span is added,
-            # and the test (``pseudobulk_memory_need``'s fixed part).
+            # One span of rows as read and as CSR; per (donor, side) sample and gene, the sums
+            # twice while a span is added and the test's float64 matrices; per cell, the masks,
+            # codes and donor labels; the first test's imports. Measured 2026-12-09 on 537,452
+            # of 709,372 cells (212 samples x 17,631 genes): rise 0.57 GiB first call, 0.46 next;
+            # this gives 0.62.
             from scview.core.pseudobulk import MAX_SAMPLES, SUM_ROW_BLOCK
 
             donors = adata.obs[key].where(keep).nunique() if key in adata.obs else MAX_SAMPLES
             n_samples = min(MAX_SAMPLES, 2 * int(donors))
             span = working_copy.rows_bytes(adaptor, [where], SUM_ROW_BLOCK)
-            return int(2 * span + 2 * n_samples * adata.n_vars * 12 + preflight.DE_FIXED)
+            per_sample_gene = 2 * 12 + PB_STREAM_TEST_COPIES * 8
+            return int(2 * span + n_samples * adata.n_vars * per_sample_gene + adata.n_obs * 24
+                       + preflight.DE_FIXED)
         raw = adata.raw
         in_layer = "counts" in adata.layers and looks_like_counts(adata.layers["counts"])
         raw_counts = raw is not None and looks_like_counts(raw.X)
