@@ -6,6 +6,10 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.95.0] - 2026-12-08
+
+One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.
+
 ### Fixed
 - The pre-run memory estimate of a dataset that opened from disk because it did not fit in memory (a file
   under 2 GB) counted its expression matrix as already held. It then subtracted up to the whole run from
