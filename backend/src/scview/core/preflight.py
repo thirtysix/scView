@@ -2669,6 +2669,22 @@ class Cached:
     bytes: int = 0
 
 
+def _opened_backed(adaptor) -> bool:
+    try:
+        return bool(getattr(adaptor.adata, "isbacked", False))
+    except Exception:  # noqa: BLE001 — a dataset being replaced: as its file says
+        return False
+
+
+def opened_header(path) -> Header:
+    """The header of an h5ad a dataset has open backed: ``backed`` set whatever the file's
+    size (``read_header`` sets it by size only; a smaller file opens backed when it does
+    not fit in memory), so ``resident_bytes`` leaves X and .raw's X out."""
+    h = read_header(path, "h5ad")
+    h.backed = True
+    return h
+
+
 def cached_others(dm, dataset_id: str | None = None) -> Cached:
     """Other datasets the cache holds in memory (up to 3 stay open), and their size."""
     c = Cached()
@@ -2680,7 +2696,7 @@ def cached_others(dm, dataset_id: str | None = None) -> Cached:
             continue
         try:
             a = adaptor.adata
-            h = header_from_adata(a) if not getattr(a, "isbacked", False) else read_header(
+            h = header_from_adata(a) if not getattr(a, "isbacked", False) else opened_header(
                 adaptor.h5ad_path)
             c.count += 1
             c.bytes += resident_bytes(h)
@@ -3121,6 +3137,10 @@ def _dataset_preflight(dm, dataset_id: str, steps: list[str], overrides: dict | 
     warm = process_warm()
     est = estimate_run(h, steps=steps, params=params, warm=warm, doublets=plan)
     # A backed dataset holds less than the run's start (its matrices are read in first).
+    # Opened backed is the adaptor's, not the header's: a file under 2 GB opens backed too
+    # when it does not fit, and its X is then not held (QA round 11: 4.5 GB taken as held).
+    if in_memory and _opened_backed(adaptor):
+        h.backed = True
     held = (resident_bytes(h) if h.backed else est.start_bytes) if in_memory else 0
     need = est.peak_bytes - held
     avail = available_memory()
