@@ -4,6 +4,7 @@ import type { CellFilter } from "@/lib/cellFilter";
 import { errorMessage, errorStatus } from "@/lib/errorMessage";
 import { API_BASE } from "@/lib/constants";
 import type { LabelImportReport } from "@/lib/labelImport";
+import { encodeSelection } from "@/lib/session";
 
 /** Cells that had `value` before a labelling (null: no value). */
 export interface PreviousValues {
@@ -61,18 +62,22 @@ export function labelCells(
     column: string;
     label: string;
     indices: number[];
+    /** The dataset's cell count: the cells go as a bitmask when that is shorter (a list of
+     *  ~65,000 indices or more was over the server's 512 KB body cap) */
+    nCells?: number | null;
     newColumn: boolean;
     ontologyId?: string | null;
     /** The filter the cells came from: recorded for the replay script when it reads metadata only */
     filter?: CellFilter | null;
   },
 ): Promise<LabelResult> {
+  const cells = body.nCells ? encodeSelection(body.indices, body.nCells) : { indices: body.indices };
   return call(`/datasets/${datasetId}/labels`, {
     method: "POST",
     body: JSON.stringify({
       column: body.column,
       label: body.label,
-      indices: body.indices,
+      ...cells,
       new_column: body.newColumn,
       ontology_id: body.ontologyId ?? null,
       ...(body.filter ? { filter: body.filter } : {}),

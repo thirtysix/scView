@@ -13,6 +13,10 @@ All notable changes to scView are documented here. The format is based on
   stored by rows on disk are now summed a block of cells at a time, as in large mode: 0.8 GB, the same genes
   and p values.
 
+- Labelling more than about 65,000 cells failed with "Request body too large": the MCP `set_labels` tool and the
+  Label box sent the cells as a list of indices, over the 512 KB request cap. They now send a bitmask when it is
+  shorter (118 KB for 709,372 cells), which `POST /labels` accepts as `n_cells` + `bitmask`.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.

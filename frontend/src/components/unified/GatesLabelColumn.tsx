@@ -66,6 +66,7 @@ export function GatesLabelColumn({
           column: name,
           label: group.label,
           indices: group.indices,
+          nCells: dataset.n_cells,
           newColumn: written.length === 0,
         });
         previous.push(res.previous);
