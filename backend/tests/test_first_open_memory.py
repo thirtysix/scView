@@ -321,7 +321,9 @@ async def test_a_merging_rename_holds_its_markers_estimate(client, dataset_manag
     r = await client.get(f"{API}/datasets/x/markers?format=json&groupby_column=Celltype")
     assert r.status_code == 200, r.text
     held = _spy(monkeypatch, dataset_manager)
-    need = preflight.markers_need(dataset_manager.get_dataset("x"), 2)
+    from scview.api.v1 import metadata
+
+    need = preflight.markers_need(dataset_manager.get_dataset("x"), 2) + metadata.MERGE_SAVE_EXTRA
     r = await client.post(f"{API}/datasets/x/metadata/Celltype/rename", json={"old": "C", "new": "B"})
     assert r.status_code == 200, r.text
     assert (need, "Marker genes for 'Celltype' after the merge on x name") in held, held
@@ -374,7 +376,54 @@ def test_markers_need_on_log_values_has_no_copy():
     _A.adata = a2
     on_counts = preflight.markers_need(_A, 2)
     assert a2.X.nnz == a.X.nnz
-    assert on_counts - on_log == a2.X.nnz * preflight.SHIFTED_LOG_BYTES_PER_VALUE + 301 * 8
+    from scview.core import matrix_genes
+
+    # counts: the shifted-log copy, and its values are float64 (118 B per block value, not 85)
+    block = matrix_genes.block_entries(a2.X.nnz)
+    assert on_counts - on_log == (a2.X.nnz * preflight.SHIFTED_LOG_BYTES_PER_VALUE + 301 * 8
+                                  + block * (preflight.MARKERS_MEMORY_PER_VALUE_F64
+                                             - preflight.MARKERS_MEMORY_PER_VALUE))
+
+
+def test_markers_need_counts_a_csr_in_no_gene_order(tmp_path):
+    """CELLxGENE files store each row's genes in no order: MatrixGenes keeps a block code per
+    stored value plus per-block positions (PSC liver 27-52% under before 0.96). Seen in memory
+    and on a backed file, from its first rows."""
+    from scview.core import matrix_genes
+
+    rng = np.random.default_rng(1)
+    X = sp.random(400, 60, density=0.3, format="csr", dtype=np.float32, random_state=rng)
+    X.data = np.log1p(X.data * 5)
+    shuffled = X.copy()
+    for r in range(X.shape[0]):  # reverse half the rows, shuffle the rest: unordered
+        lo, hi = shuffled.indptr[r], shuffled.indptr[r + 1]
+        order = rng.permutation(hi - lo)
+        shuffled.indices[lo:hi] = shuffled.indices[lo:hi][order]
+        shuffled.data[lo:hi] = shuffled.data[lo:hi][order]
+    shuffled.has_sorted_indices = False
+    assert matrix_genes.MatrixGenes(shuffled, [f"G{i}" for i in range(60)]).layout == "unordered"
+
+    def need(M, path=""):
+        a = ad.AnnData(M)
+        a.var_names = [f"G{i}" for i in range(60)]
+        a.obs["g"] = pd.Categorical(["a", "b"] * 200)
+
+        class _A:
+            adata = a
+            h5ad_path = path
+        return preflight.markers_need(_A, 2)
+
+    block = matrix_genes.block_entries(X.nnz)
+    extra = X.nnz * 1 + block * preflight.MARKERS_UNORDERED_PER_BLOCK_VALUE
+    assert need(shuffled) - need(X) == extra
+    assert not preflight.csr_unordered(X) and preflight.csr_unordered(shuffled)
+    for name, M in (("ordered", X), ("unordered", shuffled)):
+        a = ad.AnnData(M)
+        a.var_names = [f"G{i}" for i in range(60)]
+        a.write_h5ad(tmp_path / f"{name}.h5ad")
+        b = ad.read_h5ad(tmp_path / f"{name}.h5ad", backed="r")
+        assert preflight.csr_unordered(b.X) == (name == "unordered"), name
+        b.file.close()
 
 
 # --- the preflight's doublet plan ---------------------------------------------------------

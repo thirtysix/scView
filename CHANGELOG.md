@@ -17,6 +17,11 @@ All notable changes to scView are documented here. The format is based on
   Label box sent the cells as a list of indices, over the 512 KB request cap. They now send a bitmask when it is
   shorter (118 KB for 709,372 cells), which `POST /labels` accepts as `n_cells` + `bitmask`.
 
+- The marker genes memory estimate was under on 21 of 28 measured points, by 27-52% on CELLxGENE files whose rows
+  store genes in no order (PSC liver), so a markers request could pass the check and then not fit. It now counts
+  that layout (a code per stored value), 85 bytes per block value (118 for float64 values from counts), groups at
+  40 bytes per gene, and the save of a merging rename; every measured point is now at or above what was used.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.

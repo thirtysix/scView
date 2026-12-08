@@ -248,6 +248,9 @@ def _rename_is_labels_only(adaptor, column: str, old: str, new: str) -> bool:
     return old in cats and new not in cats and label_qualifiers.read(adata, column) is None
 
 
+MERGE_SAVE_EXTRA = 32 * preflight.MiB
+
+
 def _merge_markers_need(adaptor, column: str, old: str, new: str) -> int:
     """Memory a rename that merges two categories adds by working the column's markers out
     again (``preflight.markers_need``, as the markers route holds); 0 for a new name alone,
@@ -262,7 +265,8 @@ def _merge_markers_need(adaptor, column: str, old: str, new: str) -> int:
         cats = list(col.cat.categories) if col.dtype.name == "category" else list(pd.unique(col.dropna()))
         if old not in cats or new not in cats or new == old or not _marker_keys(adata, column):
             return 0
-        return preflight.markers_need(adaptor, len(cats) - 1)
+        # + the full save of the dataset (Kang's merge rose 55-60 MB over its GET, 2026-12-09)
+        return preflight.markers_need(adaptor, len(cats) - 1) + MERGE_SAVE_EXTRA
     except Exception as e:  # never block the rename on its estimate
         logger.warning("No memory estimate for the markers of '%s' after a merge: %s", column, e)
         return 0

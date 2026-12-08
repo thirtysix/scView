@@ -1155,11 +1155,21 @@ PCA_BYTES_PER_COMP = 16
 PCA_CUT_SHARE = 2.0
 PCA_SECONDS_PER_VALUE = 4.5e-8
 # Markers (Wilcoxon on the log values) by blocks of genes (core/rank_genes.py): one block
-# of values in flight (matrix_genes.block_entries, ~70 bytes a value) and per gene x group
-# statistics, never a copy of the matrix (a CSR whose rows are in no gene order adds a
-# byte per stored value, not counted). scanpy's own took 2.85 GiB on 100k neurons, where
-# this takes 0.33. Seconds per stored value (a dense matrix: per cell x gene) per column.
-MARKERS_MEMORY_PER_VALUE = 70
+# of values in flight (matrix_genes.block_entries) and per gene x group statistics, never a
+# copy of the matrix. scanpy's own took 2.85 GiB on 100k neurons, where this takes 0.33.
+# Per block value: 85 B for float32 values, 118 for float64 (a shifted-log copy of counts);
+# measured 2026-12-09 (research/v096/markers-refit: block slope 77-84 B float32, +32 B float64).
+# Seconds per stored value (a dense matrix: per cell x gene) per column.
+MARKERS_MEMORY_PER_VALUE = 85
+MARKERS_MEMORY_PER_VALUE_F64 = 118
+# A CSR whose rows store genes in no order (CELLxGENE files): MatrixGenes keeps a block code
+# per stored value (1 B up to 256 blocks, else 2) and scans per-block positions out of the
+# whole matrix (~25 B per block value). Uncounted before 0.96: PSC liver 27-52% under.
+MARKERS_UNORDERED_PER_BLOCK_VALUE = 25
+MARKERS_PER_GENE_GROUP = 40  # measured 17-38 B (was 96: groups counted 2.5-5x over)
+MARKERS_FIXED = 32 * MiB  # the block series' intercept (20-26 MB measured)
+# Rows read to tell whether a CSR on disk is in gene order (its first rows only).
+ORDER_SAMPLE_ROWS = 200
 MARKERS_SECONDS_PER_VALUE = 8e-8
 
 
@@ -3420,7 +3430,7 @@ def rows_bytes(mm: Matrix | None, n_rows: int) -> int:
 # CSR copy (``normalization.shifted_log``: float64 values + int32 indices) and the Wilcoxon
 # blocks. Measured 2026-11-23 on 23,578 x 34,209 CSC counts (130M values, 6 groups): +1.94 GB
 # peak RSS, estimate 1.86 (-4%); before the shifted log held one copy, +4.48 GB.
-SHIFTED_LOG_BYTES_PER_VALUE = 12
+SHIFTED_LOG_BYTES_PER_VALUE = 13  # 12.4 measured on 93M values (2026-12-09)
 
 
 def markers_need(adaptor, n_groups: int) -> int:
@@ -3450,8 +3460,38 @@ def markers_need(adaptor, n_groups: int) -> int:
         n_genes = len(choice.cols)
     need = nnz * SHIFTED_LOG_BYTES_PER_VALUE + (n_cells + 1) * 8 if counts else 0
     groups = max(2, int(n_groups))
-    return int(need + matrix_genes.block_entries(nnz) * MARKERS_MEMORY_PER_VALUE
-               + groups * n_genes * 8 * 12 + n_cells * 16)
+    block = matrix_genes.block_entries(nnz)
+    f64 = counts or np.dtype(getattr(M, "dtype", np.float32)) == np.float64
+    need += block * (MARKERS_MEMORY_PER_VALUE_F64 if f64 else MARKERS_MEMORY_PER_VALUE)
+    if csr_unordered(M):
+        n_blocks = -(-nnz // max(block, 1))
+        need += nnz * (1 if n_blocks <= 256 else 2) + block * MARKERS_UNORDERED_PER_BLOCK_VALUE
+    return int(need + groups * n_genes * MARKERS_PER_GENE_GROUP + n_cells * 16 + MARKERS_FIXED)
+
+
+def csr_unordered(M) -> bool:
+    """Whether ``M`` is a CSR whose rows store genes in no order (``MatrixGenes`` layout
+    "unordered": neither ascending nor descending). On disk (a backed dataset) judged on its
+    first ``ORDER_SAMPLE_ROWS`` rows, read from the file alone."""
+    import scipy.sparse as sp
+
+    from scview.core.matrix_genes import _descending
+
+    if sp.issparse(M):
+        if M.format != "csr":
+            return False
+        return not M.has_canonical_format and not _descending(M)
+    if getattr(M, "format", None) != "csr" or not hasattr(M, "group"):
+        return False
+    try:
+        g = M.group
+        indptr = np.asarray(g["indptr"][: ORDER_SAMPLE_ROWS + 1], dtype=np.int64)
+        idx = np.asarray(g["indices"][int(indptr[0]):int(indptr[-1])])
+    except Exception:  # noqa: BLE001 - not an anndata backed CSR: say ordered (as before 0.96)
+        return False
+    sample = sp.csr_matrix((np.ones(idx.size, dtype=np.float32), idx, indptr - indptr[0]),
+                           shape=(indptr.size - 1, int(M.shape[1])))
+    return not sample.has_canonical_format and not _descending(sample)
 
 
 # Measured on Kang opened backed (X 74 MiB, peak RSS over the open): every cell 210 MiB
