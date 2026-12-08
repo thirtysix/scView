@@ -6,6 +6,13 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- The pre-run memory estimate of a dataset that opened from disk because it did not fit in memory (a file
+  under 2 GB) counted its expression matrix as already held. It then subtracted up to the whole run from
+  the need: on the 1.26 GB PSC liver file at 6 GB, neighbours + clustering said "no more memory than this
+  dataset holds now", and a full run said 2.2 GB more instead of 6.6 GB. The other open datasets' size,
+  used to say what closing them would free, had the same error.
+
 ## [0.94.0] - 2026-12-06
 
 Fixes from QA round 11 (Andrews 2024 PSC liver, 89,637 cells, opened from disk at 6 GB): an out-of-memory
