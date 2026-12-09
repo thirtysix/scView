@@ -108,9 +108,10 @@ async def reopen_backed(dm, dataset_id: str, adaptor):
     The edit is saved whatever happens here: a reopen that does not fit now is logged and
     left to the next request that opens the dataset (``get_or_load_dataset``), never raised.
     Returns the new adaptor, or None then. Call it inside the ``dataset_edit``."""
-    from scview.core import obs_writes
+    from scview.core import obs_writes, request_pins
     from scview.core.dataset_manager import DatasetMemoryError
 
+    request_pins.give_back_after()  # the old adaptor is freed only once the request has ended
     dm.evict(dataset_id)
     if adaptor is not None:
         adaptor.drop_read_in()

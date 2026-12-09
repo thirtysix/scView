@@ -32,6 +32,8 @@ All notable changes to scView are documented here. The format is based on
 - Each label save (and every other obs / uns save) on a dataset opened from disk left the memory it had freed
   held by the process. On the 709,372-cell atlas each save added ~0.6 GB until a collection ran: 12 saves reached
   4.3 GB and 57 saves in QA held 8 GB of 16. A save now ends by giving that memory back: 12 saves stay at 2.1 GB.
+  The copy the save replaces is given back too, once its request has ended: on the PSC liver opened from disk a
+  label edit left ~0.93 GB held until the next edit or a close.
 
 - "Compare tests" (`POST /de/methods`, and the between-groups version) reserved about half of what logistic
   regression takes and could get the server killed: on the PSC liver (89,637 cells) at 6 GB it reserved 3.0 GB,

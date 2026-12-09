@@ -215,6 +215,42 @@ def _calls(tree: ast.AST):
             yield node, (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", ""))
 
 
+async def test_a_label_edit_gives_the_replaced_copy_back_after_its_request(client, dataset_manager, backed,
+                                                                         monkeypatch):
+    """A labels-only edit of a backed dataset opens the saved file again (a new adaptor). The old
+    adaptor's tables stay referenced by the route until the request ends, so the give-back runs
+    after it: when it runs the old adaptor is gone. Before v0.96 nothing ran then, and each edit
+    left ~0.93 GB held on the PSC liver until the next edit or a close."""
+    import gc
+    import weakref
+
+    from scview.core import memory_budget, request_pins
+
+    _register(dataset_manager, "lb")
+    old = weakref.ref(await dataset_manager.get_or_load_dataset("lb"))
+    seen: list[bool] = []
+
+    def release():
+        gc.collect()
+        seen.append(old() is None)
+
+    monkeypatch.setattr(memory_budget, "release_memory", release)
+    r = await client.post(f"{API}/datasets/lb/labels/import",
+                          json={"column": "zz", "values": ["a", "b", "c"] * 100, "new_column": True})
+    assert r.status_code == 200, r.text
+    for _ in range(50):
+        if not getattr(request_pins, "_releasing", ()):
+            break
+        await asyncio.sleep(0.05)
+    assert seen and seen[-1], seen  # a give-back ran after the request, the old adaptor gone by then
+    assert (await dataset_manager.get_or_load_dataset("lb")).adata.isbacked
+
+    seen.clear()
+    assert (await client.get(f"{API}/datasets/lb")).status_code == 200
+    await asyncio.sleep(0.1)
+    assert seen == []  # a read replaces nothing: no give-back
+
+
 def test_the_request_scope_is_the_outermost_middleware():
     from scview.core import request_pins
     from scview.main import app
