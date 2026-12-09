@@ -63,9 +63,10 @@ def _block(M, start: int, stop: int):
 
 
 def _csc_on_disk(M) -> bool:
-    from scview.core.sparse_sums import csc_on_disk
-
-    return csc_on_disk(M)
+    """``sparse_sums.csc_on_disk``, written out: replay scripts copy this module's code
+    (``REPLAY_CODE``) and import nothing from scView."""
+    return (M is not None and not sp.issparse(M) and not isinstance(M, np.ndarray)
+            and getattr(M, "format", None) == "csc")
 
 
 def _sample(M):
@@ -488,6 +489,6 @@ def sentence(check: dict, labels: dict[str, str], metric: str, where: str) -> st
 
 # The ranking and scoring above, copied into replay scripts (core/replay_script.py
 # ``aucell_scores``): numpy, scipy and pandas only.
-REPLAY_CONSTANTS = ("TOP_FRACTION", "_SCORE_ROWS", "_MEASURE_ROWS")
-REPLAY_CODE = (_block, detected_genes, default_max_rank, check_max_rank, tie_order, Rankings, _row_entries,
+REPLAY_CONSTANTS = ("TOP_FRACTION", "_SCORE_ROWS", "_MEASURE_ROWS", "CSC_COLUMN_VALUES")
+REPLAY_CODE = (_block, _csc_on_disk, detected_genes, default_max_rank, check_max_rank, tie_order, Rankings, _row_entries,
                build, max_auc, score)
