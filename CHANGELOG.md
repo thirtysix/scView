@@ -25,6 +25,8 @@ All notable changes to scView are documented here. The format is based on
   rest on (also when it falls back to the built-in sets). In QA round 12 it ran on PanglaoDB alone with no word.
 
 ### Added
+- AI annotation names any marker database its own checks (random-like and progenitor markers) could not use,
+  and says whether those checks ran on fewer sources or not at all.
 - A marker-score label whose markers beat random gene lists by less than 10-fold reads "(weak marker match)" in
   `<column>_qualified`, and the run result says so; cluster evidence calls such a match weak.
 - An AI label of a mature type on a cluster whose markers best match a progenitor type is qualified, e.g.
