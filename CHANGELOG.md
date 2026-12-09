@@ -21,7 +21,14 @@ All notable changes to scView are documented here. The format is based on
   not a value of 'column'" with the closest values, before any memory check (they gave a memory refusal or
   "X: 0 cells").
 
+- Marker-score annotation names any marker database it could not use, with the error, and says what the labels
+  rest on (also when it falls back to the built-in sets). In QA round 12 it ran on PanglaoDB alone with no word.
+
 ### Added
+- A marker-score label whose markers beat random gene lists by less than 10-fold reads "(weak marker match)" in
+  `<column>_qualified`, and the run result says so; cluster evidence calls such a match weak.
+- An AI label of a mature type on a cluster whose markers best match a progenitor type is qualified, e.g.
+  "Astrocytes (radial glia markers)" (record `llm_immature_markers`). The prompt is unchanged.
 - DE between groups (pseudobulk and cell-level) shows in the header's running list, and closing the dataset
   meanwhile names it.
 - DE (cell-level and pseudobulk), composition, Milo and per-donor values warn when a region or tissue column lines
