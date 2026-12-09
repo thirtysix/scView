@@ -3420,12 +3420,41 @@ LT_FIXED = 100 * MiB
 
 
 def rows_bytes(mm: Matrix | None, n_rows: int) -> int:
-    """Memory ``n_rows`` of ``mm``'s rows take once read: its share of the stored values."""
+    """Memory ``n_rows`` of ``mm``'s rows take once read: its share of the stored values.
+    What a read of them keeps; ``read_peak`` is what reading them from the file takes."""
     if mm is None or not mm.n_cells:
         return 0
     share = min(1.0, n_rows / mm.n_cells)
     idx = np.dtype(mm.index_dtype).itemsize if mm.sparse else 0
     return int((mm.nbytes - (mm.n_cells + 1) * idx) * share + (n_rows + 1) * idx)
+
+
+# Rows read from a backed matrix (``working_copy.read_rows``), measured 2026-12-09 in fresh
+# processes (n = 2 each) on PSC liver (89,637 x 32,596; X 177.8M values float32 = 1,357 MiB,
+# counts 185.3M = 1,414 MiB) and Kang (13,836 cells, 9.7M values), each stored both ways
+# (research/v097/est-refit/notes.md section 1):
+# - every row: the whole matrix and 38-52 MiB more (PSC X 1,395-1,409 MiB for 1,357);
+# - a subset of a CSC: the whole matrix, then the rows (``M.to_memory()[keep]``), and 30-60 MiB:
+#   PSC X 10,046 rows 1,467-1,481 for 1,357 + 86, 71,397 rows 2,317-2,323 for 1,357 + 980;
+# - a subset of a CSR: anndata reads a mask as runs of rows and concatenates them, so the
+#   pieces and the result coexist: PSC 71,397 rows 1,923-1,941 MiB = 1.78-1.80 x ``rows_bytes``
+#   (X and counts), 10,046 rows 224-235 for 152 (fixed part included).
+READ_FIXED = 48 * MiB  # anndata / h5py read buffers beyond the arrays
+CSR_SUBSET_READ = 1.85  # x the rows of a subset of a CSR (or dense: not measured, its blocks hold less)
+
+
+def read_peak(mm: Matrix | None, n_rows: int) -> int:
+    """Peak memory of reading ``n_rows`` rows of on-disk ``mm`` (``working_copy.read_rows``):
+    the whole matrix for every row; for fewer, the whole matrix and the rows of a CSC, which
+    is read whole first; 1.85 x the rows of a CSR. ``rows_bytes`` stays held after it."""
+    if mm is None or not mm.n_cells:
+        return 0
+    if n_rows >= mm.n_cells:
+        return int(mm.nbytes + READ_FIXED)
+    rows = rows_bytes(mm, n_rows)
+    if mm.csc:
+        return int(mm.nbytes + rows + READ_FIXED)
+    return int(CSR_SUBSET_READ * rows + READ_FIXED)
 
 
 # Marker genes computed for a column when a page asks for them (the markers route; a first
@@ -3508,18 +3537,35 @@ DE_FIXED = 50 * MiB  # the first test's imports
 DE_LOGREG_PER_VALUE = 24
 
 
-def de_read_need(mm: Matrix | None, n_rows: int, logreg: bool = False) -> int:
-    """Peak memory of a cell-level DE test on a backed dataset: the tested matrix's
-    compared rows read from its file, and the Wilcoxon test on them, costed as the
-    marker step (``_step_markers``, two groups); ``logreg`` when logistic regression runs."""
+def _de_test_bytes(mm: Matrix, n_rows: int, logreg: bool) -> int:
+    """The Wilcoxon test on ``n_rows`` rows of ``mm``, costed as the marker step
+    (``_step_markers``, two groups), and logistic regression's copies when it runs."""
     from scview.core import matrix_genes
 
+    nnz = int(mm.nnz * min(1.0, n_rows / mm.n_cells))
+    return int(matrix_genes.block_entries(nnz) * MARKERS_MEMORY_PER_VALUE + 2 * mm.n_genes * 8 * 12
+               + n_rows * 16 + (nnz * DE_LOGREG_PER_VALUE if logreg else 0))
+
+
+def de_test_need(mm: Matrix | None, n_rows: int, logreg: bool = False) -> int:
+    """The tested rows of ``mm`` held (``rows_bytes``) and the test on them (``_de_test_bytes``),
+    with the first test's imports: a cell-level DE test once its rows are in memory."""
     if mm is None or not mm.n_cells:
         return 0
-    nnz = int(mm.nnz * min(1.0, n_rows / mm.n_cells))
-    return int(rows_bytes(mm, n_rows) + matrix_genes.block_entries(nnz) * MARKERS_MEMORY_PER_VALUE
-               + 2 * mm.n_genes * 8 * 12 + n_rows * 16 + DE_FIXED
-               + (nnz * DE_LOGREG_PER_VALUE if logreg else 0))
+    return int(rows_bytes(mm, n_rows) + _de_test_bytes(mm, n_rows, logreg) + DE_FIXED)
+
+
+def de_read_need(mm: Matrix | None, n_rows: int, logreg: bool = False) -> int:
+    """Peak memory of a cell-level DE test on a backed dataset: the larger of reading the
+    tested matrix's compared rows from its file (``read_peak``) and the test on them as read
+    (``de_test_need``), not their sum: the read's transient parts are freed before the test.
+    PSC liver opened backed (notes section 3): /de/methods on every row rose 5,257-5,323 MiB
+    stored by columns, 5,309-5,310 by rows; the CSC's whole-matrix read for a subset (compare
+    within P-Hepato, 10,046 cells) 1,517-1,527 MiB for this 1,607. The prefilter counts a CSC
+    in place (``de_prefilter._n_detected``), so it adds nothing."""
+    if mm is None or not mm.n_cells:
+        return 0
+    return int(max(read_peak(mm, n_rows) + DE_FIXED, de_test_need(mm, n_rows, logreg)))
 
 
 def _kept_rows(M, keep: np.ndarray) -> Matrix:
@@ -3540,7 +3586,7 @@ def _kept_rows(M, keep: np.ndarray) -> Matrix:
 
 
 def de_memory_need(M, keep: np.ndarray, logreg: bool = False, counts: bool = False) -> int:
-    """``de_read_need`` for a dataset in memory: the compared rows copied out of the tested
+    """``de_test_need`` for a dataset in memory: the compared rows copied out of the tested
     matrix ``M`` (no copy when every row is compared: the test reads ``M`` itself; a second
     one when they are ``counts``, log-normalised for the test), and the test on them.
     Liu 2021's 125k PBMCs, classical monocytes T0 vs HC (38,334 cells x 30,000 genes,
@@ -3548,7 +3594,7 @@ def de_memory_need(M, keep: np.ndarray, logreg: bool = False, counts: bool = Fal
     mm = _kept_rows(M, keep)
     if not mm.n_cells:
         return 0
-    need = de_read_need(mm, mm.n_cells, logreg)
+    need = de_test_need(mm, mm.n_cells, logreg)
     if bool(np.all(keep)):
         need -= rows_bytes(mm, mm.n_cells)
     if counts:
@@ -3567,6 +3613,28 @@ def pseudobulk_memory_need(M, keep: np.ndarray) -> int:
     counts are ``M`` (``pseudobulk.raw_counts``)."""
     mm = _kept_rows(M, keep)
     return int(rows_bytes(mm, mm.n_cells) * PB_ROWS_FACTOR + DE_FIXED)
+
+
+def pseudobulk_read_need(mats: list[Matrix | None], keep: np.ndarray, layer=None) -> int:
+    """Peak memory of pseudobulk DE on the ``keep`` cells of a backed dataset whose counts
+    are read from its file (``de._counts_cells``): an in-memory counts ``layer``'s rows copied
+    out (as ``pseudobulk_memory_need``), then each matrix of ``mats`` read in turn
+    (``read_peak``) beside the rows read before it; 0 when nothing is copied or read.
+    PSC liver opened backed, counts stored by columns (185.3M values, 1,414 MiB): 10,046 cells
+    rose 1,495-1,503 MiB for this 1,671 (0.96 said 158), 71,397 cells 2,366-2,385 for 2,639.
+    Kang with counts in a layer (read with the open): 4,225 cells 46-47 MiB for 78, every cell
+    132-138 for 142 (0.96 said 0: research/v097/est-refit/notes.md section 4.3)."""
+    k = int(np.count_nonzero(keep))
+    need = held = 0
+    if layer is not None:
+        held = rows_bytes(_kept_rows(layer, keep), k)
+        need = int(held * PB_ROWS_FACTOR)
+    for mm in mats:
+        if mm is None:
+            continue
+        need = max(need, held + read_peak(mm, k))
+        held += rows_bytes(mm, k)
+    return int(need + DE_FIXED) if need else 0
 
 
 def _lt_counts_bytes(h: Header) -> int:

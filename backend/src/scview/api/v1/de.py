@@ -664,6 +664,10 @@ def _counts_cells(adata, keep):
 # float64 samples x genes matrices pseudobulk's test holds at once (sums, CPM, logs,
 # weights, fits): 10 fits 0.46-0.57 GiB measured on 212 x 17,631 with the rest of the estimate.
 PB_STREAM_TEST_COPIES = 10
+# Added to the streamed estimate: PSC liver opened backed, counts by rows (185.3M values),
+# 71,397 cells rose 316-341 MiB for 300 said (0.88); 64 MiB more gives 364
+# (research/v097/est-refit/notes.md section 4.3).
+PB_STREAM_EXTRA = 64 * preflight.MiB
 
 
 def _streamed_counts(adata):
@@ -688,9 +692,11 @@ def _streamed_counts(adata):
 
 
 def _counts_bytes(adaptor, keep, key: str = "") -> int:
-    """Memory ``_counts_cells`` takes on a backed dataset, from its header (the choice
-    judged on the first rows); in memory, pseudobulk's copy of the ``keep`` cells' counts
-    and their sums (``preflight.pseudobulk_memory_need``); 0 when there is no estimate."""
+    """Memory pseudobulk takes: on a backed dataset, summing counts on disk by rows in spans,
+    or ``_counts_cells``'s copy of a counts layer and reads from the file
+    (``preflight.pseudobulk_read_need``; the choice judged on the first rows); in memory,
+    pseudobulk's copy of the ``keep`` cells' counts and their sums
+    (``preflight.pseudobulk_memory_need``); 0 when there is no estimate."""
     from scview.core.pipeline import looks_like_counts
 
     try:
@@ -727,16 +733,23 @@ def _counts_bytes(adaptor, keep, key: str = "") -> int:
             span = working_copy.rows_bytes(adaptor, [where], SUM_ROW_BLOCK)
             per_sample_gene = 2 * 12 + PB_STREAM_TEST_COPIES * 8
             return int(2 * span + n_samples * adata.n_vars * per_sample_gene + adata.n_obs * 24
-                       + preflight.DE_FIXED)
+                       + preflight.DE_FIXED + PB_STREAM_EXTRA)
         raw = adata.raw
-        in_layer = "counts" in adata.layers and looks_like_counts(adata.layers["counts"])
+        layer = adata.layers["counts"] if "counts" in adata.layers else None
+        in_layer = layer is not None and looks_like_counts(layer)
         raw_counts = raw is not None and looks_like_counts(raw.X)
         wheres = []
         if raw is not None and (not in_layer or (raw.n_vars > adata.n_vars and raw_counts)):
             wheres.append("raw/X")
         if not in_layer and not (raw_counts and not len(adata.var_names.difference(raw.var_names))):
             wheres.append("X")
-        return working_copy.rows_bytes(adaptor, wheres, int(keep.sum()))
+        h = preflight.read_header(adaptor.h5ad_path, "h5ad")
+        # A layer is read with the dataset (in memory): its rows are copied out, as in memory.
+        in_memory = in_layer and not working_copy.on_disk(layer)
+        if in_layer and not in_memory:
+            wheres.insert(0, "layers/counts")
+        return preflight.pseudobulk_read_need([h.matrix(w) for w in wheres], keep,
+                                              layer if in_memory else None)
     except Exception as e:  # noqa: BLE001 - never block a test on the estimate itself
         logger.warning("No pseudobulk estimate for %s: %s", adaptor.h5ad_path, e)
         return 0
@@ -1368,6 +1381,19 @@ async def differential_expression_overlap(dataset_id: str, body: DEOverlapReques
 
 _audit_running: set[str] = set()  # datasets with an audit streaming: one at a time each
 _AUDIT_DONE = object()
+# The audit's cell-level test (T) and its pseudobulk (P) overlap only in part: the test's
+# rows stay held while pseudobulk runs, but two whole-matrix reads of a CSC do not coexist.
+# Fitted, not derived (research/v097/est-refit/notes.md section 4.4), on PSC liver opened
+# backed: by columns 71,397 cells rose 3,188-3,394 MiB (with the prefilter's copies, gone
+# since) where the parts' sum would say 2,536 + 2,639 = 5,175 (this gives 3,400); by rows
+# 1,870-1,959 = test 1,617 + streamed pseudobulk 341 (this gives 2,098 + 0.3 x 364 = 2,207).
+AUDIT_OVERLAP = 0.3
+
+
+def _audit_need(test: int, counts: int) -> int:
+    """Memory the DE audit reserves for its test needing ``test`` and its pseudobulk
+    ``counts``: the larger and ``AUDIT_OVERLAP`` of the smaller."""
+    return int(max(test, counts) + AUDIT_OVERLAP * min(test, counts))
 
 
 class DEAuditRequest(BaseModel):
@@ -1491,11 +1517,10 @@ async def differential_expression_audit(
     def sse(event: str, data: dict) -> str:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
-    # The test's rows and pseudobulk's are held together while the audit runs. Refused here
-    # (a 507 before the stream starts); held once the stream starts, so a client gone
-    # before that leaves nothing reserved.
-    need = (await asyncio.to_thread(_test_bytes, adaptor, keep)
-            + await asyncio.to_thread(_counts_bytes, adaptor, both))
+    # The test's rows are held while pseudobulk runs. Refused here (a 507 before the stream
+    # starts); held once the stream starts, so a client gone before that leaves nothing reserved.
+    need = _audit_need(await asyncio.to_thread(_test_bytes, adaptor, keep),
+                       await asyncio.to_thread(_counts_bytes, adaptor, both))
     what = _what(dm, dataset_id, need, "The DE audit")
     if need:
         await dm.reserve(dataset_id, need, what=what)
