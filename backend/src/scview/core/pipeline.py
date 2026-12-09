@@ -2474,6 +2474,25 @@ def _marker_db_or_none():
         return None
 
 
+# The marker-score step's record of the marker databases its labels could not use ({source: why}, v0.97),
+# and the sentence the run's result shows for it. QA round 12: CellMarker and ACT timed out on a
+# closed network; the labels rested on PanglaoDB alone and the result said nothing.
+MARKER_DB_UNUSED = "annotation_marker_db_unused"
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def marker_db_unused_text(unused: dict[str, str], used: list[str]) -> str:
+    """The run result's caution for marker databases the marker-score labels could not use."""
+    names = "; ".join(f"{label} ({why})" for label, why in unused.items())
+    rest = (f"the labels rest on {_and(used)}{' alone' if len(used) == 1 else ''}" if used else
+            f"the labels come from scView's {len(_MARKER_SETS)} built-in marker sets instead (immune cells "
+            "and a few stromal and epithelial types only)")
+    return f"Marker databases not used: {names}. So {rest}."
+
+
 def _annotate_marker_score(
     adata: ad.AnnData, params: PipelineParams, groupby: str, target: str
 ) -> dict[str, Any]:
@@ -2520,7 +2539,9 @@ def _annotate_marker_score(
     adata.uns[f"{target}_markerscore_mapping"] = mapping
     adata.uns[f"{target}_markerscore_source"] = info
     logger.info("marker_score: %d clusters -> obs['%s'] (%s)", len(mapping), target, info)
-    return info
+    # The sources the labels could not use, said in the run's result (none when built-in was chosen)
+    unused = {} if builtin else marker_db.unused("annotate", info.get("species") or "human", db)
+    return {**info, MARKER_DB_UNUSED: unused} if unused else info
 
 
 def _marker_set_mapping(adata: ad.AnnData, groupby: str) -> dict[str, str]:
@@ -2744,8 +2765,10 @@ _PEARSON_TOOLS = {
 def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
     """A step's recorded note the run's result shows beside it (``PipelineResult.cautions``)."""
     if isinstance(ret, dict) and (ret.get("annotation_fallback_note") or ret.get(CHECKS_SKIPPED)
-                                  or ret.get(CNV_SUGGEST)):
+                                  or ret.get(CNV_SUGGEST) or ret.get(MARKER_DB_UNUSED)):
         parts = [str(ret["annotation_fallback_note"])] if ret.get("annotation_fallback_note") else []
+        if ret.get(MARKER_DB_UNUSED):  # marker-score labels made without some of the databases
+            parts.append(marker_db_unused_text(dict(ret[MARKER_DB_UNUSED]), list(ret.get("databases") or [])))
         if ret.get(CHECKS_SKIPPED):  # the annotator's own checks that could not run
             parts.append(checks_skipped_text(ret[CHECKS_SKIPPED]))
         if ret.get(CNV_SUGGEST):  # a cancer dataset annotated by the AI without a copy-number result

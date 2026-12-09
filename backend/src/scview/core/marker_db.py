@@ -1142,6 +1142,31 @@ def get_db(
     return db
 
 
+def unused(job: str, species: str, db: MarkerDB | None, dest: Path | None = None) -> dict[str, str]:
+    """{source label: why} for the sources ``job`` (verdict | suggest | annotate) would use that are
+    not on disk; every source when ``db`` is None (v0.97). QA round 12: CellMarker 3.0 / 2.0 and ACT
+    timed out on a closed network, and the marker-score annotator ran on PanglaoDB alone with nothing
+    said. CellMarker 3.0 missing while 2.0 is in use is the documented fallback, not a loss; with
+    neither, both are named."""
+    have = db.per_source if db is not None else {}
+    views = VIEWS_CM3 if db is not None and db.cellmarker == "cellmarker3" else VIEWS_CM2
+    want = [p.removesuffix("_curated") for p in views[job]["mouse" if species == "mouse" else "human"]]
+    try:
+        full = status(db.dest if db is not None else dest or marker_db_dir())
+        st = {s["name"]: s for s in full["sources"]}
+        idle = "not downloaded" + ("" if full["auto_download"] else ", download off")
+    except Exception:  # noqa: BLE001 - an unreadable manifest: no reasons
+        st, idle = {}, "not downloaded"
+    out: dict[str, str] = {}
+    for part in want:
+        if part in have:
+            continue
+        for name in (("cellmarker3", "cellmarker2") if part == "cellmarker2" else (part,)):
+            why = " ".join(str((st.get(name) or {}).get("error") or idle).split())
+            out[SOURCES[name].label] = why if len(why) <= 120 else why[:117] + "..."
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Group markers
 # ---------------------------------------------------------------------------
