@@ -93,7 +93,7 @@ async def test_the_streamed_estimate_is_one_span_not_the_compared_cells(dataset_
     need = de_api._counts_bytes(adaptor, keep, "donor_id")
     every_row = working_copy.rows_bytes(adaptor, ["raw/X"], int(keep.sum()))
     span = working_copy.rows_bytes(adaptor, ["raw/X"], 50)
-    reads = need - preflight.DE_FIXED  # the test's fixed part aside (50 MiB > this toy file)
+    reads = need - preflight.DE_FIXED - de_api.PB_STREAM_EXTRA  # the fixed parts aside (> this toy file)
     assert reads < every_row and reads >= 2 * span
 
 

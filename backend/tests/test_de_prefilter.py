@@ -136,6 +136,110 @@ def test_detection_counts_read_a_csr_in_place(monkeypatch):
     assert peak < 0.2 * (big.data.nbytes + big.indices.nbytes), peak
 
 
+def _copied_n_detected(M, rows):
+    """The count before 0.96's CSC fix: the side's rows copied out and compared (reference)."""
+    sub = M[rows]
+    if sp.issparse(sub):
+        return np.asarray((sub > 0).sum(axis=0)).ravel().astype(np.int64)
+    return np.count_nonzero(np.asarray(sub) > 0, axis=0).astype(np.int64)
+
+
+def _row_reads(monkeypatch, active=lambda: True) -> list:
+    """Row indexing of any in-memory CSC (matrix or array) while ``active()``, recorded."""
+    seen = []
+    for cls in (sp.csc_matrix, sp.csc_array):
+        def spy(self, key, real=cls.__getitem__):
+            row = key[0] if isinstance(key, tuple) else key
+            if active() and not (isinstance(row, slice) and row == slice(None)):
+                seen.append(key)
+            return real(self, key)
+
+        monkeypatch.setattr(cls, "__getitem__", spy)
+    return seen
+
+
+@pytest.mark.parametrize("kind", ["csc", "csc_array", "csr", "dense", "csc_unsorted", "csc_duplicates"])
+def test_detection_counts_equal_the_copied_count_on_every_layout(monkeypatch, kind):
+    # Explicit zeros, negatives, an empty gene, ragged chunks: the same counts as copying the rows.
+    rng = np.random.default_rng(7)
+    m = sp.random(2500, 90, density=0.15, format="csc", random_state=rng, dtype=np.float64)
+    m.data = (m.data * 4 - 1).astype(np.float32)
+    m.data[m.indptr[5]:m.indptr[6]] = -1.0  # a gene with no value above zero
+    m.data[::7] = 0  # explicit zeros
+    if kind == "csc_unsorted":
+        a, b = m.indptr[3], m.indptr[4]
+        m.indices[a:b], m.data[a:b] = m.indices[a:b][::-1].copy(), m.data[a:b][::-1].copy()
+        m.has_sorted_indices = False
+    if kind == "csc_duplicates":  # (r, gene 0) stored twice: 2 and -3 sum to -1, not detected
+        r = int(m.indices[0])
+        m = sp.csc_matrix((np.r_[2.0, -3.0, m.data[1:]].astype(np.float32), np.r_[r, r, m.indices[1:]],
+                           np.r_[0, m.indptr[1:] + 1]), shape=m.shape)
+        assert not m.has_canonical_format
+    M = {"csc_array": sp.csc_array(m), "csr": m.tocsr(), "dense": m.toarray()}.get(kind, m)
+    rows = rng.random(2500) < 0.35
+    monkeypatch.setattr(de_prefilter, "_CHUNK", 1_000)  # many chunks, a ragged last one
+    for side in (rows, ~rows, np.zeros(2500, dtype=bool), np.ones(2500, dtype=bool)):
+        np.testing.assert_array_equal(de_prefilter._n_detected(M, side), _copied_n_detected(M, side))
+
+
+def test_a_csc_is_counted_in_place_without_copying_its_rows(monkeypatch):
+    import tracemalloc
+
+    rng = np.random.default_rng(3)
+    big = sp.random(40_000, 300, density=0.2, format="csc", random_state=rng, dtype=np.float32)
+    rest = rng.random(40_000) < 0.9  # the larger side: its copy took 21 B a value (PSC /de)
+    want = _copied_n_detected(big, rest)
+    monkeypatch.setattr(de_prefilter, "_CHUNK", 100_000)
+    rows_read = _row_reads(monkeypatch)
+    tracemalloc.start()
+    try:
+        got = de_prefilter._n_detected(big, rest)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert rows_read == []
+    assert peak < 0.2 * (big.data.nbytes + big.indices.nbytes), peak
+    np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("scope", ["every_row", "subset"])
+def test_a_backed_csc_is_prefiltered_as_in_memory_without_a_row_copy(tmp_path, monkeypatch, scope):
+    """`/de` on a dataset stored by columns and opened backed: the same genes tested and
+    histogram as in memory, and no side's rows copied out of the matrix read (on PSC liver
+    the copy of the 87k "rest" cells took 3.4 GiB of /de's 4.8)."""
+    from scview.api.v1.de import _prepare
+
+    a = _cells(n=300)
+    a.raw = None
+    a.X = sp.csc_matrix(a.X)
+    a.write_h5ad(tmp_path / "x.h5ad")
+    mem = ad.read_h5ad(tmp_path / "x.h5ad")
+    backed = ad.read_h5ad(tmp_path / "x.h5ad", backed="r")
+    mask_a = np.arange(300) < 40
+    mask_b = ~mask_a if scope == "every_row" else (np.arange(300) >= 200)
+    counting = [False]
+    real = de_prefilter._n_detected
+
+    def counted(M, rows):  # row reads while counting only: reading a subset is a read
+        assert sp.issparse(M) and M.format == "csc"
+        counting[0] = True
+        try:
+            return real(M, rows)
+        finally:
+            counting[0] = False
+
+    monkeypatch.setattr(de_prefilter, "_n_detected", counted)
+    seen = _row_reads(monkeypatch, lambda: counting[0])
+    try:
+        _, on_disk = _prepare(backed, mask_a, mask_b, 0.1)
+    finally:
+        backed.file.close()
+    assert seen == []
+    _, in_memory = _prepare(mem, mask_a, mask_b, 0.1)
+    assert on_disk.keep.tolist() == in_memory.keep.tolist() and on_disk.n_skipped > 0
+    assert on_disk.histogram == in_memory.histogram
+
+
 # --- endpoints --------------------------------------------------------------------
 
 

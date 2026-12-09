@@ -50,7 +50,7 @@ class Prefilter:
         return int(self.keep.size - self.keep.sum())
 
 
-# Stored values per pass when counting a CSR matrix's detections.
+# Stored values per pass when counting a sparse matrix's detections.
 _CHUNK = 4_000_000
 
 
@@ -59,7 +59,26 @@ def _n_detected(M, rows: np.ndarray) -> np.ndarray:
 
     A CSR matrix is counted a chunk of rows at a time, in place: copying the rest of the
     cells out (and a boolean matrix of them) took +3.0 GiB on 100k neurons in memory,
-    enough to get the backend killed at 8 GB."""
+    enough to get the backend killed at 8 GB. A CSC matrix is counted a chunk of genes at a
+    time, in place, from its row indices and the mask: the copy took ~21 B per value of the
+    larger side, 3.4 GiB of the 4.8 GiB `/de` rose on PSC liver stored by columns (89,637
+    cells, 177.8M values; research/v097/est-refit/notes.md section 1), so the DE estimate
+    (``preflight.de_read_need``) has no term for it. A CSC with duplicate entries is not
+    counted in place: scipy sums duplicates before it compares them with zero."""
+    if sp.issparse(M) and M.format == "csc" and M.has_canonical_format:
+        rows = np.asarray(rows, dtype=bool)
+        indptr = np.asarray(M.indptr, dtype=np.int64)
+        counts = np.zeros(M.shape[1], dtype=np.int64)
+        c0, n = 0, M.shape[1]
+        while c0 < n:
+            c1 = int(np.searchsorted(indptr, indptr[c0] + _CHUNK, side="right")) - 1
+            c1 = min(max(c1, c0 + 1), n)
+            p0, p1 = indptr[c0], indptr[c1]
+            hit = rows[M.indices[p0:p1]] & (M.data[p0:p1] > 0)
+            run = np.concatenate(([0], np.cumsum(hit, dtype=np.int64)))
+            counts[c0:c1] = run[indptr[c0 + 1:c1 + 1] - p0] - run[indptr[c0:c1] - p0]
+            c0 = c1
+        return counts
     if sp.issparse(M) and M.format == "csr":
         rows = np.asarray(rows, dtype=bool)
         indptr = np.asarray(M.indptr, dtype=np.int64)
