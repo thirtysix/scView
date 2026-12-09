@@ -38,6 +38,13 @@ MIN_NAMED = 10
 POOL_MIN_DETECTED = 0.10
 SEED = 0
 NOTE = "markers do not beat 9 of 10 random gene lists of the same size against the marker databases"
+# A judged list whose best p is not at least this many log10 units (10-fold) below the p that 1 in 10
+# random lists reach is a weak match (v0.97, ``weak_match``). QA round 12 (fetal cortex, PanglaoDB
+# alone): immature excitatory neurons were labelled Oligodendrocytes at 1e-3.3 against a 1e-2.5 bar and
+# GE progenitors Erythroid precursors at 1e-2.7 against 1e-2.7. A margin on the stored bar, not a second
+# quantile: the 99th percentile of 500 draws moved 0.1-0.5 between draw sets, the 90th by <= 0.16; the
+# bar + 1 sat at about the 97th-99th percentile of random lists (research/v097/annotation-honesty).
+CLEAR_MARGIN = 1.0
 
 
 @dataclass
@@ -174,3 +181,16 @@ def check(adata, marker_map: dict[str, list[str]], db=None, tissue: str = "") ->
             out.flagged[g] = {"named": n, "best_type": idx.types[b], "best_log10p": round(float(score), 2),
                               "null_cut": round(cut[n], 2)}
     return out
+
+
+def weak_match(check: RandomCheck | None, group: str) -> dict | None:
+    """The evidence when ``group``'s list was judged and its best match is weak: it does not beat 9 of
+    10 random lists (``random`` True), or beats them by less than ``CLEAR_MARGIN``. None otherwise,
+    and for lists with too few named genes to judge."""
+    sc = (check.scores.get(str(group)) if check is not None else None) or {}
+    if sc.get("null_cut") is None:
+        return None
+    flagged = str(group) in check.flagged
+    if not flagged and sc["best_log10p"] - sc["null_cut"] >= CLEAR_MARGIN:
+        return None
+    return {**sc, "random": flagged}

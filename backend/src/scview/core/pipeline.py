@@ -2525,11 +2525,15 @@ def _annotate_marker_score(
         if temporary:
             _wilcoxon(adata, groupby, key_added=key)
         try:
-            mapping, info = marker_db.annotate(adata, groupby, db=db, tissue=params.annotation_tissue)
+            markers = marker_db._markers_for(adata, groupby)
+            mapping, info = marker_db.annotate(adata, groupby, db=db, tissue=params.annotation_tissue,
+                                               markers=markers)
+            weak = _weak_matches(adata, mapping, markers, db, params.annotation_tissue)
         finally:
             if temporary:
                 adata.uns.pop(key, None)
     else:
+        weak = {}
         mapping = _marker_set_mapping(adata, groupby)
         info = {"marker_source": "built-in", "n_types": len(_MARKER_SETS),
                 "chosen": builtin, "marker_sets_version": MARKER_SETS_VERSION}
@@ -2541,7 +2545,61 @@ def _annotate_marker_score(
     logger.info("marker_score: %d clusters -> obs['%s'] (%s)", len(mapping), target, info)
     # The sources the labels could not use, said in the run's result (none when built-in was chosen)
     unused = {} if builtin else marker_db.unused("annotate", info.get("species") or "human", db)
-    return {**info, MARKER_DB_UNUSED: unused} if unused else info
+    return {**info, **({MARKER_DB_UNUSED: unused} if unused else {}), **({WEAK_MATCH: weak} if weak else {})}
+
+
+# The marker-score step's record of labelled clusters whose markers match the databases weakly
+# ({cluster: {label, evidence}}, v0.97): not beating 9 of 10 random gene lists of the same size, or beating them
+# by less than 10-fold (``marker_randomness.weak_match``). Their label gets ``WEAK_NOTE`` in
+# <target>_qualified. QA round 12: immature excitatory neurons "Oligodendrocytes" (1e-3.3 vs a 1e-2.5
+# bar) and GE progenitors "Erythroid-like and erythroid precursor cells" (1e-2.7 vs 1e-2.7), stated
+# plainly. Qualified, not "Unidentified": the right label of that run (Radial glia, 1e-2.7 vs 1e-2.6)
+# was as weak, so the rule tells weak evidence from strong, not wrong labels from right ones.
+WEAK_MATCH = "annotation_weak_marker_match"
+WEAK_NOTE = "weak marker match"
+
+
+def _weak_matches(adata: ad.AnnData, mapping: dict[str, str], markers: dict[str, list[str]], db,
+                  tissue: str = "") -> dict[str, dict[str, str]]:
+    """{cluster: {label, evidence}} for the clusters given a type whose markers match it weakly. The random-marker
+    check on the annotator's own lists (every cluster's, as ``core/cluster_evidence.py`` runs it, so the
+    numbers agree). Best effort: a check that fails is named in the result and qualifies nothing."""
+    from scview.core import marker_randomness
+    from scview.core.cluster_evidence import p_text
+
+    if not any(lab != "Unknown" for lab in mapping.values()):
+        return {}
+    try:
+        check = marker_randomness.check(adata, markers, db=db, tissue=tissue)
+    except Exception as exc:  # noqa: BLE001 - a note only
+        logger.warning("Weak-match check skipped: %s", exc, exc_info=True)
+        check_skipped(CHECK_RANDOM, exc)
+        return {}
+    out = {}
+    for g, lab in mapping.items():
+        w = marker_randomness.weak_match(check, g) if lab != "Unknown" else None
+        if w:
+            out[str(g)] = {"label": str(lab), "evidence": (
+                f"best p {p_text(w['best_log10p'])} ({w['best_type']}); 1 in 10 random lists of {w['named']} "
+                f"database genes reach {p_text(w['null_cut'])}")}
+    return out
+
+
+def weak_match_text(weak: dict[str, dict], target: str) -> str:
+    """The run result's caution for marker-score labels on a weak marker match."""
+    shown = [f"{g} ({(w or {}).get('label', '?')})" for g, w in list(weak.items())[:5]]
+    return (f"Weak marker match for cluster{'s' if len(weak) > 1 else ''} {', '.join(shown)}"
+            f"{', ...' if len(weak) > 5 else ''}: the markers match the marker databases less than 10-fold "
+            "better than 1 in 10 random gene lists of the same size do, so take these labels as a guess; "
+            f"{target}_qualified marks them '({WEAK_NOTE})'.")
+
+
+def _label_notes(fit: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """{cluster: note} for ``label_qualifiers.apply`` from what the annotator recorded."""
+    fit = fit or {}
+    return {str(g): {"note": WEAK_NOTE, "kind": "weak_marker_match", "label": w.get("label"),
+                     "evidence": w.get("evidence")}
+            for g, w in (fit.get(WEAK_MATCH) or {}).items() if isinstance(w, dict)}
 
 
 def _marker_set_mapping(adata: ad.AnnData, groupby: str) -> dict[str, str]:
@@ -2628,7 +2686,8 @@ def _annotate(adata: ad.AnnData, params: PipelineParams, method: str, fell_back:
     backend = _LARGE.get()  # a large run: the matrix the markers were ranked on, read by blocks
     qual = label_qualifiers.apply(adata, groupby, target,
                                   matrix=backend.ranked_matrix(adata) if backend is not None else None,
-                                  on_failure=lambda exc: check_skipped(CHECK_QUALIFIERS, exc)) if groupby else {}
+                                  on_failure=lambda exc: check_skipped(CHECK_QUALIFIERS, exc),
+                                  notes=_label_notes(fit)) if groupby else {}
     if not groupby:
         label_qualifiers.drop(adata, target)
     # Recorded with the step: the column written (so a later run may write it again), the
@@ -2765,10 +2824,13 @@ _PEARSON_TOOLS = {
 def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
     """A step's recorded note the run's result shows beside it (``PipelineResult.cautions``)."""
     if isinstance(ret, dict) and (ret.get("annotation_fallback_note") or ret.get(CHECKS_SKIPPED)
-                                  or ret.get(CNV_SUGGEST) or ret.get(MARKER_DB_UNUSED)):
+                                  or ret.get(CNV_SUGGEST) or ret.get(MARKER_DB_UNUSED) or ret.get(WEAK_MATCH)):
         parts = [str(ret["annotation_fallback_note"])] if ret.get("annotation_fallback_note") else []
         if ret.get(MARKER_DB_UNUSED):  # marker-score labels made without some of the databases
             parts.append(marker_db_unused_text(dict(ret[MARKER_DB_UNUSED]), list(ret.get("databases") or [])))
+        if ret.get(WEAK_MATCH):  # marker-score labels on a weak marker match
+            target = str(ret.get("annotation_target") or "cell_type")
+            parts.append(weak_match_text(dict(ret[WEAK_MATCH]), target))
         if ret.get(CHECKS_SKIPPED):  # the annotator's own checks that could not run
             parts.append(checks_skipped_text(ret[CHECKS_SKIPPED]))
         if ret.get(CNV_SUGGEST):  # a cancer dataset annotated by the AI without a copy-number result

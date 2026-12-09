@@ -24,6 +24,11 @@ labels, T-cell receptor genes only T and NK labels (``_IG`` / ``_TR``, v0.92): e
 are ambient RNA of plasma or T cells (QA round 10, breast tumours: "LummHR-SCGB (IGKV3-20+
 IGKV3-15+)" on luminal cells and "CD4-Treg (IGKV1-5+ IGKV3-20+)" on T cells). The record (``uns["<target>_qualifiers"]``,
 JSON) keeps each cluster's genes, what it was compared with and the cutoffs.
+
+Since v0.97 the annotator can also hand over an evidence note per cluster (``apply(notes=)``), shown
+before the genes: "Oligodendrocytes (weak marker match)" for a marker-score label its markers match
+weakly, "Astrocytes (radial glia markers)" for an AI label whose markers best match a progenitor type
+(``pipeline._label_notes``). A note stays through a rename of other labels, not of its own.
 """
 
 from __future__ import annotations
@@ -179,9 +184,14 @@ def qualifiers(sums: np.ndarray, detected: np.ndarray, sizes: np.ndarray, names:
     return out
 
 
-def text(entry: dict[str, Any]) -> str:
+def gene_text(entry: dict[str, Any]) -> str:
     """'ISG15+ IFIT3+ CD4-', or '' when no gene stands out."""
     return " ".join([f"{x}+" for x in entry.get("plus", [])] + [f"{x}-" for x in entry.get("minus", [])])
+
+
+def text(entry: dict[str, Any]) -> str:
+    """The qualifier: the evidence note first, then the genes ('radial glia markers; GLI3+'), or ''."""
+    return "; ".join(x for x in (str(entry.get("note") or ""), gene_text(entry)) if x)
 
 
 def qualified_label(label: str, entry: dict[str, Any] | None) -> str:
@@ -194,45 +204,57 @@ def drop(adata, target: str) -> None:
     adata.uns.pop(record_key(target), None)
 
 
-def apply(adata, groupby: str, target: str, matrix=None, on_failure=None) -> dict[str, Any]:
+def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
+          notes: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Write ``<target>_qualified`` and its record for the clusters of ``groupby``.
 
     Returns what the step records ({} when nothing was qualified). Any earlier
     qualifier column of ``target`` is dropped first: its comparisons named other
-    labels. Best effort: a failure is logged, leaves no column and is handed to
+    labels. Best effort: a failure is logged, leaves no gene qualifier and is handed to
     ``on_failure`` (the annotation step says so in its result). ``matrix``: (the matrix
     the markers were ranked on, its gene names) when ``adata`` holds none (a large-dataset
-    run: its X on disk, read by blocks)."""
+    run: its X on disk, read by blocks).
+
+    ``notes`` (v0.97): {cluster: {"note", "kind", "label", "evidence"}}, an evidence note the
+    annotator gives a label ("weak marker match", "radial glia markers"), shown before the genes.
+    A note is kept only while the cluster still carries the ``label`` it was given for."""
     drop(adata, target)
     try:
         labels = cluster_labels(adata, groupby, target)
-        if not labels:
-            return {}
-        todo = plan(labels)
-        if not todo:
-            return {}
-        from scview.core.marker_specificity import _group_sums, _ranked_matrix
-        from scview.core.ora_background import resolve_markers_key
-
-        key = resolve_markers_key(adata.uns, groupby)
-        rgg = adata.uns.get(key) if key else None
-        if rgg is None:
-            return {}
-        X, var_names = matrix if matrix is not None else _ranked_matrix(adata, rgg)
-        groups = list(labels)
-        codes = pd.Categorical(adata.obs[groupby].astype(str).to_numpy(), categories=groups).codes.astype(np.int64)
-        sums, detected = _group_sums(X, codes, len(groups))
-        sizes = np.bincount(codes[codes >= 0], minlength=len(groups)).astype(np.float64)
-        found = qualifiers(sums, detected, sizes, np.asarray(var_names).astype(str), groups, todo, labels)
     except Exception as exc:  # never fail the annotation for a qualifier
         logger.warning("Label qualifiers for '%s' failed: %s", target, exc)
         if on_failure is not None:
             on_failure(exc)
         return {}
-    shown = {g: qualified_label(labels[g], found.get(g)) for g in labels}
-    n_q = sum(bool(text(e)) for e in found.values())
-    if n_q == 0:
+    if not labels:
+        return {}
+    kept = {str(g): n for g, n in (notes or {}).items()
+            if str(g) in labels and n.get("note") and n.get("label") in (None, labels[str(g)])}
+    todo = plan(labels)
+    if not todo and not kept:
+        return {}
+    found: dict[str, dict[str, Any]] | None = {}
+    try:
+        if todo:
+            found = _gene_qualifiers(adata, groupby, labels, todo, matrix)
+    except Exception as exc:  # never fail the annotation for a qualifier
+        logger.warning("Label qualifiers for '%s' failed: %s", target, exc)
+        if on_failure is not None:
+            on_failure(exc)
+        if not kept:
+            return {}
+    if found is None:  # no stored markers to compare with
+        if not kept:
+            return {}
+        found = {}
+    n_q = sum(bool(gene_text(e)) for e in found.values())
+    for g, n in kept.items():
+        entry = found.setdefault(g, {"plus": [], "minus": []})
+        entry.update(note=str(n["note"]), note_kind=n.get("kind"),
+                     **({"evidence": n["evidence"]} if n.get("evidence") else {}))
+    if n_q == 0 and not kept:
         return {"qualifiers": 0, "qualifiers_considered": len(todo)}
+    shown = {g: qualified_label(labels[g], found.get(g)) for g in labels}
     adata.obs[column_name(target)] = pd.Categorical(
         adata.obs[groupby].astype(str).map(shown).to_numpy(),
         categories=list(dict.fromkeys(shown[g] for g in labels)))
@@ -241,8 +263,28 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None) -> dic
         "clusters": {g: {"label": labels[g], **e} for g, e in found.items()},
         "cutoffs": CUTOFFS,
     })
-    logger.info("Label qualifiers: %d of %d clusters considered -> obs['%s']", n_q, len(todo), column_name(target))
-    return {"qualifiers": n_q, "qualifiers_considered": len(todo), "qualifier_column": column_name(target)}
+    logger.info("Label qualifiers: %d of %d clusters considered, %d notes -> obs['%s']",
+                n_q, len(todo), len(kept), column_name(target))
+    return {"qualifiers": n_q, "qualifiers_considered": len(todo), "qualifier_column": column_name(target),
+            **({"qualifier_notes": len(kept)} if kept else {})}
+
+
+def _gene_qualifiers(adata, groupby: str, labels: dict[str, str], todo: dict[str, tuple[str, list[str]]],
+                     matrix=None) -> dict[str, dict[str, Any]] | None:
+    """``qualifiers`` from the matrix the markers were ranked on (None without stored markers)."""
+    from scview.core.marker_specificity import _group_sums, _ranked_matrix
+    from scview.core.ora_background import resolve_markers_key
+
+    key = resolve_markers_key(adata.uns, groupby)
+    ranked = adata.uns.get(key) if key else None
+    if ranked is None:
+        return None
+    X, var_names = matrix if matrix is not None else _ranked_matrix(adata, ranked)
+    groups = list(labels)
+    codes = pd.Categorical(adata.obs[groupby].astype(str).to_numpy(), categories=groups).codes.astype(np.int64)
+    sums, detected = _group_sums(X, codes, len(groups))
+    sizes = np.bincount(codes[codes >= 0], minlength=len(groups)).astype(np.float64)
+    return qualifiers(sums, detected, sizes, np.asarray(var_names).astype(str), groups, todo, labels)
 
 
 def read(adata, target: str) -> dict[str, Any] | None:
@@ -264,4 +306,8 @@ def follow_rename(adata, column: str, large: bool = False) -> None:
     if large:
         drop(adata, column)
         return
-    apply(adata, str(rec.get("groupby") or ""), column)
+    # The annotator's evidence notes stay on the clusters whose label did not change
+    notes = {g: {"note": e["note"], "kind": e.get("note_kind"), "label": e.get("label"),
+                 **({"evidence": e["evidence"]} if e.get("evidence") else {})}
+             for g, e in (rec.get("clusters") or {}).items() if isinstance(e, dict) and e.get("note")}
+    apply(adata, str(rec.get("groupby") or ""), column, notes=notes)

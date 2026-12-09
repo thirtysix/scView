@@ -214,3 +214,23 @@ def test_unidentified_is_a_no_type_label():
 
     assert cell_ontology._no_type("Unidentified")
     assert "unidentified" in label_qualifiers._NO_TYPE
+
+
+def _scores(best: float, cut: float | None, named: int = 14) -> dict:
+    return {"named": named, "best_type": "Oligodendrocytes", "best_log10p": best,
+            **({"null_cut": cut} if cut is not None else {})}
+
+
+def test_a_match_less_than_10_fold_past_the_random_bar_is_weak():
+    """QA round 12 (PanglaoDB alone): Oligodendrocytes on immature neurons at 1e-3.3 against a 1e-2.5 bar,
+    Erythroid precursors at 1e-2.7 against 1e-2.7; Endothelial cells (1e-3.7 vs 1e-2.6) stay clear."""
+    check = MR.RandomCheck(scores={"oligo": _scores(3.3, 2.5), "ery": _scores(2.7, 2.7),
+                                   "endo": _scores(3.7, 2.6), "rand": _scores(2.0, 2.5),
+                                   "opc": _scores(4.4, None, named=8)},
+                           flagged={"rand": {}, "ery": {}})
+    assert MR.weak_match(check, "oligo") == {**_scores(3.3, 2.5), "random": False}
+    assert MR.weak_match(check, "ery")["random"] is True and MR.weak_match(check, "rand")["random"] is True
+    assert MR.weak_match(check, "endo") is None
+    assert MR.weak_match(check, "opc") is None  # too few named genes to judge: nothing said
+    assert MR.weak_match(check, "absent") is None and MR.weak_match(None, "oligo") is None
+    assert MR.CLEAR_MARGIN == 1.0

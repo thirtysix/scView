@@ -1429,20 +1429,21 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
 
 
 def annotate(adata, groupby: str, species: str | None = None, db: MarkerDB | None = None,
-             tissue: str = "") -> tuple[dict[str, str], dict]:
+             tissue: str = "", markers: dict[str, list[str]] | None = None) -> tuple[dict[str, str], dict]:
     """Each group's best database type (the top suggestion), "Unknown" when no database
     type shares a marker with it; and what it rests on, for the provenance.
 
     When the dataset's tissue is known (``tissue``, the user's hint, else the data's own: see
     ``marker_tissues.dataset_tissue``) only the types of that tissue, of every tissue (immune,
-    blood, vessels, stroma) or of no named tissue compete (``core/marker_tissues.py``)."""
+    blood, vessels, stroma) or of no named tissue compete (``core/marker_tissues.py``).
+    ``markers``: each group's list when the caller has it (``_markers_for``)."""
     db = db or get_db()
     sp, _ = _species(adata, species)
     parts = db.view("annotate", sp)
     sdb = db.species(sp, parts)
     sc_ = Scorer(sdb, measured_genes(adata))
     names, tissue_info = tissue_names(db, sc_, adata, tissue)
-    markers = _markers_for(adata, groupby)
+    markers = _markers_for(adata, groupby) if markers is None else markers
     mapping: dict[str, str] = {}
     cut = -np.log10(ANNOTATE_ALPHA / max(1, len(names)))
     unsupported: list[str] = []

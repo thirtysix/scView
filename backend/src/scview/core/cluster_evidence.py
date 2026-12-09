@@ -145,9 +145,12 @@ def markers_line(group: str, check: marker_randomness.RandomCheck | None, has_li
         return Line(kind="markers", fired=True, text=(
             f"Markers do not beat 9 of 10 random lists of {n} database genes: best p {p_text(best)} ({kind}), "
             f"while 1 in 10 random lists reach {p_text(cut)}."))
-    return Line(kind="markers", text=(
+    # Less than 10-fold past the bar (marker_randomness.weak_match, v0.97): said, as the annotator says it
+    weak = marker_randomness.weak_match(check, group) is not None
+    return Line(kind="markers", fired=weak, text=(
         f"Markers match {kind} at best p {p_text(best)}, which beats 9 of 10 random lists of {n} database "
-        f"genes (1 in 10 reach {p_text(cut)})."))
+        f"genes (1 in 10 reach {p_text(cut)})"
+        + (", but by less than 10-fold: a weak match." if weak else ".")))
 
 
 def qc_line(row: cluster_qc.ClusterQC, typical: dict[str, float]) -> Line:
