@@ -26,6 +26,15 @@ All notable changes to scView are documented here. The format is based on
   held by the process. On the 709,372-cell atlas each save added ~0.6 GB until a collection ran: 12 saves reached
   4.3 GB and 57 saves in QA held 8 GB of 16. A save now ends by giving that memory back: 12 saves stay at 2.1 GB.
 
+- "Compare tests" (`POST /de/methods`, and the between-groups version) reserved about half of what logistic
+  regression takes and could get the server killed: on the PSC liver (89,637 cells) at 6 GB it reserved 3.0 GB,
+  took 5.4-5.7 GB and was killed. Logistic regression is now costed at 24 bytes per tested value (was 8): all
+  three tests measured 6.15 GB against an estimate of 6.49.
+
+- Opening a dataset from disk whose matrix is stored by columns (Seurat conversions, some CELLxGENE files) read
+  the whole matrix to choose the default expression layer: +1.36 GB and 7.5 s on the PSC liver, on every open and
+  on every reopen after a save. The check now reads the first columns.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.

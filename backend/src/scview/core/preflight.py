@@ -3500,7 +3500,12 @@ def csr_unordered(M) -> bool:
 # Measured on Kang opened backed (X 74 MiB, peak RSS over the open): every cell 210 MiB
 # (estimate 207), 4,225 cells 98 MiB (109), all three tests on every cell 275 MiB (280).
 DE_FIXED = 50 * MiB  # the first test's imports
-DE_LOGREG_PER_VALUE = 8  # logistic regression's copy, per stored value
+# Logistic regression, per stored value: its tested columns copied (8 B, held), then either
+# scikit-learn's float64 copy in the fit (12 B) or the fold change's copy of the rest rows
+# (~16 B with scipy's transient). PSC liver opened backed, 176.6M tested values: logreg's
+# own rise 4.0 GiB = 24 B/value (8 before 0.96: /de/methods reserved 3.0 GiB, took 5.4-5.7
+# GiB and was OOM-killed at 6 GB on both layouts).
+DE_LOGREG_PER_VALUE = 24
 
 
 def de_read_need(mm: Matrix | None, n_rows: int, logreg: bool = False) -> int:
