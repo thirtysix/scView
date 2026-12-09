@@ -28,7 +28,7 @@ def tight(monkeypatch, backed):  # noqa: ARG001 - every file opens backed
     monkeypatch.setattr(preflight, "backed_bytes", lambda h: int(4.8 * GB))
 
 
-from tests.test_working_copy import backed  # noqa: E402,F401 - the fixture
+from tests.test_working_copy import _copy_is_the_matrices, backed  # noqa: E402,F401 - the fixtures
 
 
 async def test_markers_of_a_backed_dataset_say_the_read_in_is_the_cost(client, dataset_manager, tight):

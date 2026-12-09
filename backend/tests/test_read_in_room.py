@@ -20,7 +20,7 @@ from scview.core import memory_budget, preflight, working_copy
 from scview.core.dataset_manager import DatasetMemoryError, RunMemoryError
 from scview.core.obs_writes import dataset_edit
 from scview.mcp.server import SERVER
-from tests.test_working_copy import API, GB, _register, backed  # noqa: F401 - the fixture
+from tests.test_working_copy import API, GB, _copy_is_the_matrices, _register, backed  # noqa: F401 - the fixtures
 
 
 def _budget(monkeypatch, limit: float, used: float) -> None:
