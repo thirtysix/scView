@@ -14,6 +14,8 @@ All notable changes to scView are documented here. The format is based on
   minutes, once) they match a dataset stored by rows. A memory refusal on such a dataset now says so too.
 
 ### Fixed
+- A marker-database download from a host that cannot be reached now gives up after one file: ACT's 498 files each
+  waited out their own connect timeout, and the AI annotator waited 43 minutes before going on without ACT.
 - Memory estimates refitted from fresh-server measurements on the PSC liver (89,637 cells, opened from disk) and Kang,
   both storage layouts: several routes reserved less than they used. Cytokine response now reserves 2.5x the matrix
   read (it used 2.1x on rows, 2.5x on columns), ligand-receptor communication 1.55x / 2.6x (used 1.4x / 2.45x), the QC
