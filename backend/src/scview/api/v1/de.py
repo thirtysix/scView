@@ -207,6 +207,18 @@ class DEComposition(BaseModel):
     nested: bool = False  # the sides are different groups of ``column``
 
 
+class NumericReadingRow(BaseModel):
+    value: str  # the text ("54-year-old stage")
+    number: float  # the number fitted (54)
+    n_samples: int  # pseudobulk samples holding it
+
+
+class NumericReading(BaseModel):
+    unit: str | None = None  # year, month, week post-fertilization ...; None = no unit word
+    n_values: int
+    rows: list[NumericReadingRow]
+
+
 class DEResponse(BaseModel):
     n_selected: int
     n_rest: int
@@ -242,6 +254,9 @@ class DEResponse(BaseModel):
     # cautions: replicates nested in donors, a side with under 3 donors (core/replicates.py).
     covariates: list[str] = []
     covariate_notes: list[str] = []
+    # Pseudobulk: each numeric covariate read from text, with its unit and the number each
+    # text value was read as (first pseudobulk.READING_ROWS by number, of n_values).
+    numeric_readings: dict[str, NumericReading] = {}
     replicate_warnings: list[str] = []
     # /de/compare: the two sides are also different batches (core/confounding.py).
     confounding: dict | None = None
@@ -1194,6 +1209,7 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
         ruv=res.ruv,
         covariates=res.covariates,
         covariate_notes=res.covariate_notes,
+        numeric_readings=res.numeric_readings,
         replicate_warnings=rep_warnings,
         significance=pseudobulk.significance(res.genes),
         gene_filter=res.gene_filter,
