@@ -3562,10 +3562,13 @@ def de_read_need(mm: Matrix | None, n_rows: int, logreg: bool = False) -> int:
     PSC liver opened backed (notes section 3): /de/methods on every row rose 5,257-5,323 MiB
     stored by columns, 5,309-5,310 by rows; the CSC's whole-matrix read for a subset (compare
     within P-Hepato, 10,046 cells) 1,517-1,527 MiB for this 1,607. The prefilter counts a CSC
-    in place (``de_prefilter._n_detected``), so it adds nothing."""
+    in place (``de_prefilter._n_detected``), so it adds nothing. A CSC's test on every row
+    also keeps the whole read's buffers (``READ_FIXED``): PSC liver /de by columns rose
+    1,732-1,738 MiB against 1,739 without them (v0.96 re-measure, n = 2)."""
     if mm is None or not mm.n_cells:
         return 0
-    return int(max(read_peak(mm, n_rows) + DE_FIXED, de_test_need(mm, n_rows, logreg)))
+    test = de_test_need(mm, n_rows, logreg) + (READ_FIXED if mm.csc else 0)
+    return int(max(read_peak(mm, n_rows) + DE_FIXED, test))
 
 
 def _kept_rows(M, keep: np.ndarray) -> Matrix:

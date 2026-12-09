@@ -56,20 +56,21 @@ def test_a_cell_level_test_is_the_larger_of_its_read_and_its_test_not_their_sum(
     test = preflight.de_test_need(csc, 10_046)
     assert read > test and preflight.de_read_need(csc, 10_046) == read
     every = preflight.de_read_need(csc, N, logreg=True)
-    assert every == preflight.de_test_need(csc, N, logreg=True) > preflight.read_peak(csc, N) + preflight.DE_FIXED
-    assert every < preflight.read_peak(csc, N) + preflight.de_test_need(csc, N, logreg=True)
+    test_csc = preflight.de_test_need(csc, N, logreg=True) + preflight.READ_FIXED  # the whole read's buffers
+    assert every == test_csc > preflight.read_peak(csc, N) + preflight.DE_FIXED
+    assert every < preflight.read_peak(csc, N) + test_csc
     assert preflight.de_read_need(None, 10) == 0
 
 
 @pytest.mark.parametrize("csc,k,logreg,want,measured", [
-    (True, N, False, 1739, None),  # /de selection vs rest: 4,718-4,886 with the prefilter's copy, not re-measured
+    (True, N, False, 1787, 1738),  # /de selection vs rest: 4,718-4,886 with the prefilter's copy, 1,738 without
     (False, N, False, 1739, 1701),
-    (True, N, True, 5809, 5323),  # /de/methods (logistic regression)
+    (True, N, True, 5857, 5323),  # /de/methods (logistic regression)
     (False, N, True, 5809, 5310),
     (True, 10_046, False, 1607, 1527),  # /de/compare within P-Hepato: the whole CSC read
     (False, 10_046, False, 410, 175),
     (False, 71_397, False, 2098, 1617),  # /de/compare over all cells: 1.85 x a CSR subset (0.96 said 1,462)
-    (True, 71_397, True, 4704, 3222),  # /de/compare/methods
+    (True, 71_397, True, 4752, 3222),  # /de/compare/methods
 ])
 def test_the_psc_points(csc, k, logreg, want, measured):
     need = preflight.de_read_need(_psc("X", csc), k, logreg) / MiB
