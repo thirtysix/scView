@@ -54,6 +54,8 @@ LABELS: dict[str, str] = {
     "marker_panel": "Marker panel",
     "reference_mapping": "Reference mapping",
     "de_audit": "DE audit",
+    "de_compare": "Differential expression",
+    "pseudobulk_de": "Pseudobulk DE",
     "transcripts_index": "Transcript index",
     "spatial_domains": "Spatial domains",
     "nhood_enrichment": "Neighbourhood enrichment",

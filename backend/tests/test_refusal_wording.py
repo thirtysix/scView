@@ -9,11 +9,14 @@ close during pseudobulk DE said "a request is reading it".
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from pathlib import Path
 
 import pytest
 
-from scview.core import memory_budget, preflight
+from scview.core import activity_registry, memory_budget, preflight
+from scview.core import pseudobulk as pb
 from tests.test_pseudobulk_backed_stream import BODY, _cellxgene_like
 from tests.test_pseudobulk_backed_stream import _register as _register_pb
 from tests.test_working_copy import API, GB, _copy_is_the_matrices, _register, backed  # noqa: F401 - fixtures
@@ -137,3 +140,58 @@ def test_missing_value_wording():
     assert msg.endswith("It has 30 values.")
     assert column_values.missing_value("OPC", "ct", ["oligodendrocyte precursor cell", "astrocyte"]) == (
         "'OPC' is not a value of 'ct'. Its values: oligodendrocyte precursor cell, astrocyte.")
+
+
+# -- C: a close refused during DE names the DE ----------------------------------------------
+
+
+async def test_close_during_pseudobulk_de_names_it(client, dataset_manager, tmp_data_dir, monkeypatch):
+    _register_pb(Path(tmp_data_dir), "x", _cellxgene_like())
+    reached, gate = threading.Event(), threading.Event()
+    real = pb.pseudobulk_de
+
+    def held(*a, **k):
+        reached.set()
+        gate.wait(30)
+        return real(*a, **k)
+
+    monkeypatch.setattr(pb, "pseudobulk_de", held)
+    task = asyncio.ensure_future(client.post(f"{API}/datasets/x/de/compare", json=BODY))
+    try:
+        assert await asyncio.to_thread(reached.wait, 30)
+        r = await asyncio.wait_for(client.post(f"{API}/datasets/x/close"), 5)
+        assert r.status_code == 409, r.text
+        assert "Pseudobulk DE is running on it" in r.json()["detail"]
+        now = (await client.get(f"{API}/datasets/x/activity")).json()
+        assert [c["label"] for c in now["compute"]] == ["Pseudobulk DE"]
+    finally:
+        gate.set()
+    r = await task
+    assert r.status_code == 200, r.text
+    assert activity_registry.running("x") == []
+
+
+async def test_cell_level_de_compare_says_itself_while_it_runs(client, dataset_manager, tmp_data_dir,
+                                                               monkeypatch):
+    from scview.api.v1 import de as de_api
+
+    _register_pb(Path(tmp_data_dir), "x", _cellxgene_like())
+    reached, gate = threading.Event(), threading.Event()
+    real = de_api._cell_test
+
+    def held(*a, **k):
+        reached.set()
+        gate.wait(30)
+        return real(*a, **k)
+
+    monkeypatch.setattr(de_api, "_cell_test", held)
+    body = {"split_by": "sex", "group_a": "female", "group_b": "male", "method": "wilcoxon"}
+    task = asyncio.ensure_future(client.post(f"{API}/datasets/x/de/compare", json=body))
+    try:
+        assert await asyncio.to_thread(reached.wait, 30)
+        now = (await client.get(f"{API}/datasets/x/activity")).json()
+        assert [c["label"] for c in now["compute"]] == ["Differential expression"]
+    finally:
+        gate.set()
+    assert (await task).status_code == 200
+    assert activity_registry.running("x") == []

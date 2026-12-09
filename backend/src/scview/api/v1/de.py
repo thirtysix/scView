@@ -995,7 +995,10 @@ async def differential_expression_compare(
             "Pseudobulk sums each donor's gene counts: test the proteins cell-level (Wilcoxon, "
             "t-test or logreg), or per donor with the per-donor values."))
     if body.method == "pseudobulk":
-        resp = await _pseudobulk_compare(adata, body, mask_a, mask_b, dataset_id, adaptor, dm)
+        # Minutes on a large dataset: said in /activity, and by a close refused meanwhile
+        # (QA round 12: "a request is reading it").
+        with activity_registry.computing(dataset_id, "pseudobulk_de"):
+            resp = await _pseudobulk_compare(adata, body, mask_a, mask_b, dataset_id, adaptor, dm)
         resp.confounding = confounding
         resp.technology_warnings = _one_sided(obs, body, mask_a, mask_b, resp.replicate_key, extra,
                                               "pseudobulk", resp.covariates)
@@ -1010,8 +1013,9 @@ async def differential_expression_compare(
 
     need = 0 if body.layer else await asyncio.to_thread(_test_bytes, adaptor, mask_a | mask_b,
                                                         body.method == "logreg")
-    async with working_copy.reading(dm, dataset_id, need, _what(dm, dataset_id, need)) as held:
-        res, size = await held.run(_run)
+    with activity_registry.computing(dataset_id, "de_compare"):
+        async with working_copy.reading(dm, dataset_id, need, _what(dm, dataset_id, need)) as held:
+            res, size = await held.run(_run)
     key = body.replicate_key or _detect_replicate_key(
         obs, {c for c in (body.split_by, body.within_column) if c}, mask_a, mask_b
     )
