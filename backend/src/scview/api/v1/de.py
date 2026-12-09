@@ -885,9 +885,27 @@ def _scope_masks(adata, body: _CompareScope, *extra: str | None):
     return within & (split == body.group_a), within & (split == body.group_b)
 
 
+def _unknown_values(obs, body: _CompareScope) -> None:
+    """400 for a group, or a subgroup value, that its column does not have: said as such, with
+    the closest values. QA round 12: ``group_b "OPC"`` (the label is "oligodendrocyte
+    precursor cell") answered "Each group needs at least 3 cells (astrocyte: 67750, OPC: 0)"."""
+    from scview.core import column_values
+
+    asked = [(body.split_by, [body.group_a, body.group_b])]
+    if body.within_column and body.within_values():
+        asked.append((body.within_column, body.within_values()))
+    for column, wanted in asked:
+        values = column_values.present(obs[column])
+        have = set(values)
+        missing = next((v for v in wanted if v not in have), None)
+        if missing is not None:
+            raise HTTPException(status_code=400, detail=column_values.missing_value(missing, column, values))
+
+
 def _compare_masks(adata, body: _CompareScope, *extra: str | None):
-    """``_scope_masks``, and 400 when a group is too small."""
+    """``_scope_masks``, and 400 when a group is not a value of its column or is too small."""
     mask_a, mask_b = _scope_masks(adata, body, *extra)
+    _unknown_values(adata.obs, body)
     n_a, n_b = int(mask_a.sum()), int(mask_b.sum())
     if min(n_a, n_b) < _MIN_GROUP:
         scope = f" within {body.within_text()}" if body.within_column else ""

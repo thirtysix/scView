@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 from scview.core import memory_budget, preflight
+from tests.test_pseudobulk_backed_stream import BODY, _cellxgene_like
+from tests.test_pseudobulk_backed_stream import _register as _register_pb
 from tests.test_working_copy import API, GB, _copy_is_the_matrices, _register, backed  # noqa: F401 - fixtures
 
 
@@ -88,3 +90,50 @@ async def test_the_alternative_keeps_the_refusal_and_skips_a_run_s_wait(monkeypa
     with pytest.raises(RunMemoryError) as got:
         await working_copy.make_room(FakeDM(), "d", object(), hold=False, alternative="do the other thing")
     assert "wait for it to finish" in str(got.value) and "other thing" not in str(got.value)
+
+
+# -- B: a value that is not there is said before any memory check --------------------------
+
+
+async def test_subcluster_of_a_missing_group_is_a_400_before_the_memory_check(
+        client, dataset_manager, backed, monkeypatch):
+    did = _register(Path(dataset_manager.data_dir))
+    _too_big(monkeypatch)
+    r = await client.post(f"{API}/datasets/{did}/clustering/subcluster",
+                          json={"column": "grp", "group": "no_such"})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == "'no_such' is not a value of 'grp'. Its values: a, b, c."
+    r = await client.post(f"{API}/datasets/{did}/clustering/subcluster", json={"column": "nope", "group": "a"})
+    assert r.status_code == 400 and "Column 'nope' not found" in r.json()["detail"]
+    r = await client.post(f"{API}/datasets/{did}/clustering/subcluster",
+                          json={"column": "grp", "group": "a", "resolution": 50})
+    assert r.status_code == 400 and "Resolution" in r.json()["detail"]
+
+
+async def test_de_compare_names_a_group_that_is_not_a_value(client, dataset_manager, tmp_data_dir):
+    _register_pb(Path(tmp_data_dir), "x", _cellxgene_like())
+    body = {"split_by": "cell_type", "group_a": "glia", "group_b": "OPC", "method": "wilcoxon"}
+    r = await client.post(f"{API}/datasets/x/de/compare", json=body)
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == "'OPC' is not a value of 'cell_type'. Its values: glia, neuron."
+    r = await client.post(f"{API}/datasets/x/de/compare", json={**body, "group_b": "Neurons"})
+    assert r.status_code == 400 and "Closest: neuron." in r.json()["detail"]
+    r = await client.post(f"{API}/datasets/x/de/compare", json={**BODY, "within_value": "astro"})
+    assert r.status_code == 400
+    assert r.json()["detail"].startswith("'astro' is not a value of 'cell_type'.")
+    # A value that is there but has too few cells in the subgroup keeps the cell counts.
+    r = await client.post(f"{API}/datasets/x/de/compare",  # d0 is all "young"
+                          json={"split_by": "age_bin", "group_a": "young", "group_b": "old",
+                                "within_column": "donor_id", "within_value": "d0"})
+    assert r.status_code == 400 and "Each group needs at least 3 cells" in r.json()["detail"]
+
+
+def test_missing_value_wording():
+    from scview.core import column_values
+
+    many = [f"type_{i}" for i in range(30)]
+    msg = column_values.missing_value("type_7x", "cell_type", many)
+    assert msg.startswith("'type_7x' is not a value of 'cell_type'. Closest: type_7")
+    assert msg.endswith("It has 30 values.")
+    assert column_values.missing_value("OPC", "ct", ["oligodendrocyte precursor cell", "astrocyte"]) == (
+        "'OPC' is not a value of 'ct'. Its values: oligodendrocyte precursor cell, astrocyte.")
