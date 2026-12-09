@@ -1390,9 +1390,12 @@ _AUDIT_DONE = object()
 AUDIT_OVERLAP = 0.3
 
 
-def _audit_need(test: int, counts: int) -> int:
+def _audit_need(test: int, counts: int, backed: bool = True) -> int:
     """Memory the DE audit reserves for its test needing ``test`` and its pseudobulk
-    ``counts``: the larger and ``AUDIT_OVERLAP`` of the smaller."""
+    ``counts``: on a dataset opened from disk the larger and ``AUDIT_OVERLAP`` of the smaller;
+    in memory their sum, as before v0.96 (the overlap was fitted on backed datasets only)."""
+    if not backed:
+        return int(test + counts)
     return int(max(test, counts) + AUDIT_OVERLAP * min(test, counts))
 
 
@@ -1520,7 +1523,8 @@ async def differential_expression_audit(
     # The test's rows are held while pseudobulk runs. Refused here (a 507 before the stream
     # starts); held once the stream starts, so a client gone before that leaves nothing reserved.
     need = _audit_need(await asyncio.to_thread(_test_bytes, adaptor, keep),
-                       await asyncio.to_thread(_counts_bytes, adaptor, both))
+                       await asyncio.to_thread(_counts_bytes, adaptor, both),
+                       bool(getattr(adata, "isbacked", False)))
     what = _what(dm, dataset_id, need, "The DE audit")
     if need:
         await dm.reserve(dataset_id, need, what=what)

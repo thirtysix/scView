@@ -111,6 +111,7 @@ def test_the_audit_is_the_larger_part_and_a_share_of_the_other():
     assert de_api._audit_need(10 * MiB, 4 * MiB) == int(10 * MiB + 0.3 * 4 * MiB)
     assert de_api._audit_need(4 * MiB, 10 * MiB) == de_api._audit_need(10 * MiB, 4 * MiB)
     assert de_api._audit_need(10 * MiB, 0) == 10 * MiB
+    assert de_api._audit_need(10 * MiB, 4 * MiB, backed=False) == 14 * MiB  # in memory: the sum, as before
     # PSC liver (notes section 4.4): by columns 71,397 cells rose up to 3,394 MiB.
     t = preflight.de_read_need(_psc("X", True), 71_397)
     p = preflight.pseudobulk_read_need([_psc("raw/X", True)], np.arange(N) < 71_397)
