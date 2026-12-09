@@ -168,9 +168,18 @@ def evidence_need(adaptor, column: str | None) -> int:
 def qc_report_need(adaptor) -> int:
     """The QC report's facts (``qc_report.build_facts``): the per-cell pass with the extras and
     an assessment."""
-    from scview.core.assessor import assessment_need
+    from scview.core.assessor import assessment_need, csc_read_bytes
 
-    return per_cell_need(adaptor, ribo=True) + assessment_need(adaptor.adata)
+    adata = adaptor.adata
+    csc = csc_read_bytes(adata)  # in assessment_need: counted once, never scaled
+    rest = per_cell_need(adaptor, ribo=True) + assessment_need(adata) - csc
+    return int(QC_REPORT_FACTOR * rest + csc)
+
+
+# The QC report's facts measured 1.31x over ``per_cell + assessment`` on the PSC liver opened from
+# disk (CSR twin: 764-840 MiB vs 639 said, n = 2 fresh servers; research/v097/est-refit section 4.7).
+# Fitted on CSR only; the step that makes up the 1.3x was not located.
+QC_REPORT_FACTOR = 1.35
 
 
 def mean_variance_need(adata) -> int:

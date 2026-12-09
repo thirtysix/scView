@@ -233,6 +233,19 @@ def lognorm_bytes(adaptor, n_rows: int | None = None) -> int:
     return int(need)
 
 
+def lognorm_by_columns(adaptor) -> bool:
+    """Whether the matrix ``lognorm_bytes`` counts is a CSC on disk (any rows of it read all of
+    it, and scipy converts it to CSR on use: callers scale their estimate for that). Reads no
+    matrix; False on any doubt."""
+    from scview.core.sparse_sums import csc_on_disk
+
+    try:
+        adata = adaptor.adata
+        return bool(getattr(adata, "isbacked", False)) and csc_on_disk(lognorm_source(adata).M)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def measured_genes(M) -> np.ndarray:
     """Genes expressed in at least one cell (decoupler drops the others)."""
     if sp.issparse(M):

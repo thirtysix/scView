@@ -14,6 +14,11 @@ All notable changes to scView are documented here. The format is based on
   minutes, once) they match a dataset stored by rows. A memory refusal on such a dataset now says so too.
 
 ### Fixed
+- Memory estimates refitted from fresh-server measurements on the PSC liver (89,637 cells, opened from disk) and Kang,
+  both storage layouts: several routes reserved less than they used. Cytokine response now reserves 2.5x the matrix
+  read (it used 2.1x on rows, 2.5x on columns), ligand-receptor communication 1.55x / 2.6x (used 1.4x / 2.45x), the QC
+  report its measured 1.35x plus the whole matrix when it is stored by columns (it used 3x its estimate there), a
+  read-in 3% and 32 MB over its matrices, and gene-set scoring from disk 32 MB more.
 - Pseudobulk DE (and the DE audit's pseudobulk test) on a dataset opened from disk read every compared cell's
   counts into memory before summing them by donor, and reserved about half of what that took. On a 709,372-cell
   atlas at 16 GB, female vs male within 537,452 neural cells rose 22.8 GB and the server was killed. Counts

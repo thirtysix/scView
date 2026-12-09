@@ -311,6 +311,11 @@ def _could_not_score(genes_found: list[str]) -> HTTPException:
     )
 
 
+# score_genes from disk measured 94 MiB vs 77 said on Kang opened from disk (CSR; n = 2 fresh
+# servers): the request's own buffers (research/v097/est-refit section 4.8). PSC is far over.
+DISK_SCORE_EXTRA = 32 * 1024**2
+
+
 def _disk_need(adata, n_genes: int) -> int:
     """Memory ``_score_genes_backed`` holds (``score_genes.on_disk_bytes``); 0 when it cannot be
     estimated (never block a score on its estimate). Reads the first rows only."""
@@ -319,7 +324,7 @@ def _disk_need(adata, n_genes: int) -> int:
 
     try:
         choice = lognorm_source(adata)
-        return sg.on_disk_bytes(choice, n_genes) if choice.on_disk else 0
+        return sg.on_disk_bytes(choice, n_genes) + DISK_SCORE_EXTRA if choice.on_disk else 0
     except Exception as e:  # noqa: BLE001
         logger.warning("No memory estimate for scoring from disk: %s", e)
         return 0

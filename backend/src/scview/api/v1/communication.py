@@ -70,12 +70,26 @@ async def _adaptor(dm: DatasetManager, dataset_id: str):
     return adaptor
 
 
+# ``ccc.prepare`` on the read matrix L: a CSC is converted to CSR (+ L), then float64 column sums and
+# the ligand / receptor genes' float64 copies (8% of the values). PSC liver opened from disk, the
+# whole dataset: 1,871-1,996 MiB on CSR, 3,218-3,328 on CSC vs 1,357 reserved before 0.96 (n = 2
+# fresh servers; research/v097/est-refit 4.6). A CSC's rows read all of it, so a subset counts all.
+COMMUNICATION_FACTOR = {False: 1.55, True: 2.6}  # by CSC on disk
+
+
+def _need(adaptor, n_cells: int | None) -> int:
+    from scview.core.activity import lognorm_by_columns
+
+    csc = lognorm_by_columns(adaptor)
+    return int(lognorm_bytes(adaptor, None if csc else n_cells) * COMMUNICATION_FACTOR[csc])
+
+
 async def _reserve(dm: DatasetManager, dataset_id: str, adaptor, n_cells: int | None = None) -> tuple[int, str]:
     """Room for a run's read of a backed dataset's log-normalised matrix (``n_cells`` rows, else
     all): a 507 before the stream starts when it cannot fit, held once it starts
     (``working_copy.hold``). (bytes, the refusal's subject); 0 bytes for a dataset in memory."""
     try:
-        need = await asyncio.to_thread(lognorm_bytes, adaptor, n_cells)
+        need = await asyncio.to_thread(_need, adaptor, n_cells)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     what = working_copy.subject(dm, dataset_id, need, "Ligand-receptor communication")
