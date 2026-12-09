@@ -232,6 +232,51 @@ def test_backed_dataset_ranks_in_blocks(tmp_path, monkeypatch):
     backed.file.close()
 
 
+def test_backed_csc_ranks_without_row_reads(tmp_path, monkeypatch):
+    """A backed dataset stored by columns: ranked from its file (read once and kept by rows
+    while ranking), never row blocks (each read all of it) and never the dataset read in. Before
+    0.96 it was read in whole: PSC liver +6.4 GB, the backend killed at 6 GB."""
+    from types import SimpleNamespace
+
+    from scview.api.v1 import genesets
+    from scview.core.sparse_sums import csc_on_disk
+
+    X = _counts()
+    X[:, 7] = 0  # a gene never detected
+    raw = np.log1p(X)
+    path = tmp_path / "c.h5ad"
+    _adata(sp.csc_matrix(raw), raw=sp.csc_matrix(X)).write_h5ad(path)
+    backed = ad.read_h5ad(path, backed="r")
+    try:
+        M = backed.raw.X
+        assert csc_on_disk(M)
+        rows_read = []
+        real = type(M).__getitem__
+
+        def spy(self, key):
+            row = key[0] if isinstance(key, tuple) else key
+            if not (isinstance(row, slice) and row == slice(None)):
+                rows_read.append(key)
+            return real(self, key)
+
+        monkeypatch.setattr(type(M), "__getitem__", spy)
+        monkeypatch.setattr(aucell, "CSC_COLUMN_VALUES", 500)  # several column blocks
+        adaptor = SimpleNamespace(is_large=False, adata=backed)
+        assert genesets._ranks_on_disk(adaptor)
+        assert genesets._ranking_need(adaptor, None) > aucell.ranking_bytes(
+            60, 120, int(M.group["data"].shape[0]))  # the read counted
+        rk = aucell.rankings(backed)
+        assert rows_read == []
+    finally:
+        monkeypatch.undo()
+        backed.file.close()
+    ref = aucell.build(X, [f"G{i}" for i in range(120)])
+    assert rk.source == "counts .raw"
+    assert not rk.detected[7]
+    np.testing.assert_array_equal(rk.top, ref.top)
+    np.testing.assert_array_equal(rk.n_detected, ref.n_detected)
+
+
 def test_dense_blocks_match_one_block(monkeypatch):
     X = _counts()
     whole = aucell.build(X, [f"G{i}" for i in range(120)])

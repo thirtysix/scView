@@ -35,6 +35,11 @@ All notable changes to scView are documented here. The format is based on
   the whole matrix to choose the default expression layer: +1.36 GB and 7.5 s on the PSC liver, on every open and
   on every reopen after a save. The check now reads the first columns.
 
+- AUCell scoring on a dataset opened from disk whose matrix is stored by columns read the whole dataset into
+  memory first, and reserved less than that took: on the PSC liver at 6 GB it rose 6.4 GB and the server was
+  killed. It now reads only the ranked matrix, keeps it by rows while ranking and lets it go: 2.9 GB at the
+  peak (estimate 3.3), 0.35 GB kept for the rankings, the same scores.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.
