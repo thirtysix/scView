@@ -424,6 +424,7 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
     from scview.core.pipeline import (
         CNV_NOTED,
         HIGH_MITO_RICH,
+        IMMATURE_MARKERS,
         LOW_QUALITY_LABEL,
         RANDOM_NOTED,
         RANDOM_RICH,
@@ -471,6 +472,12 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
             return Line(kind="decision", text=(
                 "Damaged by cluster QC, but the marker databases were not available to read its type, so the AI "
                 f"was asked{f' and named it {named}' if named else ''} in {where}.")), None, True
+        immature = (src.get(IMMATURE_MARKERS) or {}).get(group) if isinstance(src.get(IMMATURE_MARKERS), dict) \
+            else None
+        if named and isinstance(immature, dict):
+            return Line(kind="decision", fired=True, text=(
+                f"The AI named it {named} in {where}, but its markers best match {immature.get('best_type')}, a "
+                f"progenitor or immature type, so '{rec['target']}_qualified' says so.")), None, True
         if named:
             return Line(kind="decision", text=f"The AI named it {named} in {where}."), None, True
         return None, None, False

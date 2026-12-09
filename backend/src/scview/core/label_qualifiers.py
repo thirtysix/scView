@@ -85,6 +85,31 @@ _MIXTURE = re.compile(r"/|\bdoublets?\b|\bmultiplets?\b", re.I)
 _NO_TYPE = {"unknown", "unassigned", "unidentified", "low-quality cells", "low quality cells", "none", "other"}
 
 
+# Progenitor and immature cell types (v0.97), the ONE list: an AI label of another, mature type on a
+# cluster whose markers best match one of these gets "(<type> markers)" (``pipeline.immature_markers``).
+# QA round 12 (mid-gestation cortex): the AI called radial glia / IPC "Astrocytes" while the marker
+# databases matched Radial glia cells. "Plasmablast" and "fibroblast" are not here: effector and mature.
+IMMATURE_TYPE = re.compile(
+    r"progenitor|precursor|\bstem\b|radial[ -]?gli|neuroblast|glioblast|neuroepithel|\bOPCs?\b|\bIPCs?\b|"
+    r"\bimmature\b|myoblast|erythroblast|\bblasts?\b", re.I)
+
+
+def is_immature(label: str) -> bool:
+    return bool(IMMATURE_TYPE.search(str(label or "")))
+
+
+def is_no_type(label: str) -> bool:
+    return str(label or "").strip().lower() in _NO_TYPE
+
+
+def type_words(name: str) -> str:
+    """A database type as words inside a note: 'Radial glia cells' -> 'radial glia', 'Neuroblasts' ->
+    'neuroblast', 'OPCs' -> 'OPC'."""
+    w = re.sub(r"\s+cells?$", "", str(name).strip(), flags=re.I)
+    w = re.sub(r"(?<=[A-Za-z])(?<![su])s$", "", w)
+    return w[:1].lower() + w[1:] if w[:1].isupper() and w[1:2].islower() else w
+
+
 def column_name(target: str) -> str:
     return f"{target}{COLUMN_SUFFIX}"
 

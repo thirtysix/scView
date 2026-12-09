@@ -101,8 +101,11 @@ describe("AnnotationControl (CellTypist)", () => {
       currentDataset: { ...DATASET, obs_columns: [...DATASET.obs_columns,
         { name: "paul15_clusters_celltypeAnno_qualified", dtype: "category", n_unique: 6 }] } as DatasetInfo,
     });
-    expect(await screen.findByText(/Also wrote/)).toHaveTextContent(
-      "paul15_clusters_celltypeAnno_qualified: where clusters share a label");
+    const note = await screen.findByText(/Also wrote/);
+    expect(note).toHaveTextContent("paul15_clusters_celltypeAnno_qualified: where clusters share a label");
+    // v0.97: the evidence notes the annotator adds to the same column
+    expect(note).toHaveTextContent('"(weak marker match)"');
+    expect(note).toHaveTextContent('"Astrocytes (radial glia markers)"');
   });
 
   it("shows the pipeline's cell_type column when the output column does not exist yet", async () => {
