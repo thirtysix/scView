@@ -30,6 +30,14 @@ describe("StoreByRowsOffer", () => {
     expect(tip).toContain("your uploaded file is not touched");
   });
 
+  it("for a dataset open from its file, says what reads cost instead of the blocked run", () => {
+    render(<StoreByRowsOffer datasetId="d1" plan={{ ...PLAN, open_by_columns: true }} reason="reads" />);
+    const offer = screen.getByTestId("store-by-rows-offer");
+    expect(offer).toHaveTextContent("reading any of its cells there reads the whole matrix");
+    expect(offer).not.toHaveTextContent("this run cannot start");
+    expect(api.storeByRows).not.toHaveBeenCalled();
+  });
+
   it("on a click: progress, then done and the caller's retry", async () => {
     let report!: (p: StoreByRowsProgress) => void;
     let finish!: () => void;

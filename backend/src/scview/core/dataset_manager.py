@@ -123,13 +123,19 @@ def read_in_bytes(adaptor: AnnDataAdaptor) -> int:
     return int(preflight.backed_bytes(h))
 
 
+# Said in a memory refusal for a dataset open from its file and stored by columns (v0.96).
+BY_COLUMNS_NOTE = (" This dataset is stored by columns, so reading any of its cells reads its whole "
+                   "matrix. Data Assessment offers to store it by rows once (a few minutes, no value "
+                   "changes); reads like this one then take far less.")
+
+
 class DatasetMemoryError(Exception):
     """Opening a dataset would need more memory than scView has, even with every
     other dataset closed: refused, instead of the system stopping the backend."""
 
     def __init__(self, dataset_id: str, need: int, available: int, limit: int,
                  what: str = "Opening this dataset", read_in: int = 0, instead: str = "",
-                 put_back: int = 0) -> None:
+                 put_back: int = 0, by_columns: bool = False) -> None:
         gb = 1024**3
         need_gb, free_gb = _gb_pair(need, available)
         # ``read_in``: the bytes of that need that read a backed dataset into memory (said when
@@ -143,17 +149,22 @@ class DatasetMemoryError(Exception):
         tail = (f" This dataset's copy read into memory by earlier work ({put_back / gb:.1f} GB) is "
                 "now put back on its file, which makes the room: ask again." if put_back
                 else f" {memory_budget.more_memory_advice(limit_bytes=limit)}")
+        # ``by_columns``: the dataset is open from its file and stored by columns (CSC), where
+        # reading any cells reads the whole matrix (PSC liver: DE 2.9x, pseudobulk 9.7x the rows).
+        rows = BY_COLUMNS_NOTE if by_columns else ""
         super().__init__(
             f"{what} needs about {need_gb} GB at its peak; scView has "
             f"{free_gb} GB free of its {limit / gb:.1f} GB limit, even with the other "
-            f"datasets closed.{cost}{' ' + instead if instead else ''}{tail}")
+            f"datasets closed.{cost}{' ' + instead if instead else ''}{rows}{tail}")
         self.dataset_id = dataset_id
         self.args_ = (dataset_id, need, available, limit, what)
         self.put_back = put_back
+        self.by_columns = by_columns
 
     def explained(self, read_in: int, instead: str = "") -> "DatasetMemoryError":
         """The same refusal, saying the read-in is the cost and what works without it."""
-        return DatasetMemoryError(*self.args_, read_in=read_in, instead=instead, put_back=self.put_back)
+        return DatasetMemoryError(*self.args_, read_in=read_in, instead=instead, put_back=self.put_back,
+                                  by_columns=getattr(self, "by_columns", False))
 
 
 class RunMemoryError(DatasetMemoryError):
@@ -731,9 +742,27 @@ class DatasetManager:
             # The request's own read still to come (a merge's read-in, then its markers) is
             # part of what it needs, said as such: never "wait for it to finish" (QA round 11).
             own = self._own_growth(dataset_id)
+            cols = self.stored_by_columns(dataset_id)
             if own <= 0 and (put_back := await self._put_back_for(dataset_id, need * (1 - band), free)):
-                raise DatasetMemoryError(dataset_id, need, max(0, free), limit, what, put_back=put_back)
-            raise DatasetMemoryError(dataset_id, need + own, max(0, free) + own, limit, what, read_in=own)
+                raise DatasetMemoryError(dataset_id, need, max(0, free), limit, what, put_back=put_back,
+                                         by_columns=cols)
+            raise DatasetMemoryError(dataset_id, need + own, max(0, free) + own, limit, what, read_in=own,
+                                     by_columns=cols)
+
+    def stored_by_columns(self, dataset_id: str) -> bool:
+        """Whether this dataset is open from its file (backed) with X or ``.raw`` stored by
+        columns: reading any of its cells then reads the whole matrix. False when it is not
+        open, or on any doubt. Reads no matrix."""
+        from scview.core.sparse_sums import csc_on_disk
+
+        try:
+            adaptor = self._datasets.get(dataset_id)
+            adata = getattr(adaptor, "adata", None) if adaptor is not None else None
+            if adata is None or not getattr(adata, "isbacked", False):
+                return False
+            return csc_on_disk(adata.X) or (adata.raw is not None and csc_on_disk(adata.raw.X))
+        except Exception:  # noqa: BLE001 - a note, never a reason to fail the refusal
+            return False
 
     def get_dataset(self, dataset_id: str) -> AnnDataAdaptor | None:
         return self._handed(self._datasets.get(dataset_id))

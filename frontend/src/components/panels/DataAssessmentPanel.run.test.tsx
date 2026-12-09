@@ -311,3 +311,38 @@ describe("DataAssessmentPanel run progress: watchdog, Cancel, outcome", () => {
     expect(screen.queryByText(/"detail"/)).toBeNull();
   });
 });
+
+describe("DataAssessmentPanel: a dataset open from its file and stored by columns", () => {
+  const STORAGE = {
+    dataset_id: "d1", column_stored: ["X", "raw/X"], blocks_large_mode: ["X", "raw/X"], files: 1, seconds: 32,
+    disk_bytes: 1.7 * 1024 ** 3, disk_free_bytes: 9e11, enough_disk: true, memory_bytes: 1,
+  };
+  beforeEach(() => {
+    useDatasetStore.setState({ currentDatasetId: "d1", currentDataset: DATASET });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])("open_by_columns %s: the rewrite offered %i times, before any run, never started", async (open, n) => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    apiFetch.mockReset().mockImplementation(async (path: string) => {
+      if (path.endsWith("/assessment")) return assessment();
+      if (path.endsWith("/storage")) return { ...STORAGE, open_by_columns: open };
+      if (path.includes("/qc/doublets")) return { suggestion: null };
+      return DATASET;
+    });
+    renderPanel();
+    await waitFor(() => expect(apiFetch.mock.calls.some((c) => String(c[0]).endsWith("/d1/storage"))).toBe(true));
+    if (n) {
+      const offer = await screen.findByTestId("store-by-rows-offer");
+      expect(offer).toHaveTextContent("reading any of its cells there reads the whole matrix");
+    } else {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(screen.queryAllByTestId("store-by-rows-offer")).toHaveLength(n);
+    expect(fetchSpy).not.toHaveBeenCalled(); // nothing rewritten without the click
+  });
+});

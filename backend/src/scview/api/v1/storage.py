@@ -41,9 +41,12 @@ async def storage(dataset_id: str, dm: DatasetManager = Depends(get_dataset_mana
     """The dataset's column-stored matrices (``column_stored``, [] when stored by rows or
     dense), the ones large-dataset mode cannot read (``blocks_large_mode``), and the cost of
     storing it by rows: ``seconds``, ``disk_bytes`` against ``disk_free_bytes``
-    (``enough_disk``), ``memory_bytes``, and ``cost`` / ``text`` saying them. Reads file headers only."""
+    (``enough_disk``), ``memory_bytes``, and ``cost`` / ``text`` saying them. ``open_by_columns``:
+    the dataset is open from its file with X or ``.raw`` stored by columns, so reading any of its
+    cells reads the whole matrix (Data Assessment offers the rewrite then). Reads file headers only."""
     _known(dm, dataset_id)
-    return await asyncio.to_thread(store_by_rows.plan, dm, dataset_id)
+    plan = await asyncio.to_thread(store_by_rows.plan, dm, dataset_id)
+    return {**plan, "open_by_columns": bool(plan.get("files")) and dm.stored_by_columns(dataset_id)}
 
 
 @router.post("/datasets/{dataset_id}/storage/by-rows")

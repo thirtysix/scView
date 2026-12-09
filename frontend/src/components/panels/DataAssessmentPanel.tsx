@@ -36,6 +36,7 @@ import { PublicSourceCard } from "@/components/panels/PublicSourceCard";
 import { SubsetSourceCard } from "@/components/panels/SubsetSourceCard";
 import { PreflightRunNote } from "@/components/common/PreflightNote";
 import { StoreByRowsOffer } from "@/components/common/StoreByRowsOffer";
+import { getStoragePlan, type StoragePlan } from "@/api/storage";
 import { FastLeidenInfo } from "@/components/common/FastLeidenInfo";
 import { TargetedPanelNote, type TargetedPanelInfo } from "@/components/qc/TargetedPanelNote";
 import { LabelCurationNote, type LabelCuration } from "@/components/qc/LabelCurationNote";
@@ -705,6 +706,9 @@ export function DataAssessmentPanel() {
   const [error, setError] = useState<string | null>(null);
   // A run refused because the dataset is stored by columns: offered the rewrite, then run again.
   const [blockedRun, setBlockedRun] = useState<{ steps: string[]; params: Record<string, unknown> | null } | null>(null);
+  // Open from its file and stored by columns (GET /storage `open_by_columns`): the rewrite offered.
+  const [byColumns, setByColumns] = useState<StoragePlan | null>(null);
+  const [storageKey, setStorageKey] = useState(0);
   // Bumped after each pipeline run so the QC plots refetch (e.g. to pick up a
   // newly computed doublet_score) without needing a tab switch.
   const [qcRefreshKey, setQcRefreshKey] = useState(0);
@@ -738,6 +742,20 @@ export function DataAssessmentPanel() {
   // The doublet step's channels and their default expected rates, for its channel choice.
   const [doubletRate, setDoubletRate] = useState<DoubletRateSuggestion | null>(null);
   const doubletChannel = String(stepParams.doublet_detection?.doublet_channel_key ?? "");
+  // Asked once the assessment has opened the dataset (open from its file or not is known then),
+  // again after a run (a run can read it into memory) and after the rewrite. Headers only.
+  const assessed = state != null;
+  useEffect(() => {
+    setByColumns(null);
+    if (!datasetId || !assessed) return;
+    const ctl = new AbortController();
+    getStoragePlan(datasetId, ctl.signal)
+      .then(setByColumns)
+      .catch(() => {
+        /* no offer: nothing else depends on it */
+      });
+    return () => ctl.abort();
+  }, [datasetId, assessed, qcRefreshKey, storageKey]);
   useEffect(() => {
     if (!datasetId) return;
     let cancelled = false;
@@ -1250,6 +1268,16 @@ export function DataAssessmentPanel() {
             onDone={() => void runSteps(blockedRun.steps, blockedRun.params)}
           />
         </div>
+      )}
+
+      {/* Open from its file and stored by columns: every read of cells reads the whole matrix */}
+      {!blockedRun && byColumns?.open_by_columns && datasetId && (
+        <StoreByRowsOffer
+          datasetId={datasetId}
+          plan={byColumns}
+          reason="reads"
+          onDone={() => setStorageKey((k) => k + 1)}
+        />
       )}
 
       {/* Another run or edit holds the dataset: this page's requests wait for it */}

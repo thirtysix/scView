@@ -6,6 +6,13 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- Storing a dataset by rows is now offered on Data Assessment whenever the dataset is open from its file and its
+  matrix is stored by columns (older uploads and Seurat conversions), not only when large-dataset mode refuses a
+  run. In that layout reading any cells reads the whole matrix: on the PSC liver, DE, pseudobulk and scoring took
+  2.6-9.7x the memory and up to 12x the time, and CNV 32 minutes instead of 11. After the rewrite (about 5
+  minutes, once) they match a dataset stored by rows. A memory refusal on such a dataset now says so too.
+
 ### Fixed
 - Pseudobulk DE (and the DE audit's pseudobulk test) on a dataset opened from disk read every compared cell's
   counts into memory before summing them by donor, and reserved about half of what that took. On a 709,372-cell
