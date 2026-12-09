@@ -1162,6 +1162,9 @@ PCA_SECONDS_PER_VALUE = 4.5e-8
 # Seconds per stored value (a dense matrix: per cell x gene) per column.
 MARKERS_MEMORY_PER_VALUE = 85
 MARKERS_MEMORY_PER_VALUE_F64 = 118
+# The pipeline's markers step keeps the constant its whole-run calibration was fitted with (its
+# measured runs sit within ERROR_BAND at 70; the route refit above is a separate fit).
+STEP_MARKERS_MEMORY_PER_VALUE = 70
 # A CSR whose rows store genes in no order (CELLxGENE files): MatrixGenes keeps a block code
 # per stored value (1 B up to 256 blocks, else 2) and scans per-block positions out of the
 # whole matrix (~25 B per block value). Uncounted before 0.96: PSC liver 27-52% under.
@@ -1892,7 +1895,7 @@ def _step_markers(s: _State, params) -> tuple[int, _State, float]:
     # One block of genes at a time, and each group's statistics (as the large-dataset
     # estimate below, with the in-memory gather's working set).
     groups = _groups(params)
-    t = (matrix_genes.block_entries(ln.nnz) * MARKERS_MEMORY_PER_VALUE
+    t = (matrix_genes.block_entries(ln.nnz) * STEP_MARKERS_MEMORY_PER_VALUE
          + groups * ln.n_genes * 8 * 12 + s.n * 16)
     s.other += 56 * ln.n_genes * groups
     return t, s, 1.0 + (groups // 15) * ln.nnz * MARKERS_SECONDS_PER_VALUE
