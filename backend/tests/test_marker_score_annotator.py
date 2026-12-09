@@ -37,7 +37,8 @@ def test_annotator_falls_back_to_the_built_in_sets(monkeypatch, tmp_path):
     monkeypatch.setattr(mdb, "auto_download_enabled", lambda: False)
     a = _cells()
     info = _annotate_marker_score(a, PipelineParams(), "lab", "ms")
-    assert info["marker_source"] == "built-in" and a.uns["ms_markerscore_source"] == info
+    assert info["marker_source"] == "built-in" and info["annotation_marker_db_unused"]  # said in the result
+    assert a.uns["ms_markerscore_source"] == {k: v for k, v in info.items() if k != "annotation_marker_db_unused"}
     assert a.uns["ms_markerscore_mapping"]["B"] == "B cell"
     assert not [c for c in a.obs.columns if c.startswith("_ms__")]
 
@@ -141,3 +142,118 @@ def test_app_annotation_columns_name_how_each_column_was_made():
     adaptor = AnnDataAdaptor.__new__(AnnDataAdaptor)
     adaptor._adata = a
     assert adaptor.app_annotation_columns() == {"ct": "celltypist", "llm_type": "llm", "ms": "marker_score"}
+
+
+def _panglao_only(tmp_path, raw):  # noqa: F811 (the imported fixture)
+    """A database directory where CellMarker (3.0 and 2.0) and ACT could not be fetched."""
+    from tests.test_marker_db import ACT_URLS, CM3_URLS, URLS, _serve
+
+    dest = tmp_path / "marker_db"
+    st = mdb.ensure(dest, auto_download=True,
+                    client=_serve(raw, fail={*URLS["cellmarker2"], *CM3_URLS, *ACT_URLS}))
+    assert st["state"] == "partial", st
+    return dest
+
+
+def _annotation_run(a, **kw):
+    from scview.core import pipeline as P
+
+    a.obs["leiden"] = a.obs["lab"].cat.rename_categories([str(i) for i in range(len(a.obs["lab"].cat.categories))])
+    params = P.PipelineParams(annotation_method="marker_score", annotation_target="ms", annotation_groupby="leiden",
+                              **kw)
+    res = P.run_pipeline(a, ["cell_type_annotation"], params)[1]
+    assert res.errors == {}
+    step = next(h for h in reversed(P.provenance.read_provenance(a)["history"])
+                if h["step"] == "cell_type_annotation")["params"]
+    return res, step
+
+
+def test_a_run_on_part_of_the_databases_says_which_were_not_used(monkeypatch, tmp_path, raw):  # noqa: F811
+    """QA round 12: CellMarker 3.0 / 2.0 and ACT timed out, the labels rested on PanglaoDB alone and
+    the run's result had no caution."""
+    from scview.core import pipeline as P
+
+    dest = _panglao_only(tmp_path, raw)
+    monkeypatch.setattr(mdb, "marker_db_dir", lambda: dest)
+    monkeypatch.setattr(mdb, "auto_download_enabled", lambda: False)
+    res, step = _annotation_run(_cells())
+    text = res.cautions["cell_type_annotation"]
+    assert text.startswith("Marker databases not used: CellMarker 3.0 (")
+    assert "CellMarker 2.0 (" in text and "ACT (" in text and "504" in text
+    assert text.endswith("So the labels rest on PanglaoDB alone.")
+    assert set(step[P.MARKER_DB_UNUSED]) == {"CellMarker 3.0", "CellMarker 2.0", "ACT"}
+    assert step["databases"] == ["PanglaoDB"]
+
+
+def test_no_caution_when_every_source_the_labels_use_is_there(annotator_db):
+    from scview.core import pipeline as P
+
+    res, step = _annotation_run(_cells())
+    # CellMarker 3.0 is missing here, but 2.0 is its documented fallback: not a loss
+    assert "cell_type_annotation" not in res.cautions, res.cautions
+    assert P.MARKER_DB_UNUSED not in step
+
+
+def test_a_weak_marker_match_is_qualified_not_stated_plainly(annotator_db, monkeypatch):
+    """QA round 12: immature neurons labelled "Oligodendrocytes" on markers that beat 1 in 10 random lists
+    by less than 10-fold, stated plainly. The label stays; <target>_qualified says it is weak."""
+    from scview.core import marker_randomness as MR
+    from scview.core import pipeline as P
+
+    seen = {}
+
+    def check(adata, markers, db=None, tissue=""):
+        seen["groups"] = sorted(markers)
+        return MR.RandomCheck(checked=4, flagged={"3": {}}, scores={
+            "0": {"named": 12, "best_type": "B cells", "best_log10p": 9.0, "null_cut": 2.5},
+            "1": {"named": 14, "best_type": "NK cells", "best_log10p": 3.3, "null_cut": 2.5},
+            "2": {"named": 13, "best_type": "T cells", "best_log10p": 2.7, "null_cut": 2.7},
+            "3": {"named": 10, "best_type": "B cells", "best_log10p": 1.0, "null_cut": 2.4}})
+
+    monkeypatch.setattr(MR, "check", check)
+    a = _cells()
+    res, step = _annotation_run(a)
+    assert a.uns["ms_markerscore_mapping"] == {"0": "B cells", "1": "NK cells", "2": "T cells", "3": "Unknown"}
+    assert seen["groups"] == ["0", "1", "2", "3"]  # every cluster's list, as cluster_evidence checks them
+    # 1 and 2 weak; 0 clear; 3 random-like but "Unknown" already
+    assert step[P.WEAK_MATCH] == {
+        "1": {"label": "NK cells", "evidence": "best p 1e-3.3 (NK cells); 1 in 10 random lists of 14 database "
+                                               "genes reach 1e-2.5"},
+        "2": {"label": "T cells", "evidence": "best p 1e-2.7 (T cells); 1 in 10 random lists of 13 database "
+                                              "genes reach 1e-2.7"}}
+    shown = a.obs.groupby("leiden", observed=True)["ms_qualified"].first().astype(str).to_dict()
+    assert shown["1"] == "NK cells (weak marker match)" and shown["2"] == "T cells (weak marker match)"
+    assert shown["0"] == "B cells" and shown["3"].startswith("Unknown")
+    assert list(a.obs["ms"].cat.categories) == ["B cells", "NK cells", "T cells", "Unknown"]  # labels as they were
+    assert step["qualifier_notes"] == 2
+    assert res.cautions["cell_type_annotation"] == (
+        "Weak marker match for clusters 1 (NK cells), 2 (T cells): the markers match the marker databases less "
+        "than 10-fold better than 1 in 10 random gene lists of the same size do, so take these labels as a "
+        "guess; ms_qualified marks them '(weak marker match)'.")
+
+
+def test_a_failed_weak_match_check_is_named_and_qualifies_nothing(annotator_db, monkeypatch):
+    from scview.core import marker_randomness as MR
+    from scview.core import pipeline as P
+
+    monkeypatch.setattr(MR, "check", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    a = _cells()
+    res, step = _annotation_run(a)
+    assert P.WEAK_MATCH not in step and step[P.CHECKS_SKIPPED] == {P.CHECK_RANDOM: "boom"}
+    assert a.uns["ms_markerscore_mapping"]["1"] == "NK cells"
+
+
+def test_the_built_in_fallback_says_why_and_what_the_labels_come_from(monkeypatch, tmp_path):
+    from scview.core import pipeline as P
+
+    monkeypatch.setattr(mdb, "marker_db_dir", lambda: tmp_path / "empty")
+    monkeypatch.setattr(mdb, "auto_download_enabled", lambda: False)
+    a = _cells()
+    info = P._annotate_marker_score(a, P.PipelineParams(), "lab", "ms")
+    assert set(info[P.MARKER_DB_UNUSED]) == {"PanglaoDB", "CellMarker 3.0", "CellMarker 2.0", "ACT"}
+    assert info[P.MARKER_DB_UNUSED]["ACT"] == "not downloaded, download off"
+    assert f"{len(P._MARKER_SETS)} built-in marker sets instead" in P.marker_db_unused_text(
+        info[P.MARKER_DB_UNUSED], [])
+    # Built-in chosen by the user: nothing was lost
+    assert P.MARKER_DB_UNUSED not in P._annotate_marker_score(
+        a, P.PipelineParams(annotation_marker_sets="builtin"), "lab", "ms2")

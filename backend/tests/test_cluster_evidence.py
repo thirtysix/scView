@@ -362,3 +362,17 @@ def test_a_cluster_mostly_from_one_donor_says_whose(markers):
     assert "mostly one donor" in _text(by["junk"], "qc")
     lines, _ = CE.grounding_block(CE.build(_adata(), "cell_type", report, _FakeDB(), _index()))
     assert any("Mostly one donor: 81%" in ln for ln in lines)
+
+
+def test_a_match_just_past_the_random_bar_is_called_weak():
+    """v0.97 (QA round 12): "beats 9 of 10 random lists" read as evidence for Oligodendrocytes at 1e-3.3
+    against a 1e-2.5 bar; the line now says the match is weak, as the marker-score annotator does."""
+    check = MR.RandomCheck(checked=2, scores={
+        "1": {"named": 14, "best_type": "Oligodendrocytes", "best_log10p": 3.3, "null_cut": 2.5},
+        "5": {"named": 11, "best_type": "Interneurons", "best_log10p": 5.0, "null_cut": 2.5}})
+    weak = CE.markers_line("1", check, True)
+    assert weak.fired and weak.text == (
+        "Markers match Oligodendrocytes at best p 1e-3.3, which beats 9 of 10 random lists of 14 database genes "
+        "(1 in 10 reach 1e-2.5), but by less than 10-fold: a weak match.")
+    clear = CE.markers_line("5", check, True)
+    assert not clear.fired and clear.text.endswith("(1 in 10 reach 1e-2.5).")

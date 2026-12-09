@@ -429,7 +429,9 @@ export function AnnotationControl({ onAnnotate, running, species }: Props) {
           Also wrote{" "}
           <code className="rounded bg-slate-100 px-1 font-mono">{lastWritten}_qualified</code>: where clusters
           share a label, or a label is a mixture or no cell type, it adds the genes that set each cluster apart,
-          e.g. &quot;Monocytes (CCL8+ RSAD2+)&quot; (+ higher, - lower than the clusters it is compared with).
+          e.g. &quot;Monocytes (CCL8+ RSAD2+)&quot; (+ higher, - lower than the clusters it is compared with). It
+          also notes labels the marker databases support weakly, &quot;(weak marker match)&quot;, and AI labels
+          whose markers best match a progenitor type, e.g. &quot;Astrocytes (radial glia markers)&quot;.
         </p>
       )}
       {datasetId && summaryColumn && (

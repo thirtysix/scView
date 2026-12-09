@@ -282,3 +282,48 @@ def test_ambient_immunoglobulin_never_qualifies_an_epithelial_label():
     assert plasma["a"]["plus"] == ["IGKV3-20", "SCGB2A2"]
     # without labels (a caller of the old signature): as before
     assert LQ.qualifiers(sums, detected, sizes, names, ["a", "b"], todo)["a"]["plus"] == ["IGKV3-20", "SCGB2A2"]
+
+
+NOTES = {"3": {"note": "weak marker match", "kind": "weak_marker_match", "evidence": "best p 1e-2.7"},
+         "2": {"note": "radial glia markers", "kind": "immature_markers"}}
+
+
+def test_evidence_notes_come_before_the_genes_and_alone_on_a_clear_label():
+    """v0.97: the annotator's evidence notes go in the same column, first; a clear one-cluster label
+    with a note gets the note alone."""
+    a = _data(LABELS)
+    out = LQ.apply(a, "cluster", "cell_type", notes=NOTES)
+    shown = a.obs.groupby("cluster", observed=True)["cell_type_qualified"].first().astype(str).to_dict()
+    assert shown["3"] == "B cells (weak marker match)"
+    assert shown["2"] == "T cells / NK cells (radial glia markers; CD3D+ GZMK+)"
+    assert shown["1"] == "CD14+ monocytes (ISG15+ IFIT3+)"
+    assert out["qualifiers"] == 3 and out["qualifier_notes"] == 2
+    rec = json.loads(a.uns["cell_type_qualifiers"])
+    assert rec["clusters"]["3"] == {"label": "B cells", "plus": [], "minus": [], "note": "weak marker match",
+                                    "note_kind": "weak_marker_match", "evidence": "best p 1e-2.7"}
+    # The replay script writes the same qualified labels
+    from scview.core import replay_script as R
+
+    a.uns["cell_type_llm_mapping"] = dict(LABELS)
+    code = "\n".join(R._cell_type_annotation({"annotation_method": "llm", "annotation_groupby": "cluster"},
+                                             R._Ctx(a)).code)
+    assert "B cells (weak marker match)" in code
+
+
+def test_notes_alone_write_the_column_and_stay_only_on_unchanged_labels():
+    a = _data({"0": "Monocytes", "1": "Neutrophils", "2": "T cells", "3": "B cells"})  # nothing to compare
+    assert LQ.apply(a, "cluster", "cell_type") == {}
+    out = LQ.apply(a, "cluster", "cell_type", notes={**NOTES, "9": {"note": "x"},  # not a cluster
+                                                     "1": {"note": "y", "label": "Macrophages"}})  # other label
+    assert out == {"qualifiers": 0, "qualifiers_considered": 0, "qualifier_column": "cell_type_qualified",
+                   "qualifier_notes": 2}
+    assert set(a.obs["cell_type_qualified"].astype(str)) == {
+        "Monocytes", "Neutrophils", "T cells (radial glia markers)", "B cells (weak marker match)"}
+    # A rename of another label keeps the notes; renaming a noted label drops its note
+    a.obs["cell_type"] = a.obs["cell_type"].astype(str).replace("Monocytes", "Classical monocytes").astype("category")
+    LQ.follow_rename(a, "cell_type")
+    assert "B cells (weak marker match)" in set(a.obs["cell_type_qualified"].astype(str))
+    a.obs["cell_type"] = a.obs["cell_type"].astype(str).replace("B cells", "Plasma cells").astype("category")
+    LQ.follow_rename(a, "cell_type")
+    assert set(a.obs["cell_type_qualified"].astype(str)) == {
+        "Classical monocytes", "Neutrophils", "T cells (radial glia markers)", "Plasma cells"}

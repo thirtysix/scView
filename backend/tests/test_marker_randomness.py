@@ -81,6 +81,13 @@ def test_no_databases_on_disk_skips_without_fetching(monkeypatch, tmp_path):
 
 def _annotate(monkeypatch, markers, flags, check, reply):
     """Run _annotate_llm with stand-ins; (fit, prompts sent, adata)."""
+    sent, a = _stub_llm(monkeypatch, markers, flags, check, reply)
+    fit = P._annotate_llm(a, P.PipelineParams(), "cluster", "cell_type")
+    return fit, sent, a
+
+
+def _stub_llm(monkeypatch, markers, flags, check, reply):
+    """Stand-ins for the AI annotator's inputs and model; (prompts sent, adata)."""
     rng = np.random.default_rng(0)
     groups = list(markers)
     a = ad.AnnData(X=rng.random((10 * len(groups), 2)).astype(np.float32))
@@ -109,8 +116,7 @@ def _annotate(monkeypatch, markers, flags, check, reply):
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=_Client))
     monkeypatch.setattr("scview.config.get_settings", lambda: Settings(DEEPINFRA_API_KEY="k", RAG_CHAT_MODEL="m"))
     monkeypatch.setattr(P, "_record_llm_cl_ids", lambda adata, target, ids: {"ids": ids})
-    fit = P._annotate_llm(a, P.PipelineParams(), "cluster", "cell_type")
-    return fit, sent, a
+    return sent, a
 
 
 def test_scview_decides_damaged_clusters_and_notes_random_ones_for_the_ai(monkeypatch):
@@ -214,3 +220,115 @@ def test_unidentified_is_a_no_type_label():
 
     assert cell_ontology._no_type("Unidentified")
     assert "unidentified" in label_qualifiers._NO_TYPE
+
+
+def _scores(best: float, cut: float | None, named: int = 14) -> dict:
+    return {"named": named, "best_type": "Oligodendrocytes", "best_log10p": best,
+            **({"null_cut": cut} if cut is not None else {})}
+
+
+def test_a_match_less_than_10_fold_past_the_random_bar_is_weak():
+    """QA round 12 (PanglaoDB alone): Oligodendrocytes on immature neurons at 1e-3.3 against a 1e-2.5 bar,
+    Erythroid precursors at 1e-2.7 against 1e-2.7; Endothelial cells (1e-3.7 vs 1e-2.6) stay clear."""
+    check = MR.RandomCheck(scores={"oligo": _scores(3.3, 2.5), "ery": _scores(2.7, 2.7),
+                                   "endo": _scores(3.7, 2.6), "rand": _scores(2.0, 2.5),
+                                   "opc": _scores(4.4, None, named=8)},
+                           flagged={"rand": {}, "ery": {}})
+    assert MR.weak_match(check, "oligo") == {**_scores(3.3, 2.5), "random": False}
+    assert MR.weak_match(check, "ery")["random"] is True and MR.weak_match(check, "rand")["random"] is True
+    assert MR.weak_match(check, "endo") is None
+    assert MR.weak_match(check, "opc") is None  # too few named genes to judge: nothing said
+    assert MR.weak_match(check, "absent") is None and MR.weak_match(None, "oligo") is None
+    assert MR.CLEAR_MARGIN == 1.0
+
+
+@pytest.mark.parametrize("name,immature", [
+    ("Radial glia cells", True), ("Radial glial cells", True), ("Outer radial glia", True),
+    ("Intermediate progenitor cells", True), ("IPCs", True), ("Neuroblasts", True), ("OPC", True),
+    ("Oligodendrocyte precursor cells", True), ("Neural stem/precursor cells", True), ("Glioblasts", True),
+    ("Neuroepithelial cells", True), ("Hematopoietic stem cells", True), ("Erythroblasts", True),
+    ("Erythroid-like and erythroid precursor cells", True), ("Immature neurons", True), ("Myoblasts", True),
+    ("Astrocytes", False), ("Oligodendrocytes", False), ("Excitatory neurons", False), ("Fibroblasts", False),
+    ("Plasmablasts", False), ("Brainstem neurons", False), ("Microglia", False), ("", False),
+])
+def test_progenitor_and_immature_types(name, immature):
+    from scview.core import label_qualifiers as LQ
+
+    assert LQ.is_immature(name) is immature
+
+
+@pytest.mark.parametrize("name,words", [
+    ("Radial glia cells", "radial glia"), ("Neuroblasts", "neuroblast"), ("OPCs", "OPC"),
+    ("Oligodendrocyte progenitor cells", "oligodendrocyte progenitor"), ("IPC", "IPC"),
+    ("Neural stem/precursor cells", "neural stem/precursor"), ("Glioblast", "glioblast"),
+])
+def test_type_words(name, words):
+    from scview.core import label_qualifiers as LQ
+
+    assert LQ.type_words(name) == words
+
+
+def _sc(best_type, best, cut, named=16):
+    return {"named": named, "best_type": best_type, "best_log10p": best, "null_cut": cut}
+
+
+def test_an_ai_label_of_a_mature_type_on_progenitor_markers_is_found():
+    """QA round 12: radial glia / IPC called "Astrocytes" by the AI; the databases matched Radial glia cells."""
+    check = MR.RandomCheck(checked=6, flagged={"r": {}}, scores={
+        "9": _sc("Radial glia cells", 2.7, 2.6),
+        "11": _sc("Oligodendrocyte progenitor cells", 4.4, 2.5),   # the AI said OPC: agrees
+        "8": _sc("Neuroblasts", 3.0, 2.5),                          # the AI said Interneurons
+        "r": _sc("Radial glia cells", 1.0, 2.5),                    # random-like list: not trusted
+        "few": {"named": 6, "best_type": "Radial glia cells", "best_log10p": 4.0},  # not judged
+        "lq": _sc("Radial glia cells", 5.0, 2.5),                   # decided by scView
+        "u": _sc("Radial glia cells", 5.0, 2.5)})
+    mapping = {"9": "Astrocytes", "11": "Oligodendrocyte precursor cells", "8": "Interneurons",
+               "r": "Astrocytes", "few": "Astrocytes", "lq": "Low-quality cells", "u": "Unknown"}
+    found = P.immature_markers(check, mapping, {"lq": "Low-quality cells"})
+    assert found == {
+        "9": {"label": "Astrocytes", "best_type": "Radial glia cells",
+              "evidence": "best p 1e-2.7 (Radial glia cells); 1 in 10 random lists of 16 database genes reach 1e-2.6"},
+        "8": {"label": "Interneurons", "best_type": "Neuroblasts",
+              "evidence": "best p 1e-3.0 (Neuroblasts); 1 in 10 random lists of 16 database genes reach 1e-2.5"}}
+    assert P.immature_markers(MR.RandomCheck(skipped="marker databases not downloaded"), mapping) == {}
+    assert P.immature_markers(None, mapping) == {}
+
+
+def test_the_ai_annotation_qualifies_a_mature_label_on_progenitor_markers(monkeypatch):
+    """The label stays the AI's; <target>_qualified says whose markers they are, the step records it,
+    the run's result says it, and the prompt is unchanged (a prompt change needs the benchmark)."""
+    markers = {"0": ["NEUROD2"], "9": ["PAX6"], "11": ["PDGFRA"]}
+    check = lambda adata, mk, **_: MR.RandomCheck(checked=3, scores={  # noqa: E731
+        "0": _sc("Neurons", 6.0, 2.5), "9": _sc("Radial glia cells", 2.7, 2.6),
+        "11": _sc("Oligodendrocyte progenitor cells", 4.4, 2.5)})
+    sent, a = _stub_llm(monkeypatch, markers, {}, check,
+                        "tissue: cortex\n0: Excitatory neurons | CL:none\n9: Astrocytes | CL:0000127\n"
+                        "11: Oligodendrocyte precursor cells | CL:none")
+    monkeypatch.setattr(P, "_markers_for_column", lambda adata, col: None)
+    res = P.run_pipeline(a, ["cell_type_annotation"], P.PipelineParams(
+        annotation_groupby="cluster", annotation_target="ai_label"))[1]
+    assert res.errors == {}
+    step = next(h for h in reversed(P.provenance.read_provenance(a)["history"])
+                if h["step"] == "cell_type_annotation")["params"]
+    assert step[P.IMMATURE_MARKERS] == {"9": {
+        "label": "Astrocytes", "best_type": "Radial glia cells",
+        "evidence": "best p 1e-2.7 (Radial glia cells); 1 in 10 random lists of 16 database genes reach 1e-2.6"}}
+    shown = a.obs.groupby("cluster", observed=True)["ai_label_qualified"].first().astype(str).to_dict()
+    assert shown == {"0": "Excitatory neurons", "9": "Astrocytes (radial glia markers)",
+                     "11": "Oligodendrocyte precursor cells"}
+    assert set(a.obs["ai_label"].astype(str)) == {"Excitatory neurons", "Astrocytes",
+                                                  "Oligodendrocyte precursor cells"}
+    assert "Radial glia" not in sent[0] and "progenitor" not in sent[0].lower()
+    assert res.cautions["cell_type_annotation"] == (
+        "The AI gave a mature type to cluster 9 Astrocytes (Radial glia cells), whose markers best match the "
+        "progenitor or immature type in brackets: ai_label_qualified adds that type's markers to the label. "
+        "Check whether these cells are immature before using the label.")
+    # cluster evidence reads the record
+    from scview.core import cluster_evidence as CE
+
+    rec = CE.recorded_annotation(a, "cluster")
+    line, label, recorded = CE.decision_line("9", rec, {}, None)
+    assert recorded and label is None and line.fired and line.text == (
+        "The AI named it Astrocytes in 'ai_label', but its markers best match Radial glia cells, a progenitor "
+        "or immature type, so 'ai_label_qualified' says so.")
+    assert CE.decision_line("0", rec, {}, None)[0].text == "The AI named it Excitatory neurons in 'ai_label'."
