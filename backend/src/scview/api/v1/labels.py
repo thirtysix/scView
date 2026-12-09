@@ -17,9 +17,9 @@ from typing import Any, Callable, Literal
 import numpy as np
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from scview.core import cell_ontology, label_import
+from scview.core import cell_ontology, label_import, selection_facts
 from scview.core.cell_filter import CellFilter, FilterError, GeneCondition, _conditions, evaluate
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
@@ -37,7 +37,13 @@ router = APIRouter()
 class LabelRequest(BaseModel):
     column: str
     label: str
-    indices: list[int]  # cell indices (a lasso or a legend selection)
+    # The cells: ``indices`` (a lasso or a legend selection), or ``n_cells`` + ``bitmask``
+    # (base64, cell i at bit i % 8 of byte i // 8: ``selection_facts.decode_cells``). A list
+    # of indices over ~65,000 cells passed the 512 KB JSON cap (QA-12: 180,235 cells refused);
+    # the bitmask of 709,372 cells is 118 KB.
+    indices: list[int] | None = None
+    n_cells: int | None = None
+    bitmask: str | None = None
     new_column: bool = False  # create ``column`` (every other cell "Unassigned")
     # A Cell Ontology term the user picked for the label (core/cell_ontology.py); None
     # leaves the label's term as it is.
@@ -46,6 +52,21 @@ class LabelRequest(BaseModel):
     # labelling when it has only category and range conditions and gives exactly these cells,
     # so the replay script can label the same cells (core/replay_script.py).
     filter: CellFilter | None = None
+
+    @model_validator(mode="after")
+    def _one_selection(self):
+        if (self.indices is None) == (self.bitmask is None):
+            raise ValueError("Give the cells as indices, or as n_cells and bitmask (one of them).")
+        return self
+
+    def cells(self, n_obs: int) -> list[int]:
+        """The labelled cells' indices; a LabelError (400) when the bitmask is not for this dataset."""
+        if self.indices is not None:
+            return self.indices
+        try:
+            return selection_facts.decode_cells({"n_cells": self.n_cells, "bitmask": self.bitmask}, n_obs).tolist()
+        except ValueError as exc:
+            raise LabelError(str(exc)) from None
 
 
 def _replayable_filter(adata, spec: CellFilter | None, indices: list[int]) -> dict | None:
@@ -154,8 +175,9 @@ async def label_selection(
         raise HTTPException(status_code=exc.status, detail=str(exc))
 
     def edit(adata):
-        flt = _replayable_filter(adata, body.filter, body.indices)
-        out = label_cells(adata, body.column, body.label, body.indices, body.new_column,
+        indices = body.cells(adata.n_obs)
+        flt = _replayable_filter(adata, body.filter, indices)
+        out = label_cells(adata, body.column, body.label, indices, body.new_column,
                           record={"filter": flt} if flt is not None else None)
         out["previous_terms"] = (
             cell_ontology.set_terms(adata, out["column"], {out["label"]: term}) if term else {})

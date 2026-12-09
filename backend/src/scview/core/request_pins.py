@@ -27,11 +27,15 @@ Outside a request (startup, a test calling the manager) nothing is pinned, as be
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
 import threading
 from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 class _Scope:
@@ -39,6 +43,7 @@ class _Scope:
         self._lock = threading.Lock()  # worker threads see the request's scope too
         self._pins: dict[int, tuple[Any, Callable[[], None]]] = {}
         self._open = True
+        self.give_back = False  # ``give_back_after``
 
     def hold(self, adaptor: Any) -> None:
         with self._lock:
@@ -94,6 +99,41 @@ def keep() -> Callable[[], None]:
     return release
 
 
+def give_back_after() -> None:
+    """The current request replaced a dataset's adaptor (``working_copy.reopen_backed``): once
+    it has ended, its memory is given back. Until then the route's own variables keep the old
+    adaptor's tables (obs, obsm, obsp) alive, so a give-back inside the request finds nothing to
+    free, and freed afterwards they stayed with the process: on the PSC liver opened from disk,
+    each label edit's response left ~0.93 GB held until the next edit or a close (v0.96)."""
+    scope = _current.get()
+    if scope is not None:
+        scope.give_back = True
+
+
+_releasing: set = set()
+
+
+def _give_back() -> None:
+    """``memory_budget.release_memory`` in a worker thread (gc + malloc_trim; the response has
+    been sent); at once when no event loop runs here."""
+    from scview.core import memory_budget
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        memory_budget.release_memory()
+        return
+    task = loop.run_in_executor(None, memory_budget.release_memory)
+    _releasing.add(task)
+
+    def _done(t) -> None:
+        _releasing.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.warning("Giving memory back after a request failed: %s", t.exception())
+
+    task.add_done_callback(_done)
+
+
 @contextlib.contextmanager
 def scope():
     """A request's scope for code that is not an HTTP request (an MCP tool's own reads)."""
@@ -104,6 +144,8 @@ def scope():
     finally:
         _current.reset(token)
         s.close()
+        if s.give_back:
+            _give_back()
 
 
 class Middleware:

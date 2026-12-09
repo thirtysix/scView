@@ -199,7 +199,8 @@ def test_the_test_estimate_scales_with_the_cells_read_and_the_header_sees_legacy
     assert preflight.rows_bytes(raw, raw.n_cells) == raw.nbytes
     assert preflight.rows_bytes(raw, raw.n_cells // 2) < raw.nbytes * 0.6
     assert preflight.de_read_need(raw, raw.n_cells) > preflight.de_read_need(raw, raw.n_cells // 2)
-    assert preflight.de_read_need(raw, 100, logreg=True) > preflight.de_read_need(raw, 100)
+    assert preflight.de_test_need(raw, 100, logreg=True) > preflight.de_test_need(raw, 100)
+    assert preflight.de_read_need(raw, 100, logreg=True) >= preflight.de_read_need(raw, 100)  # a max: the read
     assert preflight.de_read_need(None, 100) == 0
 
     import h5py
@@ -612,7 +613,7 @@ async def test_an_audit_of_a_backed_dataset_reads_rows_and_holds_until_it_ends(c
     r = await client.post(f"{API}/datasets/x/de/audit", json=AUDIT)
     assert r.status_code == 200, r.text
     assert "event: result" in r.text and "event: error" not in r.text
-    assert held == [2 * GB]  # the test's rows and pseudobulk's together
+    assert held == [de_api._audit_need(GB, GB)]  # the test's rows and pseudobulk's, in part together
     for _ in range(100):  # let go once its memory has been given back, in a worker thread
         if not dataset_manager._reads:
             break
@@ -621,7 +622,7 @@ async def test_an_audit_of_a_backed_dataset_reads_rows_and_holds_until_it_ends(c
     _needs(monkeypatch, 100.0)
     monkeypatch.setattr("scview.core.dataset_manager.REFUSAL_WAIT_SECONDS", 1)
     r = await client.post(f"{API}/datasets/x/de/audit", json=AUDIT)
-    assert r.status_code == 507 and "The DE audit on x name needs about 200.0 GB" in r.json()["detail"]
+    assert r.status_code == 507 and "The DE audit on x name needs about 130.0 GB" in r.json()["detail"]
 
 
 def test_the_refilter_read_is_the_whole_file_whatever_its_size(tmp_path, backed):

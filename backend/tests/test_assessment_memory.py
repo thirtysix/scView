@@ -454,3 +454,68 @@ def test_a_backed_csc_is_judged_and_sex_checked_by_columns(tmp_path, monkeypatch
     for k in ("mean", "var_counts", "var_log", "var_residuals"):
         np.testing.assert_allclose(mv[k], ref[k], rtol=1e-9)
     assert [(g["name"], g["call"]) for g in on_disk["groups"]] == [(g["name"], g["call"]) for g in in_memory["groups"]]
+
+
+def test_the_default_layer_of_a_backed_csc_reads_columns_only(tmp_path, monkeypatch):
+    """A CELLxGENE-like file (counts in .raw, log values in X) stored by columns: choosing its
+    default layer on open read 200 rows of X = all of it (PSC liver: +1.36 GiB, 7.5 s per open)."""
+    from types import SimpleNamespace
+
+    a = _deep(n=900, g=300)
+    a.raw = a.copy()
+    a.X = sp.csc_matrix(np.log1p(a.X.toarray()))
+    a.write_h5ad(tmp_path / "x.h5ad")
+    backed = ad.read_h5ad(tmp_path / "x.h5ad", backed="r")
+    try:
+        M = backed.X
+        assert sparse_sums.csc_on_disk(M)
+        rows_read = []
+        real = type(M).__getitem__
+
+        def spy(self, key):
+            row = key[0] if isinstance(key, tuple) else key
+            if not (isinstance(row, slice) and row == slice(None)):
+                rows_read.append(key)
+            return real(self, key)
+
+        monkeypatch.setattr(type(M), "__getitem__", spy)
+        view = SimpleNamespace(adata=backed)
+        assert anndata_adaptor.AnnDataAdaptor.default_expression_layer(view) == "X"
+        assert rows_read == []
+    finally:
+        monkeypatch.undo()
+        backed.file.close()
+    assert anndata_adaptor.AnnDataAdaptor.default_expression_layer(SimpleNamespace(adata=a)) == "X"
+
+
+@pytest.mark.parametrize("csc", [True, False])
+def test_an_assessment_of_a_backed_csc_counts_the_whole_matrix(tmp_path, csc):
+    """The assessment samples the first rows; each row block of a CSC on disk reads all of it
+    (PSC liver: 1,592 MiB and 81 s vs 157 MiB stored by rows). Its estimate, and the QC
+    report's, count that read once, unscaled; a CSR's does not."""
+    from types import SimpleNamespace
+
+    from scview.core import assessment_memory as amem
+    from scview.core import assessor
+
+    a = _deep(n=900, g=300)
+    a.raw = a.copy()
+    if not csc:
+        a.X = sp.csr_matrix(a.X)
+        a.raw = a.copy()
+    a.write_h5ad(tmp_path / "x.h5ad")
+    backed = ad.read_h5ad(tmp_path / "x.h5ad", backed="r")
+    try:
+        assert sparse_sums.csc_on_disk(backed.X) is csc
+        whole = assessor.csc_read_bytes(backed)
+        if csc:
+            g = backed.X.group
+            assert whole == sum(g[k].size * g[k].dtype.itemsize for k in ("data", "indices", "indptr")) > 0
+        else:
+            assert whole == 0
+        assert assessor.assessment_need(backed) >= whole
+        adaptor = SimpleNamespace(adata=backed, h5ad_path=str(tmp_path / "x.h5ad"))
+        rest = amem.per_cell_need(adaptor, ribo=True) + assessor.assessment_need(backed) - whole
+        assert amem.qc_report_need(adaptor) == int(amem.QC_REPORT_FACTOR * rest + whole)
+    finally:
+        backed.file.close()

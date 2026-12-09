@@ -47,6 +47,7 @@ TOP_FRACTION = 0.05  # decoupler's n_up and pySCENIC's auc_threshold default
 _SCORE_ROWS = 4096  # cells per block when a set is scored
 _MEASURE_ROWS = 4096  # dense rows per block when detected genes are counted
 _KEEP_RANKINGS = 2  # max_rank values kept per dataset
+CSC_COLUMN_VALUES = 2_000_000  # stored values per column block of a CSC on disk
 
 
 # ---------------------------------------------------------------------------
@@ -61,11 +62,28 @@ def _block(M, start: int, stop: int):
     return sp.csr_matrix(B) if sp.issparse(B) else np.asarray(B)
 
 
+def _csc_on_disk(M) -> bool:
+    """``sparse_sums.csc_on_disk``, written out: replay scripts copy this module's code
+    (``REPLAY_CODE``) and import nothing from scView."""
+    return (M is not None and not sp.issparse(M) and not isinstance(M, np.ndarray)
+            and getattr(M, "format", None) == "csc")
+
+
+def _sample(M):
+    """A few values of ``M`` for the checks: its first columns when it is a CSC on disk (any
+    rows of one read all of it), else its first rows."""
+    if _csc_on_disk(M):
+        from scview.core.sparse_sums import first_columns
+
+        return first_columns(M, 200_000)
+    return _block(M, 0, min(1000, M.shape[0]))
+
+
 def _non_negative(M) -> bool:
     if sp.issparse(M):
         sample = M.data[:200_000]
     else:
-        B = _block(M, 0, min(1000, M.shape[0]))
+        B = _sample(M)
         sample = B.data if sp.issparse(B) else B
     return sample.size == 0 or float(np.min(sample)) >= 0
 
@@ -79,8 +97,8 @@ def rank_matrix(adata):
     from scview.core.normalization import find_counts
     from scview.core.pipeline import looks_like_counts
 
-    def kind(M) -> str:  # from the first rows: a backed matrix is never read whole
-        return "counts" if looks_like_counts(_block(M, 0, min(1000, M.shape[0]))) else "log-normalised"
+    def kind(M) -> str:  # from a sample: a backed matrix is never read whole
+        return "counts" if looks_like_counts(_sample(M)) else "log-normalised"
 
     if adata.raw is not None and _non_negative(adata.raw.X):
         return adata.raw.X, adata.raw.var_names, f"{kind(adata.raw.X)} .raw"
@@ -102,6 +120,14 @@ def detected_genes(M) -> np.ndarray:
         M = sp.csr_matrix(M)
         return np.bincount(M.indices[M.data != 0], minlength=M.shape[1]) > 0
     seen = np.zeros(M.shape[1], dtype=bool)
+    if _csc_on_disk(M):  # by columns: its rows would read all of it per block
+        from scview.core.anndata_adaptor import column_spans
+
+        for j0, j1 in column_spans(M, CSC_COLUMN_VALUES):
+            C = sp.csc_matrix(M[:, j0:j1])
+            col = np.repeat(np.arange(j1 - j0), np.diff(C.indptr))
+            seen[j0:j1] = np.bincount(col[C.data != 0], minlength=j1 - j0) > 0
+        return seen
     for i in range(0, M.shape[0], _MEASURE_ROWS):
         B = _block(M, i, i + _MEASURE_ROWS)
         if sp.issparse(B):
@@ -182,6 +208,13 @@ def build(M, genes, source: str = "", max_rank: int | None = None,
           detected: np.ndarray | None = None) -> Rankings:
     """Rank every cell of ``M`` (cells x genes, non-negative; sparse, dense or backed):
     its top ``max_rank - 1`` genes by value, highest first, ties in ``tie_order``."""
+    if _csc_on_disk(M):
+        # Each cell's whole row is needed, and any rows of a CSC on disk read all of it:
+        # read it once and keep it by rows while ranking (CSC_RANK_BYTES_PER_VALUE), never
+        # the dataset read in (PSC liver: +6.4 GB, the backend killed at 6 GB).
+        C = M.to_memory()
+        M = sp.csr_matrix(C)
+        del C
     if sp.issparse(M):
         M = sp.csr_matrix(M)
     elif isinstance(M, (list, tuple)):
@@ -281,21 +314,28 @@ def match(rk: Rankings, gene_set: list[str]) -> SetMatch:
     return out
 
 
-def ranking_bytes(n_cells: int, n_genes: int, stored: int, max_rank: int | None = None) -> int:
+def ranking_bytes(n_cells: int, n_genes: int, stored: int, max_rank: int | None = None,
+                  csc: bool = False) -> int:
     """Memory ``build`` holds at its peak on a matrix it reads a block of cells at a time (a
     backed or large dataset): the rankings it keeps (``Rankings.top``, at most the default
     ``max_rank`` over every gene), one block of ``_MEASURE_ROWS`` cells as read
-    (``BLOCK_BYTES_PER_VALUE``) and the per-cell arrays. ``stored``: the matrix's stored values."""
+    (``BLOCK_BYTES_PER_VALUE``) and the per-cell arrays. ``stored``: the matrix's stored values.
+    ``csc``: a CSC on disk, read whole and kept by rows while ranking (``CSC_RANK_BYTES_PER_VALUE``)."""
     n_up = int(max_rank) if max_rank else default_max_rank(max(2, int(n_genes)))
     item = 2 if n_genes <= np.iinfo(np.uint16).max + 1 else 4
     per_cell = stored / max(1, n_cells)
     block = _MEASURE_ROWS * per_cell * BLOCK_BYTES_PER_VALUE
+    if csc:
+        block += stored * CSC_RANK_BYTES_PER_VALUE
     return int(n_cells * max(1, n_up - 1) * item + block + 24 * n_cells + 16 * n_genes)
 
 
 # A block of cells read from disk: the values and their indices as read, and the CSR made of
-# them (``_block``), about 24 B per stored value.
-BLOCK_BYTES_PER_VALUE = 24
+# them (``_block``). 24 B per stored value was 15% under on PSC liver opened backed (CSR,
+# 89,637 cells: rise 548 MiB vs 474); 34 says 552.
+BLOCK_BYTES_PER_VALUE = 34
+# A CSC on disk ranked: read whole (values + indices) and made CSR, both held for a moment.
+CSC_RANK_BYTES_PER_VALUE = 16
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +489,6 @@ def sentence(check: dict, labels: dict[str, str], metric: str, where: str) -> st
 
 # The ranking and scoring above, copied into replay scripts (core/replay_script.py
 # ``aucell_scores``): numpy, scipy and pandas only.
-REPLAY_CONSTANTS = ("TOP_FRACTION", "_SCORE_ROWS", "_MEASURE_ROWS")
-REPLAY_CODE = (_block, detected_genes, default_max_rank, check_max_rank, tie_order, Rankings, _row_entries,
+REPLAY_CONSTANTS = ("TOP_FRACTION", "_SCORE_ROWS", "_MEASURE_ROWS", "CSC_COLUMN_VALUES")
+REPLAY_CODE = (_block, _csc_on_disk, detected_genes, default_max_rank, check_max_rank, tie_order, Rankings, _row_entries,
                build, max_auc, score)

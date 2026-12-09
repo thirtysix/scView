@@ -22,6 +22,7 @@ import scipy.sparse as sp
 
 from scview.api.v1 import activity as activity_api
 from scview.api.v1 import communication as communication_api
+from scview.api.v1 import cytokines as cytokines_api
 from scview.core import activity, activity_nets, anndata_adaptor, marker_selection, mixscape, working_copy
 from scview.core import spatial_autocorr as sa
 from scview.core import tf_motifs as tm
@@ -453,6 +454,24 @@ def _spy_reads(monkeypatch, dm) -> list[int]:
 def _needs(monkeypatch, gb: float) -> None:
     monkeypatch.setattr(activity, "lognorm_bytes", lambda *_a: int(gb * GB))
     monkeypatch.setattr(communication_api, "lognorm_bytes", lambda *_a: int(gb * GB))
+    # the routes that scale the matrix's bytes for their own copies (tested on their own below)
+    monkeypatch.setattr(cytokines_api, "_need", lambda *_a: int(gb * GB))
+    monkeypatch.setattr(communication_api, "_need", lambda *_a: int(gb * GB))
+
+
+@pytest.mark.parametrize("csc", [False, True])
+def test_cytokines_and_communication_count_their_copies_of_the_matrix(monkeypatch, csc):
+    """The cytokine sums copy the signature genes' columns (and upcast them); communication
+    converts a CSC to CSR and sums in float64. PSC liver opened from disk: 2.1x and 1.4x the
+    read on CSR, 2.5x and 2.45x on CSC, both reserved at 1.0x before v0.96."""
+    monkeypatch.setattr(activity, "lognorm_bytes", lambda _a, n=None: GB if n is None else GB // 4)
+    monkeypatch.setattr(activity, "lognorm_by_columns", lambda _a: csc)
+    monkeypatch.setattr(communication_api, "lognorm_bytes", activity.lognorm_bytes)
+    assert cytokines_api._need(None) == int(GB * (1 + (3.5 if csc else 2.5) * 0.6))
+    factor = 2.6 if csc else 1.55
+    assert communication_api._need(None, None) == int(GB * factor)
+    # a subset of a CSC on disk reads it all; of a CSR, its rows
+    assert communication_api._need(None, 10) == int((GB if csc else GB // 4) * factor)
 
 
 async def _setup(where: str, client, dm, settings, monkeypatch):

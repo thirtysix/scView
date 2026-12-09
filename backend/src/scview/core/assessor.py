@@ -1116,7 +1116,28 @@ def assessment_need(adata: Any) -> int:
             nnz = getattr(M, "nnz", None)
             per_cell = max(per_cell, (nnz / max(1, M.shape[0])) if nnz is not None else M.shape[1])
     rows = min(_SCALE_CHUNK, n)
-    return int(ASSESS_BLOCK_COPIES * rows * per_cell * 16 + 200 * min(2000, g) * 8 * 3)
+    return int(ASSESS_BLOCK_COPIES * rows * per_cell * 16 + 200 * min(2000, g) * 8 * 3
+               + csc_read_bytes(adata))
+
+
+def csc_read_bytes(adata: Any) -> int:
+    """The largest of X and ``.raw``'s X that is a CSC on disk, as read whole (values, indices,
+    pointers), else 0. The assessment samples the first rows in blocks of ``_SCALE_CHUNK``, and
+    each block of a CSC on disk reads the whole matrix: PSC liver (89,637 x 32,596, X 1,357 MiB,
+    .raw 1,414 MiB) took 1,592 MiB and 81 s, vs 157-164 MiB on its CSR twin (n = 2; v0.96)."""
+    from scview.core.sparse_sums import csc_on_disk
+
+    out = 0
+    for M in (adata.X, adata.raw.X if adata.raw is not None else None):
+        try:
+            if csc_on_disk(M):
+                g = M.group
+                out = max(out, int(g["data"].size * g["data"].dtype.itemsize
+                                   + g["indices"].size * g["indices"].dtype.itemsize
+                                   + g["indptr"].size * g["indptr"].dtype.itemsize))
+        except Exception:  # noqa: BLE001 - not an anndata backed sparse matrix
+            continue
+    return out
 
 
 def assess_preprocessing(adata: Any) -> PreprocessingState:

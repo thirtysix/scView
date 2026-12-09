@@ -616,8 +616,15 @@ def _fetch_act(root: Path, client: httpx.Client | None) -> tuple[str, str, int]:
                 return f"{rel}: {e}"
 
         try:
+            # One file first: a host that cannot be reached failed each of the 498 files on its
+            # own connect timeout, 4 at a time, and the annotator waited 41 min to give up
+            # (QA round 12, a node with no route to it). A failed first file ends the fetch.
+            first = one(todo[0])
+            if first:
+                raise RuntimeError(f"ACT could not be fetched ({first}); the other "
+                                   f"{len(todo) - 1} files were not tried")
             with ThreadPoolExecutor(max_workers=ACT_WORKERS) as pool:
-                errors = [e for e in pool.map(one, todo) if e]
+                errors = [e for e in pool.map(one, todo[1:]) if e]
         finally:
             if own:
                 c.close()

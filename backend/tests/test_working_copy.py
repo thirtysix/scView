@@ -27,6 +27,14 @@ from scview.core.anndata_adaptor import AnnDataAdaptor
 
 API = "/api/v1"
 GB = 1024**3
+
+
+@pytest.fixture(autouse=True)
+def _copy_is_the_matrices(monkeypatch):
+    """These tests stub ``preflight.backed_bytes`` and follow that number exactly; the read-in's
+    measured extra (``COPY_FACTOR``, ``COPY_EXTRA``) has its own test."""
+    monkeypatch.setattr(working_copy, "COPY_FACTOR", 1.0)
+    monkeypatch.setattr(working_copy, "COPY_EXTRA", 0)
 STEPS = ["qc_metrics", "filtering", "normalization", "log_transform",
          "highly_variable_genes", "scaling", "pca"]
 PARAMS = {"qc_threshold_mode": "fixed", "min_genes": 1, "min_cells": 1, "max_pct_mt": 100.0,
@@ -842,3 +850,19 @@ def test_no_route_reopens_a_saved_backed_dataset_by_hand():
     pat = re.compile(r"dm\.evict\(dataset_id\)\n\s*(?:\w+ = )?await dm\.load_dataset\(")
     bad = [str(f.relative_to(api)) for f in sorted(api.rglob("*.py")) if pat.search(f.read_text())]
     assert not bad, f"evict + load_dataset by hand (use working_copy.reopen_backed): {bad}"
+
+
+def test_a_read_in_counts_its_tables_and_buffers_beside_the_matrices(monkeypatch, tmp_path, backed):
+    """obs / obsm / uns / var and h5py's buffers came to 1-5% over the matrices (PSC liver
+    2,840-2,847 MiB vs 2,771, Kang 200-215 vs 192; both layouts)."""
+    monkeypatch.setattr(working_copy, "COPY_FACTOR", 1.03)
+    monkeypatch.setattr(working_copy, "COPY_EXTRA", 32 * 1024**2)
+    monkeypatch.setattr(preflight, "backed_bytes", lambda h: 2 * GB)
+    p = tmp_path / "d.h5ad"
+    _counts().write_h5ad(p)
+    adaptor = AnnDataAdaptor(str(p))
+    assert adaptor.adata.isbacked
+    try:
+        assert working_copy.copy_bytes(adaptor) == int(2 * GB * 1.03 + 32 * 1024**2)
+    finally:
+        adaptor.close()

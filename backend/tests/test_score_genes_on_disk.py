@@ -160,9 +160,10 @@ async def test_the_endpoint_scores_a_backed_dataset_without_reading_it_in(client
 @pytest.mark.parametrize("csc", [False, True])
 async def test_aucell_ranks_a_backed_dataset_stored_by_cells_from_its_file(client, dataset_manager, monkeypatch,
                                                                          csc):
-    """By cells (CSR): ranked a block of cells at a time, the dataset never read in, the room
-    held = the rankings' estimate. By genes (CSC): any rows would read all of it, so it is read
-    in first, as before."""
+    """By cells (CSR): ranked a block of cells at a time; by genes (CSC): the ranked matrix read
+    once and kept by rows while ranking (any rows of it read all of it). Neither reads the
+    dataset in (CSC did before 0.96: PSC liver +6.4 GB, killed at 6 GB); the room held = the
+    rankings' estimate."""
     a = _layout("raw_log")
     if csc:
         a = _as_csc(a)
@@ -172,8 +173,7 @@ async def test_aucell_ranks_a_backed_dataset_stored_by_cells_from_its_file(clien
     assert mem.status_code == 200, mem.text
     dataset_manager.evict(did)
     monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
-    adaptor = await dataset_manager.get_or_load_dataset(did)
-    copy = working_copy.copy_bytes(adaptor)
+    await dataset_manager.get_or_load_dataset(did)  # opened backed
     held: list[int] = []
     real = dataset_manager.hold_read
     monkeypatch.setattr(dataset_manager, "hold_read", lambda ids, need, *x, **k: (held.append(need),
@@ -181,9 +181,8 @@ async def test_aucell_ranks_a_backed_dataset_stored_by_cells_from_its_file(clien
     r = await client.post(f"{API}/datasets/{did}/genesets/score", json=body)
     assert r.status_code == 200, r.text
     assert r.json() == mem.json()
-    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked is (not csc)
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked  # never read in
     from scview.core import aucell
 
-    expected = (copy if csc else
-                aucell.ranking_bytes(a.n_obs, a.raw.n_vars, int(a.raw.X.nnz)))
+    expected = aucell.ranking_bytes(a.n_obs, a.raw.n_vars, int(a.raw.X.nnz), csc=csc)
     assert max(held) >= expected > 0

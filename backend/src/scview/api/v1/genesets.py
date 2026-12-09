@@ -311,6 +311,11 @@ def _could_not_score(genes_found: list[str]) -> HTTPException:
     )
 
 
+# score_genes from disk measured 94 MiB vs 77 said on Kang opened from disk (CSR; n = 2 fresh
+# servers): the request's own buffers (research/v097/est-refit section 4.8). PSC is far over.
+DISK_SCORE_EXTRA = 32 * 1024**2
+
+
 def _disk_need(adata, n_genes: int) -> int:
     """Memory ``_score_genes_backed`` holds (``score_genes.on_disk_bytes``); 0 when it cannot be
     estimated (never block a score on its estimate). Reads the first rows only."""
@@ -319,7 +324,7 @@ def _disk_need(adata, n_genes: int) -> int:
 
     try:
         choice = lognorm_source(adata)
-        return sg.on_disk_bytes(choice, n_genes) if choice.on_disk else 0
+        return sg.on_disk_bytes(choice, n_genes) + DISK_SCORE_EXTRA if choice.on_disk else 0
     except Exception as e:  # noqa: BLE001
         logger.warning("No memory estimate for scoring from disk: %s", e)
         return 0
@@ -374,17 +379,13 @@ SCORE_BYTES_PER_VALUE = {"score_genes": 2, "aucell": 10, "ssgsea": 11, "gsva": 2
 
 
 def _ranks_on_disk(adaptor) -> bool:
-    """AUCell ranks this dataset a block of cells at a time from its file, never read in: a
-    large dataset, or one opened backed whose matrices are stored by cells (CSR) or dense. A
-    backed CSC is read in first (any rows of it read all of it, ``sparse_sums.csc_on_disk``)."""
-    from scview.core.sparse_sums import csc_on_disk
-
+    """AUCell ranks this dataset from its file, never read in: a large dataset, or one opened
+    backed. Stored by cells (CSR) or dense, a block of cells at a time; stored by columns, the
+    ranked matrix alone is read and kept by rows while ranking (``aucell.build``). Before 0.96 a
+    backed CSC was read in whole first: PSC liver +6.4 GB, the backend killed at 6 GB."""
     if adaptor.is_large:
         return True
-    adata = adaptor.adata
-    if not getattr(adata, "isbacked", False):
-        return False
-    return not csc_on_disk(adata.X) and not (adata.raw is not None and csc_on_disk(adata.raw.X))
+    return bool(getattr(adaptor.adata, "isbacked", False))
 
 
 def _stored(M) -> int:
@@ -404,8 +405,11 @@ def _ranking_need(adaptor, max_rank: int | None) -> int:
     try:
         if aucell.cached(adata, max_rank):
             return 0
+        from scview.core.sparse_sums import csc_on_disk
+
         M = adata.raw.X if adata.raw is not None else adata.X
-        return aucell.ranking_bytes(int(M.shape[0]), int(M.shape[1]), _stored(M), max_rank)
+        return aucell.ranking_bytes(int(M.shape[0]), int(M.shape[1]), _stored(M), max_rank,
+                                    csc=csc_on_disk(M))
     except Exception as e:  # never block a score on its estimate
         logger.warning("No memory estimate for AUCell from disk: %s", e)
         return 0

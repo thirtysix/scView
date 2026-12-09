@@ -76,11 +76,11 @@ def test_the_in_memory_estimate_counts_the_rows_copied_out():
     mm = preflight._kept_rows(M, keep)
     assert mm.nnz == rows.nnz and mm.n_cells == 400 and mm.n_genes == 200
     need = preflight.de_memory_need(M, keep)
-    assert need == preflight.de_read_need(mm, 400)
+    assert need == preflight.de_test_need(mm, 400)
     # Every row compared: the test reads M itself, no copy of the rows.
     every = np.ones(M.shape[0], dtype=bool)
     full = preflight._kept_rows(M, every)
-    assert preflight.de_memory_need(M, every) == preflight.de_read_need(full, 1000) - preflight.rows_bytes(full, 1000)
+    assert preflight.de_memory_need(M, every) == preflight.de_test_need(full, 1000) - preflight.rows_bytes(full, 1000)
     # Counts are copied once more to be log-normalised for the test; logistic regression copies too.
     assert preflight.de_memory_need(M, keep, counts=True) == need + preflight.rows_bytes(mm, 400)
     assert preflight.de_memory_need(M, keep, logreg=True) > need

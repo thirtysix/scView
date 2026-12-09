@@ -979,7 +979,12 @@ class AnnDataAdaptor:
             X = self.adata.X
             if (_looks_like_counts(raw.X) and X is not None and self.adata.n_vars >= 0.9 * raw.n_vars
                     and not _looks_like_counts(X) and not scaling.holds_scaled(X, rows=200)):
-                head = _dense_rows(X[: min(200, X.shape[0])])
+                from scview.core import sparse_sums
+
+                # A backed CSC: its first columns. 200 of its rows read every column
+                # (PSC liver: +1.36 GiB and 7.5 s on every open, reserved 0.11 GB).
+                head = (sparse_sums.first_columns(X, 20_000).data if sparse_sums.csc_on_disk(X)
+                        else _dense_rows(X[: min(200, X.shape[0])]))
                 if head.size and head.min() >= 0:
                     layer = "X"
         except Exception:  # noqa: BLE001 - an unreadable matrix: keep the old default

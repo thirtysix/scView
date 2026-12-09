@@ -6,6 +6,60 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.96.0] - 2026-12-09
+
+Memory on datasets opened from disk: QA round 12's out-of-memory kill in pseudobulk DE, labels for more than
+65,000 cells, memory kept after saves, and memory estimates refitted on both matrix layouts. Storing a dataset by
+rows is now offered whenever its matrix is stored by columns.
+
+### Changed
+- Storing a dataset by rows is now offered on Data Assessment whenever the dataset is open from its file and its
+  matrix is stored by columns (older uploads and Seurat conversions), not only when large-dataset mode refuses a
+  run. In that layout reading any cells reads the whole matrix: on the PSC liver, DE, pseudobulk and scoring took
+  2.6-9.7x the memory and up to 12x the time, and CNV 32 minutes instead of 11. After the rewrite (about 5
+  minutes, once) they match a dataset stored by rows. A memory refusal on such a dataset now says so too.
+
+### Fixed
+- A marker-database download from a host that cannot be reached now gives up after one file: ACT's 498 files each
+  waited out their own connect timeout, and the AI annotator waited 43 minutes before going on without ACT.
+- Memory estimates refitted from fresh-server measurements on the PSC liver (89,637 cells, opened from disk) and Kang,
+  both storage layouts: several routes reserved less than they used. Cytokine response now reserves 2.5x the matrix
+  read (it used 2.1x on rows, 2.5x on columns), ligand-receptor communication 1.55x / 2.6x (used 1.4x / 2.45x), the QC
+  report its measured 1.35x plus the whole matrix when it is stored by columns (it used 3x its estimate there), a
+  read-in 3% and 32 MB over its matrices, and gene-set scoring from disk 32 MB more. DE, pseudobulk and the DE audit
+  now count the whole-matrix read of a dataset stored by columns and a subset's read peak (they reserved 0.27-0.47x
+  of their use on the PSC liver by columns, 0.88-0.90x by rows), and pseudobulk of counts in a layer reserved nothing.
+- DE on a dataset stored by columns no longer copies each side's cells to count the genes' detections (PSC liver
+  selection vs rest: 3.4 GB of its 4.8 GB rise).
+- Pseudobulk DE (and the DE audit's pseudobulk test) on a dataset opened from disk read every compared cell's
+  counts into memory before summing them by donor, and reserved about half of what that took. On a 709,372-cell
+  atlas at 16 GB, female vs male within 537,452 neural cells rose 22.8 GB and the server was killed. Counts
+  stored by rows on disk are now summed a block of cells at a time, as in large mode: 0.8 GB, the same genes
+  and p values.
+- Labelling more than about 65,000 cells failed with "Request body too large": the MCP `set_labels` tool and the
+  Label box sent the cells as a list of indices, over the 512 KB request cap. They now send a bitmask when it is
+  shorter (118 KB for 709,372 cells), which `POST /labels` accepts as `n_cells` + `bitmask`.
+- The marker genes memory estimate was under on 21 of 28 measured points, by 27-52% on CELLxGENE files whose rows
+  store genes in no order (PSC liver), so a markers request could pass the check and then not fit. It now counts
+  that layout (a code per stored value), 85 bytes per block value (118 for float64 values from counts), groups at
+  40 bytes per gene, and the save of a merging rename; every measured point is now at or above what was used.
+- Each label save (and every other obs / uns save) on a dataset opened from disk left the memory it had freed
+  held by the process. On the 709,372-cell atlas each save added ~0.6 GB until a collection ran: 12 saves reached
+  4.3 GB and 57 saves in QA held 8 GB of 16. A save now ends by giving that memory back: 12 saves stay at 2.1 GB.
+  The copy the save replaces is given back too, once its request has ended: on the PSC liver opened from disk a
+  label edit left ~0.93 GB held until the next edit or a close.
+- "Compare tests" (`POST /de/methods`, and the between-groups version) reserved about half of what logistic
+  regression takes and could get the server killed: on the PSC liver (89,637 cells) at 6 GB it reserved 3.0 GB,
+  took 5.4-5.7 GB and was killed. Logistic regression is now costed at 24 bytes per tested value (was 8): all
+  three tests measured 6.15 GB against an estimate of 6.49.
+- Opening a dataset from disk whose matrix is stored by columns (Seurat conversions, some CELLxGENE files) read
+  the whole matrix to choose the default expression layer: +1.36 GB and 7.5 s on the PSC liver, on every open and
+  on every reopen after a save. The check now reads the first columns.
+- AUCell scoring on a dataset opened from disk whose matrix is stored by columns read the whole dataset into
+  memory first, and reserved less than that took: on the PSC liver at 6 GB it rose 6.4 GB and the server was
+  killed. It now reads only the ranked matrix, keeps it by rows while ranking and lets it go: 2.9 GB at the
+  peak (estimate 3.3), 0.35 GB kept for the rankings, the same scores.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.

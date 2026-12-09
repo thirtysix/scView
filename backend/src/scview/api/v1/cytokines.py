@@ -86,6 +86,21 @@ def _sides(req: CytokineRequest) -> dict[str, str | None]:
     return {"test": (req.a or None) if cond else None, "baseline": (req.b or None) if cond else None}
 
 
+# ``group_sums`` on a backed dataset's matrix L read whole: the signature genes' columns copied
+# (s L), then ``S @ sub`` with a float64 S casts them to float64 (1.5 s L for float32 values with
+# int32 indices); on a CSC scipy also converts them to CSR (+ s L). PSC liver opened from disk:
+# 2,598-2,790 MiB on CSR, 3,053-3,393 on CSC vs 1,357 reserved before 0.96 (n = 2 fresh servers);
+# s (CytoSig genes' share of the stored values) 0.48 on PSC, 0.50 on Kang. research/v097/est-refit 4.5.
+CYTOKINE_PER_SHARE = {False: 2.5, True: 3.5}  # by CSC on disk
+CYTOKINE_SIGNATURE_SHARE = 0.6  # s, a stand-in above the measured 0.48-0.50 (read before the signature)
+
+
+def _need(adaptor) -> int:
+    L = activity.lognorm_bytes(adaptor)
+    a = CYTOKINE_PER_SHARE[activity.lognorm_by_columns(adaptor)]
+    return int(L * (1 + a * CYTOKINE_SIGNATURE_SHARE))
+
+
 @router.post("/datasets/{dataset_id}/cytokines/activity")
 async def cytokine_activity(
     dataset_id: str,
@@ -144,7 +159,7 @@ async def cytokine_activity(
 
     try:
         # A backed dataset's matrix is read whole (the gene store of a large one is not).
-        need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(activity.lognorm_bytes, adaptor)
+        need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(_need, adaptor)
         async with working_copy.reading(dm, dataset_id, need,
                                         working_copy.subject(dm, dataset_id, need, "Cytokine response")) as held:
             result = await held.run(_run)

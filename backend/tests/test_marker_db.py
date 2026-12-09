@@ -825,3 +825,18 @@ def test_start_download_returns_at_once_and_reports_downloading(tmp_path, monkey
             break
         time.sleep(0.02)
     assert not mdb._busy.is_set() and len(seen) == 1 and seen[0]["retry"] is True
+
+
+def test_an_unreachable_act_host_is_given_up_after_one_file(tmp_path, raw):
+    """QA round 12: every ACT file waited out its own connect timeout (498 files, 41 min)."""
+    calls: list[str] = []
+
+    def refuse(req):
+        if str(req.url).startswith(ACT_BASE):
+            raise httpx.ConnectTimeout("timed out", request=req)
+
+    client = _serve(raw, calls=calls, on_request=refuse)
+    with pytest.raises(RuntimeError, match="files were not tried"):
+        mdb._fetch_act(tmp_path / "act", client)
+    assert [u for u in calls if u.startswith(ACT_BASE)] == [ACT_URLS[0]]
+    assert not any((tmp_path / "act").rglob("*.txt"))

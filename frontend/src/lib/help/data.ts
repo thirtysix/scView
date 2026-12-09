@@ -5,5 +5,5 @@ export const DATA_HELP: Record<string, string> = {
   "upload.convert":
     "scView's R converter reads the .rds or .RData object and writes it as an AnnData file scView can open. A large object takes minutes. It carries on on the server if you leave this page; the dataset then appears in your library.",
   "storage.by-rows":
-    "Rewrites scView's copy of the matrix so each cell's values sit together. No value, label or result changes, and your uploaded file is not touched. It needs free disk for a second copy and takes about the time shown. History records it. Only large-dataset mode needs it.",
+    "Rewrites scView's copy of the matrix so each cell's values sit together. No value, label or result changes, and your uploaded file is not touched. It needs disk for a second copy and takes about the time shown. Large-dataset mode needs it, and a dataset open from its file then reads cells far faster.",
 };

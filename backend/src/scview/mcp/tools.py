@@ -1339,14 +1339,16 @@ async def set_labels(
     "Label" in the UI): name a cluster (filter {"op":"and","items":[{"kind":"category",
     "column":"leiden","values":["3"]}]}), or build a column such as a sample id from donor AND
     day. An unknown key in the filter is refused. Saved with the dataset."""
-    idx = await _indices(dataset_id, filter)
-    if len(idx) == 0:
+    found = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": filter.model_dump(), "mask": True})
+    n_matching = int(found.get("n_matching") or 0)
+    if n_matching == 0:
         raise ToolError("No cell matches the filter; nothing was labelled.")
-    r = await _post(f"{_ds(dataset_id)}/labels", {"column": column, "label": label, "indices": idx.tolist(),
-                                                    "new_column": new_column,
+    # The bitmask, not a list of indices: a list over ~65,000 cells passed the JSON body cap.
+    r = await _post(f"{_ds(dataset_id)}/labels", {"column": column, "label": label, "n_cells": found["n_cells"],
+                                                    "bitmask": found["mask"], "new_column": new_column,
                                                     "filter": filter.model_dump(mode="json")})
     out = pick(r, "column", "label", "created", "n_labels", "note")
-    out.update(dataset_id=dataset_id, n_labelled=int(len(idx)),
+    out.update(dataset_id=dataset_id, n_labelled=n_matching,
                n_changed=sum(len(g.get("indices") or []) for g in r.get("previous") or []
                              if g.get("value") != r.get("label")))
     return dumps(out)

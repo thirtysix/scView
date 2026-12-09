@@ -20,6 +20,9 @@ export interface StoragePlan {
   memory_bytes: number;
   /** "about 30 s, 1.7 GB of disk (508 GB free)"; missing when there is nothing to do */
   text?: string;
+  /** Open from its file with X or .raw stored by columns: reading any cells reads the whole
+   *  matrix, so Data Assessment offers the rewrite (GET /storage only, v0.96) */
+  open_by_columns?: boolean;
 }
 
 export interface StoreByRowsResult {

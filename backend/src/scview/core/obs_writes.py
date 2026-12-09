@@ -229,7 +229,22 @@ def save_edit(adaptor, adata, output_path: str, uns_before: dict[str, int] | Non
     ``write_derived``. ``uns_removed``: uns entries the edit removed, for a caller that
     passes no ``uns_before`` (a full write elsewhere): without a snapshot a large dataset's
     in-place save cannot tell what went, and the entry stayed in the file (a merged
-    category's old marker table came back after a restart)."""
+    category's old marker table came back after a restart).
+
+    Ends by giving the save's freed memory back (gc + malloc_trim): glibc keeps it per
+    worker thread, and QA round 12 found 57 label saves on a backed 709k-cell atlas
+    holding 8 GB of 16 that a trim returned (each save frees ~0.7 GB it had used)."""
+    try:
+        _save_edit(adaptor, adata, output_path, uns_before, obsm_keys, obsp_keys, var,
+                   source_unchanged, uns_removed)
+    finally:
+        from scview.core.memory_budget import release_memory
+
+        release_memory()
+
+
+def _save_edit(adaptor, adata, output_path, uns_before, obsm_keys, obsp_keys, var,
+               source_unchanged, uns_removed) -> None:
     if getattr(adaptor, "is_large", False):
         from scview.core import large_mode
         from scview.core.dataset_manager import large_derived

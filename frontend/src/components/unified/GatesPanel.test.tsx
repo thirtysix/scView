@@ -288,8 +288,8 @@ describe("GatesPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Write labels" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Wrote “gates”: 2 labels"));
     expect(api.labelCells).toHaveBeenCalledTimes(2);
-    expect(api.labelCells.mock.calls[0]![1]).toEqual({ column: "gates", label: "ISG-high", indices: range(30, 40), newColumn: true });
-    expect(api.labelCells.mock.calls[1]![1]).toEqual({ column: "gates", label: "B cells", indices: range(80, 90), newColumn: false });
+    expect(api.labelCells.mock.calls[0]![1]).toEqual({ column: "gates", label: "ISG-high", indices: range(30, 40), nCells: 100, newColumn: true });
+    expect(api.labelCells.mock.calls[1]![1]).toEqual({ column: "gates", label: "B cells", indices: range(80, 90), nCells: 100, newColumn: false });
     const undo = useLabelUndoStore.getState().stacks.kang!;
     expect(undo).toHaveLength(1);
     expect(undo[0]).toMatchObject({ column: "gates", created: true, nCells: 20, datasetCells: 100 });

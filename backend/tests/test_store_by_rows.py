@@ -359,3 +359,31 @@ def test_nothing_but_the_asked_for_route_rewrites_a_dataset():
     assert "dataset_edit(dataset_id)" in route and "keepalive(events())" in route
     main = (src / "main.py").read_text()  # the startup only sweeps
     assert "store_by_rows.sweep(" in main and "store_by_rows.run" not in main
+
+
+@pytest.mark.parametrize("fmt", ["csc", "csr"])
+async def test_a_column_stored_dataset_open_from_its_file_is_offered_and_named_in_a_refusal(
+        client, dataset_manager, monkeypatch, fmt):
+    """Open from its file and stored by columns, reading any cells reads the whole matrix: the
+    storage plan says so (``open_by_columns``: Data Assessment offers the rewrite) and a memory
+    refusal names the rewrite. In memory, or stored by rows, neither (v0.96)."""
+    from scview.core import anndata_adaptor, dataset_manager as dm_module, memory_budget
+
+    did = f"d10{fmt}"
+    _library_dataset(Path(dataset_manager.data_dir), did, _counts_dataset(fmt))
+    await dataset_manager.get_or_load_dataset(did)  # in memory
+    assert (await client.get(f"{API}/datasets/{did}/storage")).json()["open_by_columns"] is False
+    dataset_manager.evict(did)
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked
+    assert (await client.get(f"{API}/datasets/{did}/storage")).json()["open_by_columns"] is (fmt == "csc")
+
+    gb = 1024**3
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *_a, **_k: memory_budget.MemoryBudget(2 * gb, gb, True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: None)
+    monkeypatch.setattr(dm_module, "REFUSAL_WAIT_SECONDS", 0)
+    with pytest.raises(dm_module.DatasetMemoryError) as e:
+        await dataset_manager.reserve(did, 5 * gb, what="Differential expression", strict=True)
+    assert (dm_module.BY_COLUMNS_NOTE in str(e.value)) is (fmt == "csc")
+    assert (dm_module.BY_COLUMNS_NOTE in str(e.value.explained(gb))) is (fmt == "csc")

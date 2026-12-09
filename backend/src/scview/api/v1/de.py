@@ -661,10 +661,42 @@ def _counts_cells(adata, keep):
     return sub
 
 
+# float64 samples x genes matrices pseudobulk's test holds at once (sums, CPM, logs,
+# weights, fits): 10 fits 0.46-0.57 GiB measured on 212 x 17,631 with the rest of the estimate.
+PB_STREAM_TEST_COPIES = 10
+# Added to the streamed estimate: PSC liver opened backed, counts by rows (185.3M values),
+# 71,397 cells rose 316-341 MiB for 300 said (0.88); 64 MiB more gives 364
+# (research/v097/est-refit/notes.md section 4.3).
+PB_STREAM_EXTRA = 64 * preflight.MiB
+
+
+def _streamed_counts(adata):
+    """The counts matrix pseudobulk sums (``pseudobulk.raw_counts``) when ``adata`` is backed
+    and that matrix is on disk by rows: then it is summed in spans of rows
+    (``pseudobulk.sum_rows``), never read in. Reading the compared cells first held them
+    all: 537,452 of 709,372 cells rose 22.8 GB (killed at 16 GB) where summing in spans rose
+    0.8 GB, same result. None otherwise (in memory, a layer read with the dataset, a CSC on
+    disk, whose rows read all of it: ``_counts_cells``)."""
+    from scview.core import sparse_sums
+    from scview.core.pseudobulk import PseudobulkError, _in_memory, raw_counts
+
+    if not getattr(adata, "isbacked", False):
+        return None
+    try:
+        M, _, source = raw_counts(adata)
+    except PseudobulkError:
+        return None
+    if _in_memory(M) or sparse_sums.csc_on_disk(M):
+        return None
+    return {".raw": "raw/X", "X": "X"}.get(source)
+
+
 def _counts_bytes(adaptor, keep, key: str = "") -> int:
-    """Memory ``_counts_cells`` takes on a backed dataset, from its header (the choice
-    judged on the first rows); in memory, pseudobulk's copy of the ``keep`` cells' counts
-    and their sums (``preflight.pseudobulk_memory_need``); 0 when there is no estimate."""
+    """Memory pseudobulk takes: on a backed dataset, summing counts on disk by rows in spans,
+    or ``_counts_cells``'s copy of a counts layer and reads from the file
+    (``preflight.pseudobulk_read_need``; the choice judged on the first rows); in memory,
+    pseudobulk's copy of the ``keep`` cells' counts and their sums
+    (``preflight.pseudobulk_memory_need``); 0 when there is no estimate."""
     from scview.core.pipeline import looks_like_counts
 
     try:
@@ -687,15 +719,37 @@ def _counts_bytes(adaptor, keep, key: str = "") -> int:
             except PseudobulkError:  # said by the test itself
                 return 0
             return preflight.pseudobulk_memory_need(M, keep)
+        where = _streamed_counts(adata)
+        if where is not None:
+            # One span of rows as read and as CSR; per (donor, side) sample and gene, the sums
+            # twice while a span is added and the test's float64 matrices; per cell, the masks,
+            # codes and donor labels; the first test's imports. Measured 2026-12-09 on 537,452
+            # of 709,372 cells (212 samples x 17,631 genes): rise 0.57 GiB first call, 0.46 next;
+            # this gives 0.62.
+            from scview.core.pseudobulk import MAX_SAMPLES, SUM_ROW_BLOCK
+
+            donors = adata.obs[key].where(keep).nunique() if key in adata.obs else MAX_SAMPLES
+            n_samples = min(MAX_SAMPLES, 2 * int(donors))
+            span = working_copy.rows_bytes(adaptor, [where], SUM_ROW_BLOCK)
+            per_sample_gene = 2 * 12 + PB_STREAM_TEST_COPIES * 8
+            return int(2 * span + n_samples * adata.n_vars * per_sample_gene + adata.n_obs * 24
+                       + preflight.DE_FIXED + PB_STREAM_EXTRA)
         raw = adata.raw
-        in_layer = "counts" in adata.layers and looks_like_counts(adata.layers["counts"])
+        layer = adata.layers["counts"] if "counts" in adata.layers else None
+        in_layer = layer is not None and looks_like_counts(layer)
         raw_counts = raw is not None and looks_like_counts(raw.X)
         wheres = []
         if raw is not None and (not in_layer or (raw.n_vars > adata.n_vars and raw_counts)):
             wheres.append("raw/X")
         if not in_layer and not (raw_counts and not len(adata.var_names.difference(raw.var_names))):
             wheres.append("X")
-        return working_copy.rows_bytes(adaptor, wheres, int(keep.sum()))
+        h = preflight.read_header(adaptor.h5ad_path, "h5ad")
+        # A layer is read with the dataset (in memory): its rows are copied out, as in memory.
+        in_memory = in_layer and not working_copy.on_disk(layer)
+        if in_layer and not in_memory:
+            wheres.insert(0, "layers/counts")
+        return preflight.pseudobulk_read_need([h.matrix(w) for w in wheres], keep,
+                                              layer if in_memory else None)
     except Exception as e:  # noqa: BLE001 - never block a test on the estimate itself
         logger.warning("No pseudobulk estimate for %s: %s", adaptor.h5ad_path, e)
         return 0
@@ -1032,7 +1086,8 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
 
     def _run_large():
         # The whole dataset, the other cells without a donor: only the counts file's rows
-        # are read, in blocks (pseudobulk.sum_rows); nothing else touches the matrix.
+        # are read, in blocks (pseudobulk.sum_rows); nothing else touches the matrix. Also a
+        # backed dataset whose counts are on disk by rows (``_streamed_counts``).
         donors = adata.obs[key].where(keep)
         res = pseudobulk_de(
             adata, mask_a, donors,
@@ -1048,7 +1103,7 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
         return res, size
 
     def _run():
-        if large:
+        if large or _streamed_counts(adata) is not None:
             return _run_large()
         sub = _counts_cells(adata, keep) if getattr(adata, "isbacked", False) else adata[keep]
         res = pseudobulk_de(
@@ -1326,6 +1381,22 @@ async def differential_expression_overlap(dataset_id: str, body: DEOverlapReques
 
 _audit_running: set[str] = set()  # datasets with an audit streaming: one at a time each
 _AUDIT_DONE = object()
+# The audit's cell-level test (T) and its pseudobulk (P) overlap only in part: the test's
+# rows stay held while pseudobulk runs, but two whole-matrix reads of a CSC do not coexist.
+# Fitted, not derived (research/v097/est-refit/notes.md section 4.4), on PSC liver opened
+# backed: by columns 71,397 cells rose 3,188-3,394 MiB (with the prefilter's copies, gone
+# since) where the parts' sum would say 2,536 + 2,639 = 5,175 (this gives 3,400); by rows
+# 1,870-1,959 = test 1,617 + streamed pseudobulk 341 (this gives 2,098 + 0.3 x 364 = 2,207).
+AUDIT_OVERLAP = 0.3
+
+
+def _audit_need(test: int, counts: int, backed: bool = True) -> int:
+    """Memory the DE audit reserves for its test needing ``test`` and its pseudobulk
+    ``counts``: on a dataset opened from disk the larger and ``AUDIT_OVERLAP`` of the smaller;
+    in memory their sum, as before v0.96 (the overlap was fitted on backed datasets only)."""
+    if not backed:
+        return int(test + counts)
+    return int(max(test, counts) + AUDIT_OVERLAP * min(test, counts))
 
 
 class DEAuditRequest(BaseModel):
@@ -1435,6 +1506,10 @@ async def differential_expression_audit(
     both = mask_a | mask_b
 
     def run_pseudobulk():
+        if _streamed_counts(adata) is not None:  # summed in spans of rows, never read in
+            return pseudobulk.pseudobulk_de(adata, mask_a, adata.obs[key].where(both),
+                                            label_a=scope.group_a, label_b=scope.group_b,
+                                            donor_key=key, method=pb_method)
         sub = _counts_cells(adata, both) if getattr(adata, "isbacked", False) else adata[both]
         return pseudobulk.pseudobulk_de(sub, mask_a[both], sub.obs[key], label_a=scope.group_a,
                                         label_b=scope.group_b, donor_key=key, method=pb_method)
@@ -1445,11 +1520,11 @@ async def differential_expression_audit(
     def sse(event: str, data: dict) -> str:
         return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
-    # The test's rows and pseudobulk's are held together while the audit runs. Refused here
-    # (a 507 before the stream starts); held once the stream starts, so a client gone
-    # before that leaves nothing reserved.
-    need = (await asyncio.to_thread(_test_bytes, adaptor, keep)
-            + await asyncio.to_thread(_counts_bytes, adaptor, both))
+    # The test's rows are held while pseudobulk runs. Refused here (a 507 before the stream
+    # starts); held once the stream starts, so a client gone before that leaves nothing reserved.
+    need = _audit_need(await asyncio.to_thread(_test_bytes, adaptor, keep),
+                       await asyncio.to_thread(_counts_bytes, adaptor, both),
+                       bool(getattr(adata, "isbacked", False)))
     what = _what(dm, dataset_id, need, "The DE audit")
     if need:
         await dm.reserve(dataset_id, need, what=what)

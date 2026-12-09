@@ -13,15 +13,17 @@ import { errorMessage } from "@/lib/errorMessage";
 
 /**
  * The one offered action for a dataset whose matrix is stored by columns, shown only where
- * that blocks something: a run that goes to large-dataset mode (the run preflight's
- * `mode.by_columns`, or the run's own refusal). A click stores the dataset by rows, with
- * progress, then `onDone` (the caller runs the refused action again, or offers it again).
- * Never rendered for a dataset where nothing is blocked, and never started without the click.
+ * that costs something: a run that goes to large-dataset mode (`reason` "run": the run
+ * preflight's `mode.by_columns`, or the run's own refusal), or a dataset open from its file
+ * (`reason` "reads": GET /storage `open_by_columns`, Data Assessment), where reading any cells
+ * reads the whole matrix. A click stores the dataset by rows, with progress, then `onDone`
+ * (the caller runs the refused action again, or offers it again). Never started without the click.
  */
 export function StoreByRowsOffer({
   datasetId,
   plan: given,
   doneText = "Stored by rows.",
+  reason = "run",
   onDone,
 }: {
   datasetId: string;
@@ -29,6 +31,8 @@ export function StoreByRowsOffer({
   plan?: StoragePlan | null;
   /** What is said once it is done, e.g. "Stored by rows. Running the steps again." */
   doneText?: string;
+  /** Why it is offered: a run blocked from large-dataset mode, or reads from the file */
+  reason?: "run" | "reads";
   onDone?: () => void;
 }) {
   const [asked, setAsked] = useState<StoragePlan | null>(null);
@@ -69,10 +73,17 @@ export function StoreByRowsOffer({
       className="mt-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-900"
       data-testid="store-by-rows-offer"
     >
-      <p>
-        <span className="font-medium">This dataset is stored by columns.</span> Large-dataset mode reads cells in
-        blocks, which that layout cannot give, so this run cannot start as it is.
-      </p>
+      {reason === "reads" ? (
+        <p>
+          <span className="font-medium">This dataset is stored by columns.</span> It is open from its file, and
+          reading any of its cells there reads the whole matrix, so DE, scoring and QC take more memory and time.
+        </p>
+      ) : (
+        <p>
+          <span className="font-medium">This dataset is stored by columns.</span> Large-dataset mode reads cells in
+          blocks, which that layout cannot give, so this run cannot start as it is.
+        </p>
+      )}
       {state === "done" ? (
         <p className="mt-1 flex items-center gap-1 font-medium text-emerald-700" role="status">
           <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />

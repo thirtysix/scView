@@ -108,9 +108,10 @@ async def reopen_backed(dm, dataset_id: str, adaptor):
     The edit is saved whatever happens here: a reopen that does not fit now is logged and
     left to the next request that opens the dataset (``get_or_load_dataset``), never raised.
     Returns the new adaptor, or None then. Call it inside the ``dataset_edit``."""
-    from scview.core import obs_writes
+    from scview.core import obs_writes, request_pins
     from scview.core.dataset_manager import DatasetMemoryError
 
+    request_pins.give_back_after()  # the old adaptor is freed only once the request has ended
     dm.evict(dataset_id)
     if adaptor is not None:
         adaptor.drop_read_in()
@@ -136,7 +137,14 @@ def copy_bytes(adaptor) -> int:
     h = preflight.read_header(adaptor.h5ad_path, "h5ad")
     if hasattr(h, "backed"):
         h.backed = True  # open backed, whatever its size (the manager may have chosen it)
-    return preflight.backed_bytes(h)
+    return int(preflight.backed_bytes(h) * COPY_FACTOR + COPY_EXTRA)
+
+
+# A read-in also takes obs / obsm / uns / var and h5py's buffers beside the matrices: measured
+# 1-5% over ``backed_bytes`` (PSC liver 2,840-2,847 MiB vs 2,771 said, Kang 200-215 vs 192, both
+# layouts, n = 2 fresh processes; research/v097/est-refit section 4.9, markers-refit item 7).
+COPY_FACTOR = 1.03
+COPY_EXTRA = 32 * 1024**2
 
 
 # What a request reading a backed dataset holds at least: its matrix read in spans of about

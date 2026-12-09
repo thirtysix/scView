@@ -194,6 +194,7 @@ function LabelSelectionForm({ dataset, indices, onClose }: LabelSelectionFormPro
         column: isNew ? newName.trim() : target,
         label: label.trim(),
         indices: Array.from(indices),
+        nCells: dataset.n_cells,
         newColumn: isNew,
         ontologyId: term?.id ?? null,
         filter,
