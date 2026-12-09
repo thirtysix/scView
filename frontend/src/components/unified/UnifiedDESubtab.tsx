@@ -24,6 +24,7 @@ import { DEMethodsAgreement } from "@/components/unified/DEMethodsAgreement";
 import { DeCompositionNote } from "@/components/unified/DeCompositionNote";
 import { DeOverlap } from "@/components/unified/DeOverlap";
 import { DEAudit } from "@/components/unified/DEAudit";
+import { NumericReadings } from "@/components/unified/NumericReadings";
 import { PseudobulkDiagnostics, PseudobulkModelRows } from "@/components/unified/PseudobulkDiagnostics";
 import { describePbModel, pbMethodLabel } from "@/lib/pseudobulk";
 import { AddToGeneListMenu } from "@/components/common/AddToGeneListMenu";
@@ -782,6 +783,7 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                 {(result.dropped_samples?.length ?? 0) > 0 &&
                   ` Left out (under 10 cells): ${result.dropped_samples!.join(", ")}.`}
                 {(result.covariate_notes ?? []).map((n) => ` ${n}`).join("")}
+                <NumericReadings readings={result.numeric_readings} />
                 {result.significance?.note && (
                   <span className="mt-0.5 block" data-testid="de-none-significant">
                     {result.significance.note}

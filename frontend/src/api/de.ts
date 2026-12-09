@@ -48,6 +48,9 @@ export interface DEResponse {
    *  cautions: replicates nested in donors, a side with under 3 donors. Absent from older servers. */
   covariates?: string[];
   covariate_notes?: string[];
+  /** Pseudobulk: each numeric covariate read from text, with the number each value was read
+   *  as (absent from older servers). */
+  numeric_readings?: Record<string, NumericReading>;
   replicate_warnings?: string[];
   /** /de/compare: the two sides are also different batches (datasets, runs). */
   confounding?: DEConfounding | null;
@@ -90,6 +93,14 @@ export interface DEResponse {
 /** The pseudobulk model (backend core/pseudobulk.py): DESeq2, limma-voom,
  *  voomByGroup (a mean-variance trend per group) or edgeR QL (quasi-likelihood F). */
 export type PseudobulkMethod = "deseq2" | "voom" | "voombygroup" | "edger_ql";
+
+/** How a numeric covariate held as text was read ("54-year-old stage" -> 54): its unit
+ *  (null: no unit word) and the first rows by number, of `n_values`. */
+export interface NumericReading {
+  unit: string | null;
+  n_values: number;
+  rows: { value: string; number: number; n_samples: number }[];
+}
 
 /** One group's voom trend (sqrt SD against mean log2 count) and variance. */
 export interface PseudobulkHeteroGroup {
