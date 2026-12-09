@@ -22,6 +22,10 @@ All notable changes to scView are documented here. The format is based on
   that layout (a code per stored value), 85 bytes per block value (118 for float64 values from counts), groups at
   40 bytes per gene, and the save of a merging rename; every measured point is now at or above what was used.
 
+- Each label save (and every other obs / uns save) on a dataset opened from disk left the memory it had freed
+  held by the process. On the 709,372-cell atlas each save added ~0.6 GB until a collection ran: 12 saves reached
+  4.3 GB and 57 saves in QA held 8 GB of 16. A save now ends by giving that memory back: 12 saves stay at 2.1 GB.
+
 ## [0.95.0] - 2026-12-08
 
 One fix: the pre-run memory estimate of a dataset that opened from disk to fit in memory.
