@@ -63,8 +63,12 @@ def test_splitting_another_group_edits_the_same_sub_column():
 
 def test_requests_that_cannot_be_served_say_why():
     a, _ = _planted()
-    with pytest.raises(SubclusterError, match="No cells"):
+    with pytest.raises(SubclusterError, match="'Z' is not a value of 'cl'"):
         subcluster(a, "cl", "Z")
+    a.obs["cl"] = a.obs["cl"].cat.add_categories(["gone"])
+    with pytest.raises(SubclusterError, match="No cells"):  # a category no cell has
+        subcluster(a, "cl", "gone")
+    a.obs["cl"] = a.obs["cl"].cat.remove_unused_categories()
     with pytest.raises(SubclusterError, match="not found"):
         subcluster(a, "nope", "A")
     with pytest.raises(SubclusterError, match="Resolution"):

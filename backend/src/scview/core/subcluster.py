@@ -20,7 +20,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-from scview.core import leiden, provenance
+from scview.core import column_values, leiden, provenance
 from scview.core.obs_writes import forget_column_results
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ MIN_RESOLUTION, MAX_RESOLUTION = 0.01, 5.0
 N_TOP_GENES = 2000
 N_PCS = 30
 N_NEIGHBORS = 15
+
+# What works when the read-in does not fit (``more_memory_advice``'s alternative, after "or"):
+# a new dataset holds only the group's cells. As ``hvg_sensitivity.SUBSET_WAY``.
+SUBSET_ALTERNATIVE = ("make a dataset of that group first (Unified View > New dataset…, or the "
+                      "MCP tool subset_dataset) and cluster it there")
 SEED = 0
 
 
@@ -84,6 +89,28 @@ def _ordered_categories(base: pd.Series, group: str, new: list[str]) -> list[str
     return out + [c for c in new if c not in out]
 
 
+def check_request(adata: ad.AnnData, column: str, group: str,
+                  resolution: float = DEFAULT_RESOLUTION) -> np.ndarray:
+    """The group's cells, or ``SubclusterError`` for a request that cannot be served. Reads
+    obs alone, so the route asks it before any memory: QA round 12 (a backed 709k-cell atlas)
+    had a group that does not exist answered with the 27.6 GB read-in refusal."""
+    if column not in adata.obs.columns:
+        raise SubclusterError(f"Column '{column}' not found.")
+    if not MIN_RESOLUTION <= resolution <= MAX_RESOLUTION:
+        raise SubclusterError(f"Resolution must be between {MIN_RESOLUTION} and {MAX_RESOLUTION}.")
+    labels = adata.obs[column]
+    mask = (labels.astype(str).where(labels.notna()) == group).to_numpy()
+    n = int(mask.sum())
+    if n == 0:
+        cats = labels.cat.categories if labels.dtype.name == "category" else []
+        if group in set(map(str, cats)):  # a category no cell has any more
+            raise SubclusterError(f"No cells have {column} = '{group}'.")
+        raise SubclusterError(column_values.missing_value(group, column, column_values.present(labels)))
+    if n < MIN_CELLS:
+        raise SubclusterError(f"'{group}' has {n} cells; sub-clustering needs at least {MIN_CELLS}.")
+    return mask
+
+
 def subcluster(
     adata: ad.AnnData,
     column: str,
@@ -96,18 +123,8 @@ def subcluster(
     corrected for within the group too, as for the whole dataset."""
     import scanpy as sc
 
-    if column not in adata.obs.columns:
-        raise SubclusterError(f"Column '{column}' not found.")
-    if not MIN_RESOLUTION <= resolution <= MAX_RESOLUTION:
-        raise SubclusterError(f"Resolution must be between {MIN_RESOLUTION} and {MAX_RESOLUTION}.")
-    labels = adata.obs[column]
-    mask = (labels.astype(str).where(labels.notna()) == group).to_numpy()
+    mask = check_request(adata, column, group, resolution)
     n = int(mask.sum())
-    if n == 0:
-        raise SubclusterError(f"No cells have {column} = '{group}'.")
-    if n < MIN_CELLS:
-        raise SubclusterError(f"'{group}' has {n} cells; sub-clustering needs at least {MIN_CELLS}.")
-
     sub = _log_expression(adata, mask)
     sub.obs_names = adata.obs_names[mask]
     use_batch = bool(batch_key and batch_key in adata.obs.columns
@@ -135,7 +152,7 @@ def subcluster(
     new_cats = [f"{group}.{k}" for k in sorted(set(codes), key=int)]
 
     target = target_column(column)
-    base = adata.obs[target] if target in adata.obs.columns else labels
+    base = adata.obs[target] if target in adata.obs.columns else adata.obs[column]
     values = base.astype(str).where(base.notna()).astype(object).to_numpy()
     values[mask] = [f"{group}.{k}" for k in codes]
     adata.obs[target] = pd.Categorical(values, categories=_ordered_categories(base, group, new_cats))

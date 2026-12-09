@@ -166,7 +166,8 @@ class UnheldReadIn(RuntimeError):
     room it frees. A programming error; use ``read_in`` (or ``reading``) there."""
 
 
-async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = True) -> bool:
+async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = True,
+                    alternative: str = "") -> bool:
     """Before work on ``adaptor``'s dataset that needs it in memory: room for reading a
     backed dataset in, and ``then`` bytes the work needs beyond the in-memory copy (a
     run's estimated peak, ``preflight.run_need``). Refused with ``DatasetMemoryError``
@@ -180,7 +181,9 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
     unheld, that room went to a page's other requests while the worker read the file in
     (v0.84.0: a 3 GB backend OOM-killed). Outside ``dataset_edit`` it raises ``UnheldReadIn``:
     such work takes ``read_in``. ``hold=False`` only where the caller reserves the copy
-    itself (a pipeline run's reservation)."""
+    itself (a pipeline run's reservation). ``alternative``: what does the work without the
+    read-in, said in the 507 after the advice's "or" (QA round 12: a backed atlas was told
+    only to raise the memory limit to 28 GB)."""
     try:
         copy = await asyncio.to_thread(copy_bytes, adaptor)
     except Exception as e:  # never block the work on the estimate itself
@@ -195,8 +198,15 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
         if edit is None:
             raise UnheldReadIn(f"make_room for backed dataset {dataset_id} outside dataset_edit")
     if copy > 0:
-        await dm.reserve(dataset_id, copy, extra=max(0, then),
-                         what="Reading this dataset into memory")
+        from scview.core.dataset_manager import DatasetMemoryError
+
+        try:
+            await dm.reserve(dataset_id, copy, extra=max(0, then),
+                             what="Reading this dataset into memory")
+        except DatasetMemoryError as e:
+            if alternative and type(e) is DatasetMemoryError:  # not a run's "wait for it"
+                raise e.offering(alternative) from None
+            raise
         if edit is not None:  # no await between the reserve and the hold
             release = dm.hold_read(dataset_id, copy, "Reading this dataset into memory")
             # Once the saved file is opened again the copy read in is garbage, in reference
@@ -366,7 +376,7 @@ def hold(dm, dataset_id: str, need: int, what: str):
 
 @asynccontextmanager
 async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ...] | list[str] = (),
-                  wait: float = 0, read_in: int = 0, instead: str = ""):
+                  wait: float = 0, read_in: int = 0, instead: str = "", alternative: str = ""):
     """Hold room for a read of ``need`` bytes (0: nothing to read, nothing is checked) until
     the block and the threads it started with ``held.run`` have ended, however they end.
     ``DatasetManager.reserve`` first: other open datasets closed, least recently used (never
@@ -376,7 +386,8 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
     ``wait``: seconds it may also wait while only other requests' reads keep it out
     (``DatasetManager.reserve``'s ``read_wait``), queued behind them instead of refused.
     ``read_in``: the bytes of ``need`` that read a backed dataset in, and ``instead``, what does
-    the work without that: both said in the refusal (``DatasetMemoryError.explained``)."""
+    the work without that: both said in the refusal (``DatasetMemoryError.explained``);
+    ``alternative``, a clause after the memory advice's "or", whatever the read."""
     held = HeldRead()
     ids = (dataset_id, *also)
     release = unpin = _pin(dm, ids)
@@ -389,8 +400,11 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
                 try:
                     await dm.reserve(dataset_id, need, what=what, strict=True, read_wait=wait)
                 except DatasetMemoryError as e:
-                    if read_in > 0 and type(e) is DatasetMemoryError:  # not a run's refusal
-                        raise e.explained(read_in, instead) from None
+                    if type(e) is DatasetMemoryError:  # not a run's refusal
+                        if read_in > 0:
+                            raise e.explained(read_in, instead, alternative) from None
+                        if alternative:
+                            raise e.offering(alternative) from None
                     raise
                 hold = dm.hold_read(ids, need, what)
             finally:

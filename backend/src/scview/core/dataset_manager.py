@@ -135,7 +135,7 @@ class DatasetMemoryError(Exception):
 
     def __init__(self, dataset_id: str, need: int, available: int, limit: int,
                  what: str = "Opening this dataset", read_in: int = 0, instead: str = "",
-                 put_back: int = 0, by_columns: bool = False) -> None:
+                 put_back: int = 0, by_columns: bool = False, alternative: str = "") -> None:
         gb = 1024**3
         need_gb, free_gb = _gb_pair(need, available)
         # ``read_in``: the bytes of that need that read a backed dataset into memory (said when
@@ -145,10 +145,11 @@ class DatasetMemoryError(Exception):
                 if read_in and read_in * 2 >= need else "")
         # ``put_back``: the bytes of this dataset's copy read into memory by earlier work, put
         # back on its file by this refusal (``DatasetManager.put_back_on_disk``): asked again,
-        # the work fits, so no advice on more memory.
+        # the work fits, so no advice on more memory. ``alternative``: what does the work
+        # without this memory, said after the advice's "or" (``more_memory_advice``).
         tail = (f" This dataset's copy read into memory by earlier work ({put_back / gb:.1f} GB) is "
                 "now put back on its file, which makes the room: ask again." if put_back
-                else f" {memory_budget.more_memory_advice(limit_bytes=limit)}")
+                else f" {memory_budget.more_memory_advice(alternative, limit_bytes=limit)}")
         # ``by_columns``: the dataset is open from its file and stored by columns (CSC), where
         # reading any cells reads the whole matrix (PSC liver: DE 2.9x, pseudobulk 9.7x the rows).
         rows = BY_COLUMNS_NOTE if by_columns else ""
@@ -160,11 +161,22 @@ class DatasetMemoryError(Exception):
         self.args_ = (dataset_id, need, available, limit, what)
         self.put_back = put_back
         self.by_columns = by_columns
+        self.alternative = alternative
+        self.read_in = read_in
+        self.instead = instead
 
-    def explained(self, read_in: int, instead: str = "") -> "DatasetMemoryError":
-        """The same refusal, saying the read-in is the cost and what works without it."""
+    def explained(self, read_in: int, instead: str = "", alternative: str = "") -> "DatasetMemoryError":
+        """The same refusal, saying the read-in is the cost and what works without it
+        (``instead``, a sentence; ``alternative``, a clause after the advice's "or")."""
         return DatasetMemoryError(*self.args_, read_in=read_in, instead=instead, put_back=self.put_back,
-                                  by_columns=getattr(self, "by_columns", False))
+                                  by_columns=getattr(self, "by_columns", False),
+                                  alternative=alternative or getattr(self, "alternative", ""))
+
+    def offering(self, alternative: str) -> "DatasetMemoryError":
+        """The same refusal, with what does the work without this memory after the advice."""
+        return DatasetMemoryError(*self.args_, read_in=getattr(self, "read_in", 0),
+                                  instead=getattr(self, "instead", ""), put_back=self.put_back,
+                                  by_columns=getattr(self, "by_columns", False), alternative=alternative)
 
 
 class RunMemoryError(DatasetMemoryError):

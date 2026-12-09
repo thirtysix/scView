@@ -902,9 +902,27 @@ def _scope_masks(adata, body: _CompareScope, *extra: str | None):
     return within & (split == body.group_a), within & (split == body.group_b)
 
 
+def _unknown_values(obs, body: _CompareScope) -> None:
+    """400 for a group, or a subgroup value, that its column does not have: said as such, with
+    the closest values. QA round 12: ``group_b "OPC"`` (the label is "oligodendrocyte
+    precursor cell") answered "Each group needs at least 3 cells (astrocyte: 67750, OPC: 0)"."""
+    from scview.core import column_values
+
+    asked = [(body.split_by, [body.group_a, body.group_b])]
+    if body.within_column and body.within_values():
+        asked.append((body.within_column, body.within_values()))
+    for column, wanted in asked:
+        values = column_values.present(obs[column])
+        have = set(values)
+        missing = next((v for v in wanted if v not in have), None)
+        if missing is not None:
+            raise HTTPException(status_code=400, detail=column_values.missing_value(missing, column, values))
+
+
 def _compare_masks(adata, body: _CompareScope, *extra: str | None):
-    """``_scope_masks``, and 400 when a group is too small."""
+    """``_scope_masks``, and 400 when a group is not a value of its column or is too small."""
     mask_a, mask_b = _scope_masks(adata, body, *extra)
+    _unknown_values(adata.obs, body)
     n_a, n_b = int(mask_a.sum()), int(mask_b.sum())
     if min(n_a, n_b) < _MIN_GROUP:
         scope = f" within {body.within_text()}" if body.within_column else ""
@@ -994,7 +1012,10 @@ async def differential_expression_compare(
             "Pseudobulk sums each donor's gene counts: test the proteins cell-level (Wilcoxon, "
             "t-test or logreg), or per donor with the per-donor values."))
     if body.method == "pseudobulk":
-        resp = await _pseudobulk_compare(adata, body, mask_a, mask_b, dataset_id, adaptor, dm)
+        # Minutes on a large dataset: said in /activity, and by a close refused meanwhile
+        # (QA round 12: "a request is reading it").
+        with activity_registry.computing(dataset_id, "pseudobulk_de"):
+            resp = await _pseudobulk_compare(adata, body, mask_a, mask_b, dataset_id, adaptor, dm)
         resp.confounding = confounding
         resp.technology_warnings = _one_sided(obs, body, mask_a, mask_b, resp.replicate_key, extra,
                                               "pseudobulk", resp.covariates)
@@ -1009,8 +1030,9 @@ async def differential_expression_compare(
 
     need = 0 if body.layer else await asyncio.to_thread(_test_bytes, adaptor, mask_a | mask_b,
                                                         body.method == "logreg")
-    async with working_copy.reading(dm, dataset_id, need, _what(dm, dataset_id, need)) as held:
-        res, size = await held.run(_run)
+    with activity_registry.computing(dataset_id, "de_compare"):
+        async with working_copy.reading(dm, dataset_id, need, _what(dm, dataset_id, need)) as held:
+            res, size = await held.run(_run)
     key = body.replicate_key or _detect_replicate_key(
         obs, {c for c in (body.split_by, body.within_column) if c}, mask_a, mask_b
     )
