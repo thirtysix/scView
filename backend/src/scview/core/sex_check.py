@@ -148,6 +148,22 @@ def sex_metadata_column(obs: pd.DataFrame) -> str | None:
     return None
 
 
+def compares_sex(obs: pd.DataFrame, column: str | None, values: Sequence = ()) -> bool:
+    """The compared column is sex itself: the sex metadata column, another sex-named column
+    whose values read as female/male, or any column whose compared ``values`` read as female
+    and male (QA round 12: female vs male was told "every difference here is also a sex
+    difference"). A condition that merely lines up with sex is not sex: it still warns."""
+    if not column or column not in obs.columns:
+        return False
+    if column == sex_metadata_column(obs):
+        return True
+    if SEX_COLUMN_RE.search(str(column)) and any(
+            normalise_sex(v) for v in obs[column].dropna().astype(str).unique()[:50]):
+        return True
+    read = {normalise_sex(v) for v in values}
+    return len(values) >= 2 and read == {"female", "male"}
+
+
 def _genes_for(species: str) -> tuple[list[str], list[str]]:
     if species in FEMALE_GENES:
         return list(FEMALE_GENES[species]), list(MALE_GENES[species])

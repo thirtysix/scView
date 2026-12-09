@@ -394,6 +394,8 @@ def _sex_difference(obs, body: _CompareScope, mask_a, mask_b, dataset_id: str,
             obs, {c for c in (body.split_by, body.within_column) if c}, mask_a, mask_b)
         if not key or key not in obs.columns:
             return None
+        if sex_check.compares_sex(obs, body.split_by, (body.group_a, body.group_b)):
+            return None  # the comparison IS sex: "every difference is also a sex difference" says nothing
         known = sex_check.sample_sexes(obs, key, dataset_id)
         if known is None:
             return None
