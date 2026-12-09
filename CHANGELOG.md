@@ -12,7 +12,13 @@ All notable changes to scView are documented here. The format is based on
   unit and an example value. Before, "15th week post-fertilization" and "15-year-old" were both fitted as 15 without
   notice.
 
+- A DE comparison of sex itself (female vs male) no longer shows the "every difference here is also a sex
+  difference" warning.
+
 ### Added
+- DE (cell-level and pseudobulk), composition, Milo and per-donor values warn when a region or tissue column lines
+  up with the compared groups, naming the value, the side and how many donors hold it. In QA round 12 every
+  ganglionic-eminence donor was male, so female vs male reported the GE genes (DLX2, DLX5, ASCL1) as male genes.
 - Pseudobulk DE result (UI, API, MCP `differential_expression`): each numeric covariate read from text lists the
   number used for every value and how many samples hold it.
 
