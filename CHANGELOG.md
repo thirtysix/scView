@@ -6,6 +6,16 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- Pseudobulk DE: a numeric covariate held as text whose values carry more than one time unit (weeks
+  post-fertilization next to years, months or days, as in CELLxGENE's development_stage) is now refused, with each
+  unit and an example value. Before, "15th week post-fertilization" and "15-year-old" were both fitted as 15 without
+  notice.
+
+### Added
+- Pseudobulk DE result (UI, API, MCP `differential_expression`): each numeric covariate read from text lists the
+  number used for every value and how many samples hold it.
+
 ## [0.96.0] - 2026-12-09
 
 Memory on datasets opened from disk: QA round 12's out-of-memory kill in pseudobulk DE, labels for more than
