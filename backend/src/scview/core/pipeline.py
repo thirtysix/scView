@@ -1995,6 +1995,8 @@ def _annotate_llm(adata: ad.AnnData, params: PipelineParams, groupby: str, targe
     # A mature label on markers of a progenitor type: qualified after the AI answered (no prompt change)
     if immature := immature_markers(seen.get("check"), mapping, decided):
         notes[IMMATURE_MARKERS] = immature
+    if seen.get(MARKER_DB_UNUSED):  # the checks above ran without some marker databases
+        notes[LLM_DB_UNUSED] = {"unused": seen[MARKER_DB_UNUSED], "used": seen.get("databases") or []}
     adata.obs[target] = (
         adata.obs[groupby].astype(str).map(lambda g: mapping.get(g, "Unknown")).astype("category")
     )
@@ -2284,6 +2286,7 @@ def _annotation_decided(adata: ad.AnnData, groupby: str, marker_map: dict[str, l
         check = marker_randomness.RandomCheck(skipped="check failed")
     if seen is not None:
         seen["check"] = check
+        seen[MARKER_DB_UNUSED], seen["databases"] = _databases_unused(adata, db)
     try:
         report = _annotation_cluster_qc(adata, groupby)
     except Exception as exc:
@@ -2526,6 +2529,37 @@ def _marker_db_or_none():
 # and the sentence the run's result shows for it. QA round 12: CellMarker and ACT timed out on a
 # closed network; the labels rested on PanglaoDB alone and the result said nothing.
 MARKER_DB_UNUSED = "annotation_marker_db_unused"
+
+
+# The AI step's record of marker databases its own checks (random-marker, progenitor-marker) could not
+# use ({"unused": {source: why}, "used": [labels]}, v0.97). The AI's labels do not come from the
+# databases, so the sentence says which checks ran on fewer sources, or did not run at all.
+LLM_DB_UNUSED = "llm_marker_db_unused"
+
+
+def _databases_unused(adata: ad.AnnData, db) -> tuple[dict[str, str], list[str]]:
+    """({source: why} the annotate view lacks, labels of the parts used) for the AI step's checks.
+    Best effort: an error here names nothing."""
+    from scview.core import marker_db
+
+    try:
+        species = marker_db._species(adata, None)[0]
+        used = db.labels(db.view("annotate", species)) if db is not None else []
+        return marker_db.unused("annotate", species, db), used
+    except Exception as exc:  # noqa: BLE001 - a caution, never a reason to fail the step
+        logger.info("Marker database status for the AI checks not read: %s", exc)
+        return {}, []
+
+
+def llm_db_unused_text(rec: dict[str, Any]) -> str:
+    """The run result's caution for marker databases the AI annotator's checks could not use."""
+    unused = dict(rec.get("unused") or {})
+    used = list(rec.get("used") or [])
+    names = "; ".join(f"{label} ({why})" for label, why in unused.items())
+    rest = (f"scView's checks of the AI labels (random-like markers, progenitor markers) used {_and(used)}"
+            f"{' alone' if len(used) == 1 else ''}" if used else
+            "scView's checks of the AI labels (random-like markers, progenitor markers) did not run")
+    return f"Marker databases not used: {names}. So {rest}."
 
 
 def _and(items: list[str]) -> str:
@@ -2879,7 +2913,7 @@ def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
     """A step's recorded note the run's result shows beside it (``PipelineResult.cautions``)."""
     if isinstance(ret, dict) and (ret.get("annotation_fallback_note") or ret.get(CHECKS_SKIPPED)
                                   or ret.get(CNV_SUGGEST) or ret.get(MARKER_DB_UNUSED) or ret.get(WEAK_MATCH)
-                                  or ret.get(IMMATURE_MARKERS)):
+                                  or ret.get(IMMATURE_MARKERS) or ret.get(LLM_DB_UNUSED)):
         parts = [str(ret["annotation_fallback_note"])] if ret.get("annotation_fallback_note") else []
         if ret.get(MARKER_DB_UNUSED):  # marker-score labels made without some of the databases
             parts.append(marker_db_unused_text(dict(ret[MARKER_DB_UNUSED]), list(ret.get("databases") or [])))
@@ -2889,6 +2923,8 @@ def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
         if ret.get(IMMATURE_MARKERS):  # AI labels of a mature type on markers of a progenitor type
             parts.append(immature_text(dict(ret[IMMATURE_MARKERS]),
                                        str(ret.get("annotation_target") or "cell_type")))
+        if ret.get(LLM_DB_UNUSED):  # the AI annotator's checks made without some of the databases
+            parts.append(llm_db_unused_text(dict(ret[LLM_DB_UNUSED])))
         if ret.get(CHECKS_SKIPPED):  # the annotator's own checks that could not run
             parts.append(checks_skipped_text(ret[CHECKS_SKIPPED]))
         if ret.get(CNV_SUGGEST):  # a cancer dataset annotated by the AI without a copy-number result

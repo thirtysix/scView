@@ -257,3 +257,29 @@ def test_the_built_in_fallback_says_why_and_what_the_labels_come_from(monkeypatc
     # Built-in chosen by the user: nothing was lost
     assert P.MARKER_DB_UNUSED not in P._annotate_marker_score(
         a, P.PipelineParams(annotation_marker_sets="builtin"), "lab", "ms2")
+
+
+def test_the_ai_checks_name_the_databases_they_could_not_use(monkeypatch, tmp_path, raw):  # noqa: F811
+    """The AI annotator's own checks (random-like and progenitor markers) read the same annotate view:
+    on PanglaoDB alone, its run says so too (user 2026-12-09)."""
+    from scview.core import pipeline as P
+
+    dest = _panglao_only(tmp_path, raw)
+    monkeypatch.setattr(mdb, "marker_db_dir", lambda: dest)
+    unused, used = P._databases_unused(_cells(), mdb.load(dest))
+    assert set(unused) == {"CellMarker 3.0", "CellMarker 2.0", "ACT"} and used == ["PanglaoDB"]
+    text = P.llm_db_unused_text({"unused": unused, "used": used})
+    assert text.startswith("Marker databases not used: CellMarker 3.0 (")
+    assert text.endswith("So scView's checks of the AI labels (random-like markers, progenitor markers) "
+                         "used PanglaoDB alone.")
+    # nothing on disk: every source named, and the checks did not run
+    unused, used = P._databases_unused(_cells(), None)
+    assert {"PanglaoDB", "ACT"} <= set(unused) and used == []
+    assert P.llm_db_unused_text({"unused": unused, "used": used}).endswith(
+        "(random-like markers, progenitor markers) did not run.")
+
+
+def test_the_ai_checks_with_every_source_name_nothing(annotator_db):
+    from scview.core import pipeline as P
+
+    assert P._databases_unused(_cells(), mdb.get_db())[0] == {}

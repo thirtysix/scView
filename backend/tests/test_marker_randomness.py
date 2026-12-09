@@ -102,6 +102,7 @@ def _stub_llm(monkeypatch, markers, flags, check, reply):
         types.SimpleNamespace(group=k, flags=flags.get(k, [])) for k in groups]))
     monkeypatch.setattr(MR, "check", check)
     monkeypatch.setattr(P, "_marker_db_or_none", lambda: None)  # never fetched in a test
+    monkeypatch.setattr(P, "_databases_unused", lambda adata, db: ({}, []))  # every source there
     sent: list[str] = []
 
     class _Client:
@@ -332,3 +333,23 @@ def test_the_ai_annotation_qualifies_a_mature_label_on_progenitor_markers(monkey
         "The AI named it Astrocytes in 'ai_label', but its markers best match Radial glia cells, a progenitor "
         "or immature type, so 'ai_label_qualified' says so.")
     assert CE.decision_line("0", rec, {}, None)[0].text == "The AI named it Excitatory neurons in 'ai_label'."
+
+
+def test_the_ai_annotation_says_which_marker_databases_its_checks_lacked(monkeypatch):
+    """QA round 12: CellMarker and ACT unreachable; the AI run's checks rested on PanglaoDB alone, unsaid."""
+    markers = {"0": ["NEUROD2"], "9": ["PAX6"]}
+    check = lambda adata, mk, **_: MR.RandomCheck(checked=2, scores={  # noqa: E731
+        "0": _sc("Neurons", 6.0, 2.5), "9": _sc("Neurons", 6.0, 2.5)})
+    _, a = _stub_llm(monkeypatch, markers, {}, check,
+                     "tissue: cortex\n0: Excitatory neurons | CL:none\n9: Inhibitory neurons | CL:none")
+    monkeypatch.setattr(P, "_markers_for_column", lambda adata, col: None)
+    monkeypatch.setattr(P, "_databases_unused", lambda adata, db: ({"ACT": "timed out"}, ["PanglaoDB"]))
+    res = P.run_pipeline(a, ["cell_type_annotation"], P.PipelineParams(
+        annotation_groupby="cluster", annotation_target="ai_label"))[1]
+    assert res.errors == {}
+    step = next(h for h in reversed(P.provenance.read_provenance(a)["history"])
+                if h["step"] == "cell_type_annotation")["params"]
+    assert step[P.LLM_DB_UNUSED] == {"unused": {"ACT": "timed out"}, "used": ["PanglaoDB"]}
+    assert res.cautions["cell_type_annotation"] == (
+        "Marker databases not used: ACT (timed out). So scView's checks of the AI labels (random-like markers, "
+        "progenitor markers) used PanglaoDB alone.")
