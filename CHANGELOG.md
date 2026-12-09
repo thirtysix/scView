@@ -15,7 +15,15 @@ All notable changes to scView are documented here. The format is based on
 - A DE comparison of sex itself (female vs male) no longer shows the "every difference here is also a sex
   difference" warning.
 
+- A memory refusal for sub-clustering or a merging rename says what works instead: make a dataset of that group and
+  cluster it, or label the cells in a user column (no matrix read).
+- Sub-clustering a group that does not exist, and DE between groups with a value the column lacks, answer "'X' is
+  not a value of 'column'" with the closest values, before any memory check (they gave a memory refusal or
+  "X: 0 cells").
+
 ### Added
+- DE between groups (pseudobulk and cell-level) shows in the header's running list, and closing the dataset
+  meanwhile names it.
 - DE (cell-level and pseudobulk), composition, Milo and per-donor values warn when a region or tissue column lines
   up with the compared groups, naming the value, the side and how many donors hold it. In QA round 12 every
   ganglionic-eminence donor was male, so female vs male reported the GE genes (DLX2, DLX5, ASCL1) as male genes.
