@@ -277,7 +277,7 @@ async def subcluster_group(
         large_mode.check(adaptor, "Sub-clustering",
                          "it re-runs variable genes and PCA on the group's values for every gene in memory")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        backed = await edit_room(dm, dataset_id, adaptor, alternative=sc_sub.SUBSET_ALTERNATIVE)
 
         def _run():
             work = editable(adaptor)

@@ -31,6 +31,11 @@ MIN_RESOLUTION, MAX_RESOLUTION = 0.01, 5.0
 N_TOP_GENES = 2000
 N_PCS = 30
 N_NEIGHBORS = 15
+
+# What works when the read-in does not fit (``more_memory_advice``'s alternative, after "or"):
+# a new dataset holds only the group's cells. As ``hvg_sensitivity.SUBSET_WAY``.
+SUBSET_ALTERNATIVE = ("make a dataset of that group first (Unified View > New dataset…, or the "
+                      "MCP tool subset_dataset) and cluster it there")
 SEED = 0
 
 
