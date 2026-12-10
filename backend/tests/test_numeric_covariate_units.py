@@ -48,8 +48,14 @@ def test_mixed_units_are_refused_with_each_unit_and_an_example():
     # Units by how many values hold them, each with its most common value.
     assert ("year (2 values, such as '15-year-old stage'); week post-fertilization (1 value, such as "
             "'15th week post-fertilization stage'); month (1 value, such as '2-month-old stage')") in msg
-    assert "'15-year-old stage' is 15 and '15th week post-fertilization stage' is 15" in msg
+    assert "'15-year-old stage' and '15th week post-fertilization stage' are both 15" in msg
     assert "set_labels or combine_columns" in msg and "in covariates, as a category" in msg
+    # A pair read as one number is shown even when it is not each unit's commonest value (live check).
+    s2 = pd.Series(["60-year-old stage"] * 3 + ["15-year-old stage", "20th week post-fertilization stage"] * 2
+                   + ["15th week post-fertilization stage"], dtype="category")
+    with pytest.raises(PseudobulkError) as e:
+        read_numbers(s2, "development_stage")
+    assert "'15-year-old stage' and '15th week post-fertilization stage' are both 15" in str(e.value)
     # A number with no unit word next to one with a unit is two scales too.
     with pytest.raises(PseudobulkError, match="no unit \\(1 value, such as '54'\\)"):
         read_numbers(pd.Series(["54-year-old stage", "60-year-old stage", "54"]), "age")

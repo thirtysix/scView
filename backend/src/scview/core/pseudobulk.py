@@ -203,9 +203,16 @@ def mixed_units_text(name: str, units: dict[str, list[str]]) -> str:
     order = sorted(units, key=lambda u: -len(units[u]))
     found = "; ".join(f"{u} ({len(units[u])} value{'s' if len(units[u]) != 1 else ''}, such as "
                       f"'{units[u][0]}')" for u in order)
-    a, b = units[order[0]][0], units[order[1]][0]
-    return (f"Covariate '{name}' mixes units, so its numbers are not on one scale: {found}. "
-            f"Read as numbers, '{a}' is {first_number(a)} and '{b}' is {first_number(b)}. "
+    # Two values of different units read as one number, when there are (QA round 12: "15th week
+    # post-fertilization" and "15-year-old" both 15); else the first value of the two commonest units.
+    same = next(((a, b) for i, u in enumerate(order) for w in order[i + 1:] for a in units[u] for b in units[w]
+                 if first_number(a) == first_number(b)), None)
+    if same:
+        read = f"Read as numbers, '{same[0]}' and '{same[1]}' are both {first_number(same[0])}. "
+    else:
+        a, b = units[order[0]][0], units[order[1]][0]
+        read = f"Read as numbers, '{a}' is {first_number(a)} and '{b}' is {first_number(b)}. "
+    return (f"Covariate '{name}' mixes units, so its numbers are not on one scale: {found}. " + read +
             "Use a column in one unit, or group the values into bins in a new column (set_labels or "
             "combine_columns) and pass that column in covariates, as a category.")
 
