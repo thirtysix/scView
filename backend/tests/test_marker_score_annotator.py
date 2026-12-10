@@ -283,3 +283,12 @@ def test_the_ai_checks_with_every_source_name_nothing(annotator_db):
     from scview.core import pipeline as P
 
     assert P._databases_unused(_cells(), mdb.get_db())[0] == {}
+
+
+def test_the_type_matcher_knows_the_database_types_only(annotator_db):
+    """An AI label the databases have no type for is never called a mature type on progenitor markers."""
+    from scview.core import pipeline as P
+
+    has = P._db_type_matcher(_cells(), mdb.get_db())
+    assert has("B cells") and has("CD4+ T cells") and not has("Erythrocytes")
+    assert P._db_type_matcher(_cells(), None) is None

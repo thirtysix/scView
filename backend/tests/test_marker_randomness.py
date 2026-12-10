@@ -291,6 +291,10 @@ def test_an_ai_label_of_a_mature_type_on_progenitor_markers_is_found():
               "evidence": "best p 1e-2.7 (Radial glia cells); 1 in 10 random lists of 16 database genes reach 1e-2.6"},
         "8": {"label": "Interneurons", "best_type": "Neuroblasts",
               "evidence": "best p 1e-3.0 (Neuroblasts); 1 in 10 random lists of 16 database genes reach 1e-2.5"}}
+    # Only labels the databases hold a type for (live check on Kang PBMC: PanglaoDB has no mature red cell,
+    # so "Erythrocytes" on erythroid-precursor markers is no evidence of immature cells)
+    found = P.immature_markers(check, mapping, {"lq": "Low-quality cells"}, has_type=lambda lab: lab != "Interneurons")
+    assert set(found) == {"9"}
     assert P.immature_markers(MR.RandomCheck(skipped="marker databases not downloaded"), mapping) == {}
     assert P.immature_markers(None, mapping) == {}
 

@@ -1993,7 +1993,7 @@ def _annotate_llm(adata: ad.AnnData, params: PipelineParams, groupby: str, targe
         if cid and not model_ids.get(mapping[str(g)]):
             model_ids[mapping[str(g)]] = cid
     # A mature label on markers of a progenitor type: qualified after the AI answered (no prompt change)
-    if immature := immature_markers(seen.get("check"), mapping, decided):
+    if immature := immature_markers(seen.get("check"), mapping, decided, has_type=seen.get("has_type")):
         notes[IMMATURE_MARKERS] = immature
     if seen.get(MARKER_DB_UNUSED):  # the checks above ran without some marker databases
         notes[LLM_DB_UNUSED] = {"unused": seen[MARKER_DB_UNUSED], "used": seen.get("databases") or []}
@@ -2287,6 +2287,7 @@ def _annotation_decided(adata: ad.AnnData, groupby: str, marker_map: dict[str, l
     if seen is not None:
         seen["check"] = check
         seen[MARKER_DB_UNUSED], seen["databases"] = _databases_unused(adata, db)
+        seen["has_type"] = _db_type_matcher(adata, db)
     try:
         report = _annotation_cluster_qc(adata, groupby)
     except Exception as exc:
@@ -2342,11 +2343,29 @@ def decide_clusters(check, report, marker_map, cnv_high: dict[str, dict] | None 
 IMMATURE_MARKERS = "llm_immature_markers"
 
 
-def immature_markers(check, mapping: dict[str, str], decided: dict[str, str] | None = None
-                     ) -> dict[str, dict[str, str]]:
+def _db_type_matcher(adata: ad.AnnData, db):
+    """label -> whether the marker databases hold a type of that name (``matcher.match``), or None."""
+    from scview.core import marker_db
+
+    if db is None:
+        return None
+    try:
+        species = marker_db._species(adata, None)[0]
+        sdb = db.species(species, db.view("annotate", species))
+        return lambda label: bool(sdb.matcher.match(str(label), "C")[0])
+    except Exception as exc:  # noqa: BLE001 - best effort: no matcher, every label counts as known
+        logger.info("Database type matcher not built: %s", exc)
+        return None
+
+
+def immature_markers(check, mapping: dict[str, str], decided: dict[str, str] | None = None,
+                     has_type=None) -> dict[str, dict[str, str]]:
     """The AI's labels of a mature type (not progenitor-like, not a no-type label, not decided by scView)
     on clusters whose markers best match a progenitor or immature database type. Only lists the
-    random-marker check judged and did not flag (>= 10 database genes, past the 1-in-10 random bar)."""
+    random-marker check judged and did not flag (>= 10 database genes, past the 1-in-10 random bar).
+    ``has_type`` (label -> bool): only labels the databases hold a type for, so the markers could have
+    matched the AI's type and matched the progenitor better. Live check on Kang PBMC: "Erythrocytes"
+    was qualified as erythroid precursors because PanglaoDB has no mature red-cell type at all."""
     from scview.core import label_qualifiers as LQ
     from scview.core.cluster_evidence import p_text
 
@@ -2359,7 +2378,7 @@ def immature_markers(check, mapping: dict[str, str], decided: dict[str, str] | N
                 or str(g) in check.flagged):
             continue
         best = str(sc.get("best_type") or "")
-        if LQ.is_immature(best) and not LQ.is_immature(label):
+        if LQ.is_immature(best) and not LQ.is_immature(label) and (has_type is None or has_type(label)):
             out[str(g)] = {"label": str(label), "best_type": best, "evidence": (
                 f"best p {p_text(sc['best_log10p'])} ({best}); 1 in 10 random lists of {sc['named']} database "
                 f"genes reach {p_text(sc['null_cut'])}")}
