@@ -370,6 +370,7 @@ def _llm_run(monkeypatch, reply: str):
 
     monkeypatch.setitem(sys.modules, "openai", types.SimpleNamespace(OpenAI=_Client))
     monkeypatch.setattr(P, "_top_markers_per_group", lambda adata, g: {k: ["G1", "G2"] for k in "abcd"})
+    monkeypatch.setattr(P, "_databases_unused", lambda adata, db: ({}, []))  # CL ids only here
     monkeypatch.setattr("scview.config.get_settings", lambda: Settings(
         DEEPINFRA_API_KEY="k", RAG_CHAT_MODEL="m", MARKER_DB_AUTO_DOWNLOAD=False))
     fit = P._annotate_llm(a, P.PipelineParams(), "cluster", "cell_type")

@@ -35,7 +35,7 @@ from scview.core import resolution_sweep as rs
 from scview.core import subcluster as sc_sub
 from scview.core import working_copy
 from scview.core.confounding import recorded_batch_key
-from scview.core.dataset_manager import DatasetManager
+from scview.core.dataset_manager import DatasetManager, DatasetMemoryError
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
 from scview.dependencies import get_dataset_manager
 
@@ -277,7 +277,23 @@ async def subcluster_group(
         large_mode.check(adaptor, "Sub-clustering",
                          "it re-runs variable genes and PCA on the group's values for every gene in memory")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        backed = await edit_room(dm, dataset_id, adaptor)
+        try:  # on obs alone, before any memory: a typo is a 400, not a read-in refusal
+            mask = sc_sub.check_request(adaptor.adata, body.column, body.group, body.resolution)
+        except sc_sub.SubclusterError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        need = sc_sub.need_bytes(adaptor.adata, int(mask.sum()))
+        del mask
+        backed = await edit_room(dm, dataset_id, adaptor, alternative=sc_sub.SUBSET_ALTERNATIVE)
+        # The group's own work (variable genes, PCA, graph, the Leiden child) beside the
+        # read-in: reserved nowhere before v0.97 (a 620 MB backend was OOM-killed on Kang NK).
+        what = working_copy.subject(dm, dataset_id, need, "Sub-clustering")
+        try:
+            await dm.reserve(dataset_id, need, what=what, strict=True)
+        except DatasetMemoryError as exc:
+            if type(exc) is DatasetMemoryError:  # not a run's "wait for it"
+                raise exc.offering(sc_sub.SUBSET_ALTERNATIVE) from None
+            raise
+        release = working_copy.hold(dm, dataset_id, need, what)
 
         def _run():
             work = editable(adaptor)
@@ -296,6 +312,8 @@ async def subcluster_group(
             dm.evict(dataset_id)  # the cached copy may hold a column that was never saved
             logger.error("Sub-clustering failed for %s: %s", dataset_id, exc, exc_info=True)
             raise HTTPException(status_code=500, detail=f"Sub-clustering failed: {exc!s}")
+        finally:
+            release()
         if backed:
             await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:

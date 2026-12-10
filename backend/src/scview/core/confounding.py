@@ -22,7 +22,9 @@ genes). Such a column is crossed with the condition, so ``check`` lets it pass.
 A technology or protocol column whose values never meet across the sides (``aliased_columns``,
 QA round 11's PSC liver: 5' v1 normal, 5' v2 PSC) cannot be separated by any design: one
 warning, no covariate advice. ``technology_warnings`` is the one call for DE (cell-level and
-pseudobulk), composition, Milo and per-donor values.
+pseudobulk), composition, Milo and per-donor values. It also checks region / tissue columns
+(``region_warnings``, QA round 12: all ganglionic-eminence donors male, so female vs male
+called the GE genes male genes) with the same aliased and one-sided rules.
 Donor columns are not batches here: donors nested in conditions are the normal
 design, handled by the replicate guard and pseudobulk.
 
@@ -44,6 +46,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+
+from scview.core.replicates import _words as name_words
 
 logger = logging.getLogger(__name__)
 
@@ -279,14 +283,17 @@ MAX_VALUES_SHOWN = 3
 
 
 def aliased_columns(obs: pd.DataFrame, sides: dict[str, np.ndarray], *,
-                    skip: Sequence[str] = (), extra: Sequence[str] = ()) -> list[dict]:
+                    skip: Sequence[str] = (), extra: Sequence[str] = (),
+                    named: Sequence[str] | None = None,
+                    max_levels: int = ONE_SIDED_MAX_LEVELS) -> list[dict]:
     """Technology and protocol columns whose values line up with the sides exactly: every
     known value on one side only, every side with its own (QA round 11: on the PSC liver
     all normal donors are 10x 5' v1 with enzymatic dissociation, all PSC donors 5' v2 with
     added mechanical dissociation). No design can separate such a column from the sides:
     as a covariate it is refused (collinear), and leaving its samples out leaves one side.
     ``{"column", "values": {side: [values]}}``, a CELLxGENE ``*_ontology_term_id`` twin of
-    a listed column left out."""
+    a listed column left out. ``named``: the columns to look at instead of the technology and
+    protocol ones (``region_warnings``), with up to ``max_levels`` values."""
     labels = list(sides)
     if len(labels) < 2:
         return []
@@ -299,9 +306,10 @@ def aliased_columns(obs: pd.DataFrame, sides: dict[str, np.ndarray], *,
         return []
     sub = obs.loc[keep]
     side = pd.Series(side_of[keep], index=sub.index)
-    named = [str(c) for c in obs.columns if TECH_RE.search(str(c)) or PROTOCOL_RE.search(str(c))]
+    if named is None:
+        named = [str(c) for c in obs.columns if TECH_RE.search(str(c)) or PROTOCOL_RE.search(str(c))]
     # The technology leads the warning, then the protocol; a readable name before its term id.
-    named.sort(key=lambda c: (c.endswith("_ontology_term_id"), not TECH_RE.search(c)))
+    named = sorted(named, key=lambda c: (c.endswith("_ontology_term_id"), not TECH_RE.search(c)))
     out: list[dict] = []
     for col in dict.fromkeys([*extra, *named]):
         if col not in obs.columns or col in skip:
@@ -309,7 +317,7 @@ def aliased_columns(obs: pd.DataFrame, sides: dict[str, np.ndarray], *,
         v = sub[col].astype(str).where(sub[col].notna())
         v = v.where(~v.str.strip().str.lower().isin(_NO_VALUE))
         ok = v.notna()
-        if not 2 <= v[ok].nunique() <= ONE_SIDED_MAX_LEVELS:
+        if not 2 <= v[ok].nunique() <= max_levels:
             continue
         counts = pd.crosstab(v[ok], side[ok]).reindex(columns=labels, fill_value=0)
         sizes = counts.sum(axis=1)
@@ -350,19 +358,156 @@ def aliased_message(hits: list[dict], what: str = "de") -> str | None:
             "on each side can separate them.")
 
 
+# Where the cells were taken (QA round 12, a fetal brain atlas: every donor with ganglionic
+# eminence samples was male, so female vs male put the GE genes DLX2/DLX5/ASCL1 as "male").
+# Words of the name: CELLxGENE's tissue / tissue_type / tissue_general, a brain region or area,
+# a dissection, an anatomical or body site, an organ. Not Visium's in_tissue flag, not a column
+# named for the person (donor_region: where the donor lives, an attribute of the person, as
+# core/replicates.py is_attribute_column reads donor_* names).
+REGION_WORDS = frozenset(("tissue", "tissues", "region", "regions", "anatomical", "anatomic", "anatomy",
+                          "organ", "organs", "site", "dissection", "area", "subregion", "lobe"))
+_NOT_REGION_WORDS = frozenset(("in", "donor", "patient", "individual", "subject", "participant"))
+# A region column is chosen by name, so it may hold as many values as a batch (batch_columns):
+# a brain atlas' dissections are more than a technology's 8.
+REGION_MAX_LEVELS = 50
+
+
+def is_region_column(name: str) -> bool:
+    """An obs column named for where the cells were taken (REGION_WORDS), not a technology,
+    batch or protocol column (those have their own checks)."""
+    words = set(name_words(str(name)))
+    if not words & REGION_WORDS or words & _NOT_REGION_WORDS:
+        return False
+    return not (TECH_RE.search(str(name)) or BATCH_RE.search(str(name)) or PROTOCOL_RE.search(str(name)))
+
+
+def _side_of(obs: pd.DataFrame, sides: dict[str, np.ndarray]) -> np.ndarray:
+    side_of = np.full(len(obs), None, dtype=object)
+    for k in sides:
+        m = np.asarray(sides[k], bool) & pd.isna(side_of)
+        side_of[m] = k
+    return side_of
+
+
+def _is_compared(col: pd.Series, side_of: np.ndarray) -> bool:
+    """The column's values on the sides never meet (it is the compared column, or a copy)."""
+    keep = pd.notna(side_of) & col.notna().to_numpy()
+    if not keep.any():
+        return False
+    counts = pd.crosstab(col.astype(str).to_numpy()[keep], side_of[keep])
+    present = counts >= MIN_CELLS
+    return counts.shape[1] >= 2 and bool((present.sum(axis=1) <= 1).all())
+
+
+def _shown(vals: Sequence[str]) -> str:
+    vals = list(vals)
+    if len(vals) == 1:
+        return f"'{vals[0]}'"
+    head = vals[:MAX_VALUES_SHOWN] if len(vals) > MAX_VALUES_SHOWN else vals[:-1]
+    tail = f" and {len(vals) - MAX_VALUES_SHOWN} more" if len(vals) > MAX_VALUES_SHOWN else f" and '{vals[-1]}'"
+    return ", ".join(f"'{x}'" for x in head) + tail
+
+
+_REGION_DIFFERENCE = {"composition": "a difference in composition",
+                      "per_donor": "a difference between the donors' values"}
+
+
+def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
+                    sample_key: str | None = None, what: str = "de") -> list[str]:
+    """Region / tissue columns (``is_region_column``) that line up with the sides
+    (``aliased_columns``), or whose values on one side only hold at least ONE_SIDED_SHARE of
+    that side's cells (the levels of a column summed: an atlas may split one region three
+    ways). Only cells of a ``sample_key`` x region group on one side count there: a region
+    shared by both sides' cells within a sample (hepatocytes vs T cells of the same liver) is
+    biology, not a confound. No ``sample_key``: no check (the two cannot be told apart). Not
+    run when the compared column is itself a region (comparing regions)."""
+    labels = list(sides)
+    if len(labels) < 2 or not sample_key or sample_key not in obs.columns:
+        return []
+    side_of = _side_of(obs, sides)
+    if not pd.notna(side_of).any():
+        return []
+    if any(c in obs.columns and is_region_column(c) and _is_compared(obs[c], side_of) for c in skip):
+        return []
+    named = [str(c) for c in obs.columns if str(c) not in skip and str(c) != sample_key
+             and is_region_column(str(c))]
+    if not named:
+        return []
+    hits = aliased_columns(obs, sides, skip=[*skip, sample_key], named=named, max_levels=REGION_MAX_LEVELS)
+    differs = _REGION_DIFFERENCE.get(what, "a gene's difference")
+    versus = f"a {labels[0]} vs {labels[1]} one" if len(labels) == 2 else "one between the sides"
+    out: list[str] = []
+    if hits:
+        first = hits[0]
+        split = "; ".join(f"{_shown(vals)} only in {k}" for k, vals in first["values"].items())
+        others = [h["column"] for h in hits[1:]]
+        also = f", and so {'do' if len(others) > 1 else 'does'} {_shown(others)}" if others else ""
+        out.append(f"'{first['column']}' lines up with the compared groups ({split}){also}: "
+                   f"{differs} here may be a region or tissue difference, and this comparison "
+                   f"cannot separate the two; only data with each '{first['column']}' value on "
+                   "both sides can.")
+    keep = pd.notna(side_of)
+    sub = obs.loc[keep]
+    side = pd.Series(side_of[keep], index=sub.index)
+    sample = sub[sample_key].astype(str).where(sub[sample_key].notna())
+    side_sizes = side.value_counts().reindex(labels, fill_value=0)
+    done = {h["column"] for h in hits}
+    for col in sorted(named, key=lambda c: c.endswith("_ontology_term_id")):
+        if col in done or col.removesuffix("_ontology_term_id") in done:
+            continue
+        v = sub[col].astype(str).where(sub[col].notna())
+        v = v.where(~v.str.strip().str.lower().isin(_NO_VALUE))
+        ok = v.notna()
+        if not 2 <= v[ok].nunique() <= REGION_MAX_LEVELS:
+            continue
+        counts = pd.crosstab(v[ok], side[ok]).reindex(columns=labels, fill_value=0)
+        present = (counts >= MIN_CELLS) & (counts.div(counts.sum(axis=1), axis=0) >= MIN_SHARE)
+        if (present.sum(axis=0) == 0).any():
+            continue
+        n_sides = present.sum(axis=1)
+        if (n_sides[n_sides > 0] == 1).all():
+            continue  # aliased: said above, or not supported by a sample on one side
+        # A sample x region group counts on its side only when no other side holds MIN_CELLS of it.
+        ok_s = ok & sample.notna()
+        group = pd.crosstab([sample[ok_s], v[ok_s]], side[ok_s]).reindex(columns=labels, fill_value=0)
+        for k in labels:
+            levels = [str(lv) for lv in counts.index[(n_sides == 1).to_numpy() & present[k].to_numpy()]]
+            if not levels:
+                continue
+            own = group[(group.index.get_level_values(1).isin(levels))
+                        & ((group.drop(columns=k) < MIN_CELLS).all(axis=1))]
+            share = float(own[k].sum()) / max(float(side_sizes[k]), 1.0)
+            if share < ONE_SIDED_SHARE:
+                continue
+            levels = [lv for lv in levels if lv in set(own.index.get_level_values(1)[own[k] > 0])]
+            n_with = own.index.get_level_values(0)[own[k] > 0].nunique()
+            n_side = sample[(side == k) & sample.notna()].nunique()
+            word = "value" if len(levels) == 1 else "values"
+            out.append(
+                f"'{col}' {word} {_shown(levels)} {'is' if len(levels) == 1 else 'are'} only in {k} "
+                f"({share:.0%} of its cells, from {n_with} of its {n_side} '{sample_key}' values): "
+                f"{differs} between the sides may be a region or tissue difference "
+                f"({_shown(levels)} vs other '{col}'), not {versus}. To check, compare within one "
+                f"'{col}' value, or leave those cells out.")
+            done.add(col)
+    return out
+
+
 def technology_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
                         sample_key: str | None = None, extra: Sequence[str] = (),
                         what: str = "de", covariates: Sequence[str] = ()) -> list[str]:
     """The ONE technology check of a comparison (cell-level and pseudobulk DE, composition,
     per-donor values, Milo): the aliased columns first (``aliased_message``), then values
-    on one side only (``one_sided_levels``) of the other columns. ``covariates`` already
-    in the design are not warned about (they are adjusted for)."""
+    on one side only (``one_sided_levels``) of the other columns, then region / tissue
+    columns (``region_warnings``). ``covariates`` already in the design are not warned
+    about (they are adjusted for)."""
     skipped = [*skip, *covariates]
     hits = aliased_columns(obs, sides, skip=skipped, extra=extra)
     out = [m] if (m := aliased_message(hits, what)) else []
     done = {h["column"] for h in hits}
     out += [h["message"] for h in one_sided_levels(obs, sides, skip=skipped, sample_key=sample_key,
                                                    extra=extra, what=what) if h["column"] not in done]
+    out += region_warnings(obs, sides, skip=skipped, sample_key=sample_key, what=what)
     return out
 
 

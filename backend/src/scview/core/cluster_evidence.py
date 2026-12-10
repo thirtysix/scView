@@ -145,9 +145,12 @@ def markers_line(group: str, check: marker_randomness.RandomCheck | None, has_li
         return Line(kind="markers", fired=True, text=(
             f"Markers do not beat 9 of 10 random lists of {n} database genes: best p {p_text(best)} ({kind}), "
             f"while 1 in 10 random lists reach {p_text(cut)}."))
-    return Line(kind="markers", text=(
+    # Less than 10-fold past the bar (marker_randomness.weak_match, v0.97): said, as the annotator says it
+    weak = marker_randomness.weak_match(check, group) is not None
+    return Line(kind="markers", fired=weak, text=(
         f"Markers match {kind} at best p {p_text(best)}, which beats 9 of 10 random lists of {n} database "
-        f"genes (1 in 10 reach {p_text(cut)})."))
+        f"genes (1 in 10 reach {p_text(cut)})"
+        + (", but by less than 10-fold: a weak match." if weak else ".")))
 
 
 def qc_line(row: cluster_qc.ClusterQC, typical: dict[str, float]) -> Line:
@@ -421,6 +424,7 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
     from scview.core.pipeline import (
         CNV_NOTED,
         HIGH_MITO_RICH,
+        IMMATURE_MARKERS,
         LOW_QUALITY_LABEL,
         RANDOM_NOTED,
         RANDOM_RICH,
@@ -468,6 +472,12 @@ def decision_line(group: str, rec: dict | None, rules: dict[str, list[str]],
             return Line(kind="decision", text=(
                 "Damaged by cluster QC, but the marker databases were not available to read its type, so the AI "
                 f"was asked{f' and named it {named}' if named else ''} in {where}.")), None, True
+        immature = (src.get(IMMATURE_MARKERS) or {}).get(group) if isinstance(src.get(IMMATURE_MARKERS), dict) \
+            else None
+        if named and isinstance(immature, dict):
+            return Line(kind="decision", fired=True, text=(
+                f"The AI named it {named} in {where}, but its markers best match {immature.get('best_type')}, a "
+                f"progenitor or immature type, so '{rec['target']}_qualified' says so.")), None, True
         if named:
             return Line(kind="decision", text=f"The AI named it {named} in {where}."), None, True
         return None, None, False

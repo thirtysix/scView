@@ -250,6 +250,12 @@ def _rename_is_labels_only(adaptor, column: str, old: str, new: str) -> bool:
 
 MERGE_SAVE_EXTRA = 32 * preflight.MiB
 
+# What a merge (or a rename in a column with label qualifiers) can do instead when its read
+# does not fit: labels written alone read no matrix (QA round 12: a backed atlas was told only
+# to raise the memory limit to 28 GB). Said after ``more_memory_advice``'s "or".
+MERGE_ALTERNATIVE = ("label the cells in a user column instead, which reads no matrix (select them "
+                     "in Unified View, then Label selection…, or the MCP tool set_labels with a filter)")
+
 
 def _merge_markers_need(adaptor, column: str, old: str, new: str) -> int:
     """Memory a rename that merges two categories adds by working the column's markers out
@@ -303,7 +309,7 @@ async def rename_obs_category(
         # merge that reads a backed dataset in first (QA round 11: 5.6 GB of 6 for a 404).
         _check_rename(adaptor, column, body.old)
         light = _rename_is_labels_only(adaptor, column, body.old, new)
-        backed = await edit_room(dm, dataset_id, adaptor, labels_only=light)
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=light, alternative=MERGE_ALTERNATIVE)
 
         def _run() -> None:
             adata = editable(adaptor, labels_only=light)
@@ -349,7 +355,7 @@ async def rename_obs_category(
             logger.info("Marker genes for '%s' after a merge (%s): holding %.2f GB while they run",
                         column, dataset_id, need / 1024**3)
         what = working_copy.subject(dm, dataset_id, need, f"Marker genes for '{column}' after the merge")
-        async with working_copy.reading(dm, dataset_id, need, what) as read:
+        async with working_copy.reading(dm, dataset_id, need, what, alternative=MERGE_ALTERNATIVE) as read:
             try:
                 # Markers may be recomputed on a merge: seconds, so in a worker thread.
                 await read.run_with(held, _run)

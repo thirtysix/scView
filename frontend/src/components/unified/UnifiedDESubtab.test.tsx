@@ -355,6 +355,7 @@ describe("UnifiedDESubtab cell-level method", () => {
       n_selected: 100, n_rest: 100, label: "STIM", genes: [], method: "pseudobulk", replicate_key: "ind",
       n_samples_a: 3, n_samples_b: 3, design: "~cell_type + condition", counts_source: "X",
       covariates: ["cell_type"], covariate_notes: [],
+      numeric_readings: { age: { unit: "year", n_values: 1, rows: [{ value: "54-year-old stage", number: 54, n_samples: 6 }] } },
       replicate_warnings: ["Fewer than 3 donors on a side (STIM: 2): the variance between them rests on one or two people."],
     });
     useDESettingsStore.getState().update({ mode: "groups", test: "pseudobulk", replicateKey: "ind", splitBy: "stim",
@@ -370,6 +371,9 @@ describe("UnifiedDESubtab cell-level method", () => {
     expect(computeDECompare.mock.calls[0]![1]).toMatchObject({ method: "pseudobulk", covariates: ["cell_type"] });
     expect((await screen.findByTestId("de-replicate-caution")).textContent).toContain("Fewer than 3 donors");
     expect(screen.getByText(/design ~cell_type \+ condition/)).toBeTruthy();
+    // How a numeric covariate's text was read sits with the design.
+    expect(within(screen.getByTestId("de-numeric-readings")).getByText(
+      "age: 1 text value read as numbers (unit: year), fitted as one slope")).toBeTruthy();
   });
 
   it("says why no gene is significant, warns on a one-sided technology and explains huge fold changes", async () => {

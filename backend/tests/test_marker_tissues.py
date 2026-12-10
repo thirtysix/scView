@@ -104,9 +104,9 @@ def test_the_pipeline_passes_the_tissue_hint(installed, monkeypatch):
     seen = {}
     real = mdb.annotate
 
-    def spy(adata, groupby, species=None, db=None, tissue=""):
+    def spy(adata, groupby, species=None, db=None, tissue="", **kw):
         seen["tissue"] = tissue
-        return real(adata, groupby, species, db, tissue)
+        return real(adata, groupby, species, db, tissue, **kw)
 
     monkeypatch.setattr(mdb, "annotate", spy)
     a = _cells()

@@ -1522,7 +1522,9 @@ async def differential_expression(
         "refused when one varies within a sample or is confounded with the condition."))] = None,
     numeric_covariates: Annotated[list[str] | None, Field(max_length=4, description=(
         "Pseudobulk: covariates read as numbers, one slope each (an age; text such as "
-        "'54-year-old stage' is read as 54). Added to covariates."))] = None,
+        "'54-year-old stage' is read as 54, and text mixing units, weeks post-fertilization with "
+        "years, is refused). Added to covariates; numeric_readings lists the number each text "
+        "value was read as."))] = None,
     donor_key: Annotated[str | None, Field(description=(
         "Pseudobulk: the person column the replicate column's samples nest in, for the "
         "repeated-donor warning (default: detected)."))] = None,
@@ -1542,7 +1544,8 @@ async def differential_expression(
     (layer='protein'). Returns the result_id (for enrichment and
     get_result), counts significant at padj_max and |log2FC| >= lfc_min, the top up and down
     genes, and the route's warnings (confounding with batch, cell-type composition shift,
-    too few donors, transcriptome size); pseudobulk adds gene_filter (genes each filter dropped).
+    too few donors, transcriptome size); pseudobulk adds gene_filter (genes each filter dropped)
+    and numeric_readings (each text value of a numeric covariate and the number used).
     genes=[...] reports named genes whatever their result, or why untested. Across conditions
     prefer method='pseudobulk'."""
     asked = list(genes or [])  # `genes` is the route's rows below
@@ -1614,6 +1617,12 @@ async def differential_expression(
     }
     if not out.get("covariates"):
         out.pop("covariates", None)
+    if r.get("numeric_readings"):  # how each numeric covariate's text was read
+        out["numeric_readings"] = {
+            name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
+                   "columns": ["value", "number", "n_samples"],
+                   "rows": [[x["value"], num(x["number"]), x["n_samples"]] for x in nr.get("rows") or []]}
+            for name, nr in r["numeric_readings"].items()}
     if r.get("fold_change_note"):
         out["fold_change_note"] = r["fold_change_note"]
     sig_note = (r.get("significance") or {}).get("note")

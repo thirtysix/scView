@@ -6,6 +6,48 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-10
+
+Honest labels and refusals from QA round 12: annotation names the marker databases it could not use and qualifies
+weak or progenitor-marker labels, DE warns when a region column lines up with the compared groups, numeric
+covariates with mixed time units are refused, memory refusals name what works instead, and sub-clustering
+reserves memory for its own work.
+
+### Changed
+- Pseudobulk DE: a numeric covariate held as text whose values carry more than one time unit (weeks
+  post-fertilization next to years, months or days, as in CELLxGENE's development_stage) is now refused, with each
+  unit and an example value. Before, "15th week post-fertilization" and "15-year-old" were both fitted as 15 without
+  notice.
+- A DE comparison of sex itself (female vs male) no longer shows the "every difference here is also a sex
+  difference" warning.
+- A memory refusal for sub-clustering or a merging rename says what works instead: make a dataset of that group and
+  cluster it, or label the cells in a user column (no matrix read).
+- Sub-clustering a group that does not exist, and DE between groups with a value the column lacks, answer "'X' is
+  not a value of 'column'" with the closest values, before any memory check (they gave a memory refusal or
+  "X: 0 cells").
+- Marker-score annotation names any marker database it could not use, with the error, and says what the labels
+  rest on (also when it falls back to the built-in sets). In QA round 12 it ran on PanglaoDB alone with no word.
+
+### Added
+- AI annotation names any marker database its own checks (random-like and progenitor markers) could not use,
+  and says whether those checks ran on fewer sources or not at all.
+- A marker-score label whose markers beat random gene lists by less than 10-fold reads "(weak marker match)" in
+  `<column>_qualified`, and the run result says so; cluster evidence calls such a match weak.
+- An AI label of a mature type on a cluster whose markers best match a progenitor type is qualified, e.g.
+  "Astrocytes (radial glia markers)" (record `llm_immature_markers`). The prompt is unchanged.
+- DE between groups (pseudobulk and cell-level) shows in the header's running list, and closing the dataset
+  meanwhile names it.
+- DE (cell-level and pseudobulk), composition, Milo and per-donor values warn when a region or tissue column lines
+  up with the compared groups, naming the value, the side and how many donors hold it. In QA round 12 every
+  ganglionic-eminence donor was male, so female vs male reported the GE genes (DLX2, DLX5, ASCL1) as male genes.
+- Pseudobulk DE result (UI, API, MCP `differential_expression`): each numeric covariate read from text lists the
+  number used for every value and how many samples hold it.
+
+### Fixed
+- Sub-clustering reserves memory for its own work (variable genes, PCA, neighbour graph and the Leiden process on
+  the group's cells), not only for reading a backed dataset in. Before, a 620 MB backend was killed sub-clustering
+  646 NK cells of Kang; now it answers that it needs about 0.8 GB and offers a new dataset of the group.
+
 ## [0.96.0] - 2026-12-09
 
 Memory on datasets opened from disk: QA round 12's out-of-memory kill in pseudobulk DE, labels for more than

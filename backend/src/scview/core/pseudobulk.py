@@ -31,13 +31,16 @@ value per pseudobulk sample, and one that cannot be separated from the condition
 (every level on one side) is refused. Text, boolean and categorical columns, and
 numbers with at most ``MAX_NUMERIC_LEVELS`` distinct values, are factors; other
 numbers enter as one centred and scaled slope, as does a column named in
-``numeric_covariates`` (``numeric_values`` reads text such as "54-year-old stage" as 54). A covariate the paired design
-already holds (constant within each donor, as sex is) is left out with a note.
+``numeric_covariates`` (``read_numbers`` reads text such as "54-year-old stage" as 54, and refuses
+text whose values carry more than one time unit; the result's ``numeric_readings`` lists the
+number each text value was read as). A covariate the paired design already holds (constant
+within each donor, as sex is) is left out with a note.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import weakref
 from dataclasses import dataclass, field
@@ -81,6 +84,30 @@ MAX_COVARIATES = 4
 # A numeric covariate with at most this many distinct sample values is a factor
 # (batch 1/2/3 is not a slope); more, and it is one slope (age).
 MAX_NUMERIC_LEVELS = 5
+# Text values of a numeric covariate listed with the number each was read as (all of
+# CELLxGENE's human development stages fit).
+READING_ROWS = 60
+
+# The time unit of a numeric covariate's text (CELLxGENE development_stage: HsapDv, MmusDv).
+# Before birth and after it are separate scales: "15th week post-fertilization stage" and
+# "15-year-old stage" both hold 15. The first pattern that matches names a value's unit.
+_UNITS: tuple[tuple[str, re.Pattern], ...] = (
+    ("week post-fertilization", re.compile(
+        r"weeks?.{0,5}(post[- ]?(fertili[sz]ation|conception)|gestation)|gestational week|lmp week"
+        r"|\b(gw|pcw|wpc)\s?\d|\d\s?(gw|pcw|wpc)\b", re.I)),
+    ("day post-fertilization", re.compile(
+        r"embryonic day|days?.{0,5}post[- ]?(fertili[sz]ation|conception|coitum)|\b(dpf|dpc)\b"
+        r"|(?-i:\bE\d+(\.\d+)?\b)", re.I)),
+    ("hour post-fertilization", re.compile(r"hours?.{0,5}post[- ]?fertili[sz]ation|\bhpf\b", re.I)),
+    ("Carnegie stage", re.compile(r"carnegie", re.I)),
+    ("Theiler stage", re.compile(r"theiler", re.I)),
+    ("year", re.compile(r"year|\byrs?\b", re.I)),
+    ("month", re.compile(r"month|\bmo\b", re.I)),
+    ("week", re.compile(r"week|\bwks?\b", re.I)),
+    ("day", re.compile(r"\bdays?\b|(?-i:\bP\d+\b)", re.I)),
+    ("hour", re.compile(r"\bhours?\b|\bhrs?\b", re.I)),
+)
+NO_UNIT = "no unit"
 
 
 class PseudobulkError(ValueError):
@@ -107,6 +134,8 @@ class PseudobulkResult:
     ruv: dict | None = None
     covariates: list[str] = field(default_factory=list)  # in the design, as asked
     covariate_notes: list[str] = field(default_factory=list)  # left out, and why
+    # A numeric covariate read from text: its unit and each text value's number (numeric_reading).
+    numeric_readings: dict[str, dict] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)  # design cautions (repeated donors)
     # Genes left out and by which filter (``gene_filter``), and each asked gene's fate.
     gene_filter: dict | None = None
@@ -138,11 +167,18 @@ def _rank(M: np.ndarray) -> int:
     return int(np.linalg.matrix_rank(M)) if M.size else 0
 
 
-def numeric_values(values: pd.Series, name: str) -> pd.Series:
-    """A covariate column as numbers: numbers as they are, text by its first number
-    ("54-year-old stage" -> 54, CELLxGENE's development_stage); refuses a value with none."""
+def value_unit(text: str) -> str:
+    """The time unit of a covariate's text value ("54-year-old stage" -> year), or NO_UNIT."""
+    return next((unit for unit, pattern in _UNITS if pattern.search(text)), NO_UNIT)
+
+
+def read_numbers(values: pd.Series, name: str) -> tuple[pd.Series, str | None]:
+    """(a covariate column as numbers, the unit of its text): numbers as they are (unit None),
+    text by its first number ("54-year-old stage" -> 54, CELLxGENE's development_stage).
+    Refuses a value with no number, and text whose values carry more than one unit: its
+    numbers are then not on one scale (weeks after fertilization next to years of age)."""
     if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
-        return values.astype(np.float64)
+        return values.astype(np.float64), None
     text = values.astype(str).where(values.notna())
     got = text.str.extract(r"(-?\d+(?:\.\d+)?)", expand=False)
     bad = text.notna() & got.isna()
@@ -150,7 +186,55 @@ def numeric_values(values: pd.Series, name: str) -> pd.Series:
         raise PseudobulkError(
             f"Covariate '{name}' value '{text[bad].iloc[0]}' holds no number: a numeric covariate "
             "needs one in every value.")
-    return got.astype(np.float64)
+    units: dict[str, list[str]] = {}
+    for value in text.dropna().value_counts().index:  # most cells first: common examples
+        units.setdefault(value_unit(str(value)), []).append(str(value))
+    if len(units) > 1:
+        raise PseudobulkError(mixed_units_text(name, units))
+    return got.astype(np.float64), next(iter(units), NO_UNIT)
+
+
+def mixed_units_text(name: str, units: dict[str, list[str]]) -> str:
+    """Why a numeric covariate whose values carry several units is refused, and what to do."""
+    def first_number(v: str) -> str:
+        m = re.search(r"-?\d+(?:\.\d+)?", v)
+        return m.group(0) if m else "?"
+
+    order = sorted(units, key=lambda u: -len(units[u]))
+    found = "; ".join(f"{u} ({len(units[u])} value{'s' if len(units[u]) != 1 else ''}, such as "
+                      f"'{units[u][0]}')" for u in order)
+    # Two values of different units read as one number, when there are (QA round 12: "15th week
+    # post-fertilization" and "15-year-old" both 15); else the first value of the two commonest units.
+    same = next(((a, b) for i, u in enumerate(order) for w in order[i + 1:] for a in units[u] for b in units[w]
+                 if first_number(a) == first_number(b)), None)
+    if same:
+        read = f"Read as numbers, '{same[0]}' and '{same[1]}' are both {first_number(same[0])}. "
+    else:
+        a, b = units[order[0]][0], units[order[1]][0]
+        read = f"Read as numbers, '{a}' is {first_number(a)} and '{b}' is {first_number(b)}. "
+    return (f"Covariate '{name}' mixes units, so its numbers are not on one scale: {found}. " + read +
+            "Use a column in one unit, or group the values into bins in a new column (set_labels or "
+            "combine_columns) and pass that column in covariates, as a category.")
+
+
+def numeric_values(values: pd.Series, name: str) -> pd.Series:
+    """A covariate column as numbers (``read_numbers`` without the unit)."""
+    return read_numbers(values, name)[0]
+
+
+def numeric_reading(texts: np.ndarray, numbers: np.ndarray, unit: str | None) -> dict:
+    """How a text covariate was read: each text value the samples hold, the number used and
+    how many samples hold it, by number (the first ``READING_ROWS``), and the unit."""
+    frame = pd.DataFrame({"value": pd.Series(texts).astype(str), "number": numbers})
+    rows = (frame.groupby("value", sort=False)
+            .agg(number=("number", "first"), n_samples=("number", "size"))
+            .reset_index().sort_values(["number", "value"], kind="stable"))
+    return {
+        "unit": None if unit in (None, NO_UNIT) else unit,
+        "n_values": len(rows),
+        "rows": [{"value": str(v), "number": float(x), "n_samples": int(k)}
+                 for v, x, k in rows.head(READING_ROWS).itertuples(index=False)],
+    }
 
 
 def _covariate_design(cov: dict[str, np.ndarray], nuisance: np.ndarray, is_a: np.ndarray,
@@ -424,11 +508,17 @@ def pseudobulk_de(
     names = {"a": label_a, "b": label_b}
     sample_names = [f"{sample_donor[i]} ({names[sample_cond[i]]})" for i in range(len(samples))]
     cov_values = {}
+    cov_texts: dict[str, tuple[np.ndarray, str | None]] = {}  # numeric covariates read from text
     for name in (covariates.columns if covariates is not None else []):
         col = covariates[name].iloc[rows].reset_index(drop=True)
+        text, unit = None, None
         if numeric_covariates and name in numeric_covariates:
-            col = numeric_values(col, str(name))
+            text = col
+            col, unit = read_numbers(text, str(name))
         cov_values[str(name)] = _sample_values(col, codes, len(samples), str(name), sample_names)
+        if text is not None and unit is not None:
+            first = pd.DataFrame({"s": codes, "v": text.astype(str).to_numpy()}).drop_duplicates("s")
+            cov_texts[str(name)] = (first.set_index("s")["v"].reindex(range(len(samples))).to_numpy(), unit)
     dropped = [f"{sample_donor[i]} ({names[sample_cond[i]]}, {n_cells[i]} cells)"
                for i in np.flatnonzero(~ok)]
     n_a = int((ok & (sample_cond == "a")).sum())
@@ -449,6 +539,7 @@ def pseudobulk_de(
     P, sample_cond, sample_donor = P[ok], sample_cond[ok], sample_donor[ok]
     n_cells_kept = n_cells[ok]
     cov_values = {k: v[ok] for k, v in cov_values.items()}
+    cov_texts = {k: (t[ok], u) for k, (t, u) in cov_texts.items()}
     genes_idx = _filter_genes(P, min(n_a, n_b))
     if len(genes_idx) == 0:
         raise PseudobulkError(
@@ -551,6 +642,8 @@ def pseudobulk_de(
         ruv=ruv,
         covariates=cov_used,
         covariate_notes=cov_notes,
+        numeric_readings={n: numeric_reading(t, cov_values[n], u)
+                          for n, (t, u) in cov_texts.items() if n in cov_used},
     )
 
 

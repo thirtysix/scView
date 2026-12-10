@@ -178,7 +178,8 @@ def is_locked(dataset_id: str) -> bool:
     return lock is not None and lock.locked()
 
 
-async def edit_room(dm, dataset_id: str, adaptor, labels_only: bool = False) -> bool:
+async def edit_room(dm, dataset_id: str, adaptor, labels_only: bool = False,
+                    alternative: str = "") -> bool:
     """``working_copy.make_room`` before an obs / uns edit; whether the dataset is backed
     (the caller reloads it afterwards). Call it inside ``dataset_edit``: the room for the
     read-in is held until that edit ends. A large dataset is not read in: its tables are
@@ -188,14 +189,15 @@ async def edit_room(dm, dataset_id: str, adaptor, labels_only: bool = False) -> 
     obsp), so a backed dataset is NOT read in either: no room is asked for and none held,
     and requests beside the edit have nothing to wait for. ``editable`` takes the same
     flag; ``save_edit`` then copies the file and rewrites obs and the changed uns entries
-    (it needs ``uns_before``)."""
+    (it needs ``uns_before``). ``alternative``: what does the edit's work without reading
+    the dataset in, said in a 507 (``working_copy.make_room``)."""
     if getattr(adaptor, "is_large", False):
         return False
     if skips_read_in(adaptor, labels_only):
         return True
     from scview.core import working_copy
 
-    return await working_copy.make_room(dm, dataset_id, adaptor)
+    return await working_copy.make_room(dm, dataset_id, adaptor, alternative=alternative)
 
 
 def skips_read_in(adaptor, labels_only: bool) -> bool:

@@ -3087,7 +3087,7 @@ adata.obs.drop(columns=list(score_cols.values()), inplace=True)
     qualified = _qualified_mapping(ctx, target)
     if qualified:
         code += [
-            "# Marker qualifiers scView gave shared or mixture labels (core/label_qualifiers.py),",
+            "# Marker qualifiers and evidence notes scView gave the labels (core/label_qualifiers.py),",
             "# written in from the record.",
             f"qualified = {_lit(qualified)}",
             f"adata.obs[{_lit(target + '_qualified')}] = adata.obs[groupby].astype(str).map(",
