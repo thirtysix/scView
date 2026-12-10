@@ -109,6 +109,9 @@ async def test_subcluster_holds_its_estimate_while_it_runs(client, dataset_manag
     r = await client.post(f"{API}/datasets/{did}/clustering/subcluster", json={"column": "grp", "group": "a"})
     assert r.status_code in (200, 400), r.text  # the fixture's group may be too small: the hold came first
     assert (3 * GB, "Sub-clustering on big") in seen
+    from scview.core import working_copy
+
+    await asyncio.gather(*list(working_copy._releasing))  # a large hold ends after its give-back
     assert not dataset_manager._reads  # given back when the work ended
 
 
@@ -183,6 +186,11 @@ def test_missing_value_wording():
 
 async def test_close_during_pseudobulk_de_names_it(client, dataset_manager, tmp_data_dir, monkeypatch):
     _register_pb(Path(tmp_data_dir), "x", _cellxgene_like())
+    # Pseudobulk holds its read only under a memory limit (none: nothing is checked); a CI
+    # runner has none, so the close went through there.
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *a, **k: memory_budget.MemoryBudget(64 * GB, 1 * GB, True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: None)
     reached, gate = threading.Event(), threading.Event()
     real = pb.pseudobulk_de
 
