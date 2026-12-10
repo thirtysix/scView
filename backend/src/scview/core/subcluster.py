@@ -111,6 +111,50 @@ def check_request(adata: ad.AnnData, column: str, group: str,
     return mask
 
 
+# Memory of the group's own work beyond the open dataset (``need_bytes``): the group's values
+# (float32 copy, normalise, HVG's expm1 copy), the scaled HVG matrix (dense), the Leiden child
+# (= copy-number's, ``preflight.CNV_LEIDEN_*``) and the graph's compile while it is still to come
+# (``numba_warm.library_bytes``). Kang backed, 4 GB, 2 CPUs, anon rise with the read-in (221 MiB
+# said), warm / cold: 646 cells 308 / 381 MiB (said 412 warm), 1,353 377 / 399 (446), 4,225
+# 493 / 487 (585), 6,573 620 / 549 (698), 13,836 938 / 973 (1,046). The cold compile rose less
+# than ``library_bytes`` says (+650 MiB): over in a fresh backend only (research/v097/subcluster).
+NEED_BYTES_PER_VALUE = 24
+NEED_BYTES_PER_CELL_GENE = 20
+NEED_FIXED = 100 * 1024**2
+
+
+def _stored_values(X) -> int:
+    """Stored values of a matrix in memory, on disk (a backed dataset) or dense."""
+    import scipy.sparse as sp
+
+    if sp.issparse(X):
+        return int(X.nnz)
+    if hasattr(X, "group"):  # a sparse matrix on disk
+        return int(X.group["data"].shape[0])
+    return int(np.prod(X.shape))
+
+
+def need_bytes(adata: ad.AnnData, n_cells: int) -> int:
+    """Estimated peak of sub-clustering a group of ``n_cells`` beyond the dataset in memory
+    (the read-in of a backed dataset is ``edit_room``'s). Reads no matrix: the group's stored
+    values are its share of the source's (``_log_expression`` picks the same source)."""
+    from scview.core import numba_warm, preflight
+
+    if "counts" in adata.layers:
+        X = adata.layers["counts"]
+    elif adata.raw is not None:
+        X = adata.raw.X
+    else:
+        X = adata.X
+    n_all, n_genes = (int(x) for x in X.shape)
+    values = _stored_values(X) * n_cells / max(1, n_all)
+    hvg = min(N_TOP_GENES, n_genes)
+    leiden_child = preflight.CNV_LEIDEN_FIXED + n_cells * preflight.CNV_LEIDEN_PER_CELL
+    work = max(values * NEED_BYTES_PER_VALUE, n_cells * hvg * NEED_BYTES_PER_CELL_GENE + leiden_child)
+    search = "euclidean" if n_cells >= numba_warm.SEARCH_MIN_CELLS else None  # exact below it
+    return int(work + numba_warm.library_bytes(search) + NEED_FIXED)
+
+
 def subcluster(
     adata: ad.AnnData,
     column: str,

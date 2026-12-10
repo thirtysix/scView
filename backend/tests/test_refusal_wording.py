@@ -76,6 +76,42 @@ async def test_the_merge_s_markers_507_offers_labels_too(client, dataset_manager
     assert "or label the cells in a user column instead" in r.json()["detail"]
 
 
+async def test_subcluster_reserves_the_group_s_own_work(client, dataset_manager, monkeypatch):
+    """In memory there is no read-in: the group's HVG / PCA / graph / Leiden child is what
+    cannot fit (before v0.97 it was reserved nowhere: a 620 MB backend OOM-killed on Kang NK)."""
+    from scview.core import subcluster
+
+    did = _register(Path(dataset_manager.data_dir))
+    _too_big(monkeypatch)
+    monkeypatch.setattr(subcluster, "need_bytes", lambda adata, n: 100 * GB)
+    r = await client.post(f"{API}/datasets/{did}/clustering/subcluster", json={"column": "grp", "group": "a"})
+    assert r.status_code == 507, r.text
+    detail = r.json()["detail"]
+    assert detail.startswith("Sub-clustering on ") and "make a dataset of that group first" in detail
+
+
+async def test_subcluster_holds_its_estimate_while_it_runs(client, dataset_manager, monkeypatch):
+    from scview.core import subcluster
+
+    did = _register(Path(dataset_manager.data_dir))
+    monkeypatch.setattr(memory_budget, "read_budget",
+                        lambda *a, **k: memory_budget.MemoryBudget(64 * GB, 1 * GB, True, "container limit"))
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: None)
+    monkeypatch.setattr(subcluster, "need_bytes", lambda adata, n: 3 * GB)
+    seen = []
+    real = subcluster.subcluster
+
+    def spy(*a, **k):
+        seen.extend((r.need, r.label) for r in dataset_manager._reads.values())
+        return real(*a, **k)
+
+    monkeypatch.setattr(subcluster, "subcluster", spy)
+    r = await client.post(f"{API}/datasets/{did}/clustering/subcluster", json={"column": "grp", "group": "a"})
+    assert r.status_code in (200, 400), r.text  # the fixture's group may be too small: the hold came first
+    assert (3 * GB, "Sub-clustering on big") in seen
+    assert not dataset_manager._reads  # given back when the work ended
+
+
 async def test_the_alternative_keeps_the_refusal_and_skips_a_run_s_wait(monkeypatch):
     from scview.core import working_copy
     from scview.core.dataset_manager import DatasetMemoryError, RunMemoryError

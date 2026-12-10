@@ -39,6 +39,11 @@ All notable changes to scView are documented here. The format is based on
 - Pseudobulk DE result (UI, API, MCP `differential_expression`): each numeric covariate read from text lists the
   number used for every value and how many samples hold it.
 
+### Fixed
+- Sub-clustering reserves memory for its own work (variable genes, PCA, neighbour graph and the Leiden process on
+  the group's cells), not only for reading a backed dataset in. Before, a 620 MB backend was killed sub-clustering
+  646 NK cells of Kang; now it answers that it needs about 0.8 GB and offers a new dataset of the group.
+
 ## [0.96.0] - 2026-12-09
 
 Memory on datasets opened from disk: QA round 12's out-of-memory kill in pseudobulk DE, labels for more than
