@@ -6,21 +6,25 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.97.0] - 2026-12-10
+
+Honest labels and refusals from QA round 12: annotation names the marker databases it could not use and qualifies
+weak or progenitor-marker labels, DE warns when a region column lines up with the compared groups, numeric
+covariates with mixed time units are refused, memory refusals name what works instead, and sub-clustering
+reserves memory for its own work.
+
 ### Changed
 - Pseudobulk DE: a numeric covariate held as text whose values carry more than one time unit (weeks
   post-fertilization next to years, months or days, as in CELLxGENE's development_stage) is now refused, with each
   unit and an example value. Before, "15th week post-fertilization" and "15-year-old" were both fitted as 15 without
   notice.
-
 - A DE comparison of sex itself (female vs male) no longer shows the "every difference here is also a sex
   difference" warning.
-
 - A memory refusal for sub-clustering or a merging rename says what works instead: make a dataset of that group and
   cluster it, or label the cells in a user column (no matrix read).
 - Sub-clustering a group that does not exist, and DE between groups with a value the column lacks, answer "'X' is
   not a value of 'column'" with the closest values, before any memory check (they gave a memory refusal or
   "X: 0 cells").
-
 - Marker-score annotation names any marker database it could not use, with the error, and says what the labels
   rest on (also when it falls back to the built-in sets). In QA round 12 it ran on PanglaoDB alone with no word.
 
