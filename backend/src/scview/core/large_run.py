@@ -271,6 +271,10 @@ PLAN_LIBRARY_KEYS = ("scalefactors",)
 # read, 359 at the peak (choosing the channels, the sample columns compared as text, took
 # 128 over the tables); this gives 388, and 129 for the choice alone.
 PLAN_LIGHT_FACTOR = 1.5
+# Tables this small are read for the plan whether or not the budget has room for them (the
+# working reserve is there for work of this size; about 100,000 cells x 40 columns). Larger
+# ones are not, and the plan is then the rule for a header alone.
+PLAN_SMALL_BYTES = 64 * 1024**2
 
 
 def read_plan_light(path: str | Path) -> ad.AnnData:
@@ -651,8 +655,9 @@ def doublet_plan_on_disk(path: str | Path, params=None, light: ad.AnnData | None
     this file: its tables are in memory already), then the sample rows. The tables (their
     read, and the choice of channels on them) and the count are each held while they last
     (``preflight.plan_room`` in a preflight, else the budget alone); with no room for the
-    count the plan has the channels alone, with none for the tables every cell as one
-    channel, and says so (``no_room``; not kept, so asked again next time)."""
+    count the plan has the channels alone, with none to read tables over
+    ``PLAN_SMALL_BYTES`` every cell as one channel (the rule for a file's header alone),
+    and says so (``no_room``; not kept, so asked again next time)."""
     from scview.core import preflight
 
     params = params if params is not None else PipelineParams()
@@ -688,9 +693,16 @@ def _lean_doublet_plan(p: Path, params, light: ad.AnnData | None):
     try:
         need, n_cells = plan_light_bytes(p, read=light is None)
         held = room(need)
-        if held is None:
+        if held is None and light is None and need > PLAN_SMALL_BYTES:
             return preflight.DoubletPlan([n_cells], no_room=True) if n_cells else None
-        release = held
+        if held is None:
+            # Tables that are in memory already (nothing is read; ``preflight.doublet_plan``
+            # does the same on a dataset in memory), or small ones: the channels are chosen
+            # all the same, the genes not counted. Every cell as one channel put QA round
+            # 13's atlas at 194 GB for a step that takes 2.7, so it is the last resort.
+            room = lambda need: None  # noqa: E731
+        else:
+            release = held
         if light is None:
             light = read_plan_light(p)
         try:

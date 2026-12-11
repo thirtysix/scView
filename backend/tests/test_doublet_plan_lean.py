@@ -321,15 +321,24 @@ def test_without_room_the_plan_is_rough_says_so_and_reads_nothing(tmp_path, monk
     backed = ad.read_h5ad(path, backed="r")
     request.addfinalizer(backed.file.close)
 
-    # No room for the cell table: every cell as one channel, nothing read.
+    # No room for a large cell table: every cell as one channel, nothing read.
+    tables = large_run.plan_light_bytes(path)[0]
+    monkeypatch.setattr(large_run, "PLAN_SMALL_BYTES", tables - 1)
     asked, released = _rooms(monkeypatch, fits=lambda need: False)
     read = _spy_reads(monkeypatch)
     plan = large_run.doublet_plan_on_disk(path, params)
     assert (plan.channels, plan.costed, plan.no_room) == ([sum(SIZES)], None, True)
     assert len(asked) == 1 and not released and not read
 
+    # A small one is read all the same, for the channels alone (the genes are not counted).
+    monkeypatch.setattr(large_run, "PLAN_SMALL_BYTES", tables)
+    asked, released = _rooms(monkeypatch, fits=lambda need: False)
+    plan = large_run.doublet_plan_on_disk(path, params)
+    assert (sorted(plan.channels), plan.costed, plan.no_room) == (sorted(SIZES), None, True)
+    assert asked == [tables] and not released and "/obs" in read
+    monkeypatch.setattr(large_run, "PLAN_SMALL_BYTES", tables - 1)
+
     # Room for the table, none for the count: the channels alone.
-    tables = large_run.plan_light_bytes(path)[0]
     asked, released = _rooms(monkeypatch, fits=lambda need: need == tables)
     plan = large_run.doublet_plan_on_disk(path, params)
     assert (sorted(plan.channels), plan.costed, plan.no_room) == (sorted(SIZES), None, True)
@@ -342,6 +351,13 @@ def test_without_room_the_plan_is_rough_says_so_and_reads_nothing(tmp_path, monk
     plan = large_run.doublet_plan_on_disk(path, params, light=backed)
     assert (sorted(plan.channels), plan.costed, plan.no_room) == (sorted(SIZES), None, True)
     assert len(asked) == 2 and released == [choice] and not read
+
+    # No room even for that choice: the channels all the same (nothing is read for them).
+    asked, released = _rooms(monkeypatch, fits=lambda need: False)
+    plan = large_run.doublet_plan_on_disk(path, params, light=backed)
+    assert (sorted(plan.channels), plan.costed, plan.no_room) == (sorted(SIZES), None, True)
+    assert asked == [choice] and not released and not read
+    assert not large_run._DISK_PLANS  # a rough plan is not kept: counted next time
 
     # Not kept: with room again the genes are counted.
     _rooms(monkeypatch)
@@ -418,6 +434,7 @@ async def test_a_preflight_without_room_answers_with_a_note_never_a_507(
     a = _atlas("raw")
     _register(dataset_manager.data_dir, "d", a)
     monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    monkeypatch.setattr(large_run, "PLAN_SMALL_BYTES", 0)  # as an atlas's cell table
     if opened:
         assert (await dataset_manager.get_or_load_dataset("d")).adata.isbacked
     _budget(monkeypatch, limit=16, used=15.9)
@@ -427,7 +444,10 @@ async def test_a_preflight_without_room_answers_with_a_note_never_a_507(
     assert r.status_code == 200, r.text
     out = r.json()
     notes = out.get("in_memory_estimate", out)["verdict"]["notes"] + out["verdict"]["notes"]
-    assert preflight.NO_ROOM_NOTE + preflight.NO_ROOM_ONE_CHANNEL in notes
-    assert (plans[0].channels, plans[0].costed, plans[0].no_room) == ([a.n_obs], None, True)
+    # Not open: every cell as one channel (its cell table is not read). Open: its own
+    # channels, chosen on the cell table it holds; the variable genes counted in neither.
+    assert preflight.NO_ROOM_NOTE + ("" if opened else preflight.NO_ROOM_ONE_CHANNEL) in notes
+    assert (sorted(plans[0].channels), plans[0].costed, plans[0].no_room) == (
+        sorted(SIZES) if opened else [a.n_obs], None, True)
     assert not {"/obs", "/uns", "/obsm"} & set(read)
     assert any(s["step"] == "doublet_detection" for s in out.get("in_memory_estimate", out)["steps"])
