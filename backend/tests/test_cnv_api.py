@@ -172,3 +172,37 @@ async def test_the_card_shows_the_estimate_the_run_reserves(client, dataset_mana
     start = _events(r.text)[0][1]
     assert asked == [est["need_bytes"]]
     assert est["n_windows"] == start["n_windows"] and est["n_genes"] == start["n_genes"]
+
+
+async def test_a_long_clustering_part_keeps_reporting(client, dataset_manager, monkeypatch):
+    """QA round 12: the stream sent nothing for 400 s while the profiles were clustered. While a
+    part runs, its progress event is sent again with the time so far, and watchdog warnings are
+    sent when they are made, not when the part ends."""
+    import time
+
+    from scview.api.v1 import cnv as cnv_api
+    from scview.core import leiden
+
+    real = leiden.labels
+
+    def slow(*args, **kwargs):
+        time.sleep(0.6)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(leiden, "labels", slow)
+    monkeypatch.setattr(cnv_api, "TICK_SECONDS", 0.1)
+    did = _register(dataset_manager, _tumour(), "cnp")
+    r = await _run(client, did)
+    assert r.status_code == 200, r.text
+    events = _events(r.text)
+    assert [e for e, _ in events][-2:] == ["result", "complete"]
+    progress = [d for e, d in events if e == "progress"]
+    parts = [d.get("part") for d in progress if d["stage"] == "clusters"]
+    assert [p for i, p in enumerate(parts) if i == 0 or parts[i - 1] != p] == ["pca", "neighbours", "leiden"]
+    waiting = [d for d in progress if d.get("part") == "leiden"]
+    assert len(waiting) >= 3  # the part's own event, then one per tick while it ran
+    secs = [d["elapsed_s"] for d in waiting]
+    assert secs == sorted(secs) and secs[-1] - secs[0] >= 0.3
+    assert all((d["part_index"], d["parts"], d["done"]) == (3, 3, d["total"]) for d in waiting)
+    all_secs = [d["elapsed_s"] for d in progress]
+    assert all_secs == sorted(all_secs)  # a repeated event never runs behind the one after it

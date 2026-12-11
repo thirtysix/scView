@@ -12,6 +12,11 @@ cells x windows result, so the dataset stays open to other requests meanwhile;
 only the final save holds the dataset's edit lock. A client that goes away (the
 Cancel button) stops the run after the block it is on, or ends the Leiden child,
 and nothing is saved.
+
+While one step of the run works (a part of the clustering takes minutes on a large
+dataset and cannot report from inside), the stream repeats its ``progress`` event
+every ``TICK_SECONDS`` with the time so far, and sends the watchdog's warnings as
+they are made. QA round 12: 400 s with one line, "clusters ... 8.8 s".
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _DONE = object()
+TICK_SECONDS = 10.0  # while a step works: its progress event again, and any watchdog warning
 _running: set[str] = set()  # datasets with a run streaming: one at a time each
 
 _WHAT = "Copy-number inference"
@@ -167,9 +173,11 @@ async def run_cnv(
     dm: DatasetManager = Depends(get_dataset_manager),
 ):
     """Infer copy number and stream it. Events: ``start`` (genes, windows, the
-    reference, the estimate), ``progress`` after each block of cells, ``watchdog``
-    memory warnings, ``result`` (the saved summary), then ``complete``, or
-    ``error``. Saved only when the run reaches its end."""
+    reference, the estimate), ``progress`` after each block of cells and before each
+    part of the clustering (``stage`` clusters, ``part`` pca | neighbours | leiden,
+    ``part_index`` of ``parts``; repeated with the time so far while it works),
+    ``watchdog`` memory warnings, ``result`` (the saved summary), then ``complete``,
+    or ``error``. Saved only when the run reaches its end."""
     adaptor = await _adaptor(dm, dataset_id)
     large_mode.check(adaptor, _WHAT, _WHY)
     if dataset_id in _running:
@@ -208,6 +216,9 @@ async def run_cnv(
         sent = 0
         gen = cnv.iter_cnv(plan, stop=stop.is_set)
         pending: asyncio.Future | None = None
+        loop = asyncio.get_running_loop()
+        last: dict[str, Any] | None = None  # the progress event of the step now working
+        last_at = 0.0
 
         def step_next():
             # The Leiden child registers with the control, so Cancel ends it.
@@ -234,14 +245,22 @@ async def run_cnv(
                 "estimate_seconds": cnv.estimate_seconds(plan.n_cells, len(plan.genes), n_windows),
             })
             while True:
-                # Each block runs in a worker thread. Shielded, so a client going away
-                # cancels this wait, not the thread's future, whose callback closes the run.
+                # Each block runs in a worker thread. ``asyncio.wait`` leaves the thread's
+                # future alone when a client going away cancels this wait; its callback
+                # closes the run.
                 pending = asyncio.ensure_future(asyncio.to_thread(step_next))
-                item = await asyncio.shield(pending)
+                while True:
+                    done, _ = await asyncio.wait({pending}, timeout=TICK_SECONDS)
+                    for warning in watchdog.events[sent:]:
+                        yield _sse("watchdog", warning)
+                    sent = len(watchdog.events)
+                    if done:
+                        break
+                    if last is not None:  # still working: the same event, with the time so far
+                        so_far = last["elapsed_s"] + max(0.0, loop.time() - last_at - 0.1)
+                        yield _sse("progress", {**last, "elapsed_s": round(so_far, 1)})
+                item = pending.result()
                 pending = None
-                for warning in watchdog.events[sent:]:
-                    yield _sse("watchdog", warning)
-                sent = len(watchdog.events)
                 if item is _DONE:
                     break
                 if item["type"] == "result":
@@ -257,7 +276,10 @@ async def run_cnv(
                                          body.tumour)
                     yield _sse("result", {**result, "resources": resources})
                 else:
-                    yield _sse(item["type"], {k: v for k, v in item.items() if k != "type"})
+                    data = {k: v for k, v in item.items() if k != "type"}
+                    if item["type"] == "progress":
+                        last, last_at = data, loop.time()
+                    yield _sse(item["type"], data)
             yield _sse("complete", {})
         except cnv.CnvCancelled:
             return

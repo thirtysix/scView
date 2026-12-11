@@ -59,6 +59,9 @@ def _busy(dataset_id: str, kind: str) -> None:
 
 # --- copy number --------------------------------------------------------------------------------
 
+_CNV_PARTS = {"pca": "PCA of the profiles", "neighbours": "neighbour graph", "leiden": "Leiden"}
+
+
 def _cnv_reply(r: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any]:
     """The saved result: the per-group score boxes and the CNV clusters as tables (gains and
     losses named), every other field of the route compact; the chromosome spans (for drawing) left out."""
@@ -142,6 +145,11 @@ async def cnv(
     n = clamp(limit)
 
     def progress(event: str, data: Any) -> str | None:
+        if event == "progress" and isinstance(data, dict) and data.get("part"):
+            # the long stage: which part of the clustering, and the time so far (the route
+            # sends the event again while the part works)
+            return (f"clusters: {_CNV_PARTS.get(data['part'], data['part'])} (part {data.get('part_index')} of "
+                    f"{data.get('parts')}), {data.get('total')} cells, {num(data.get('elapsed_s'))} s so far")
         if event == "progress" and isinstance(data, dict) and data.get("total"):
             return (f"{data.get('stage')}: {data.get('done')} of {data.get('total')} cells, "
                     f"{num(data.get('elapsed_s'))} s")

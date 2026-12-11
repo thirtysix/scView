@@ -542,8 +542,14 @@ class CnvResult:
 def iter_cnv(p: CnvPlan, stop: Callable[[], bool] = lambda: False,
              chunk: int = CHUNK) -> Iterator[dict[str, Any]]:
     """Run the method; yields ``progress`` dicts, then ``{"type": "result",
-    "result": CnvResult}``. ``stop`` is checked between blocks: when it says so,
-    CnvCancelled is raised and nothing is kept."""
+    "result": CnvResult}``. ``stop`` is checked between blocks and between the parts of the
+    clustering: when it says so, CnvCancelled is raised and nothing is kept.
+
+    A progress dict is sent BEFORE the work it names: ``stage`` "reference" (once), "windows"
+    (after each block of cells, ``done`` of ``total``), then "clusters" once per part of the
+    clustering (``part`` of ``CLUSTER_PARTS``, ``part_index`` of ``parts``). The clustering is the
+    long stage and no part of it can report from inside (QA round 12: 400 of 420 s on 68,297
+    cells, behind one event), so the route repeats a part's event with the time so far."""
     t0 = time.monotonic()
     cols = p.genes["col"].to_numpy()
     n = p.n_cells
@@ -575,11 +581,16 @@ def iter_cnv(p: CnvPlan, stop: Callable[[], bool] = lambda: False,
             blk[np.abs(blk) < cut] = 0
     score = np.concatenate([np.abs(X[s:s + chunk]).mean(axis=1) for s in range(0, n, chunk)]
                            ).astype(np.float32)
-    yield {"type": "progress", "stage": "clusters", "done": n, "total": n,
-           "elapsed_s": round(time.monotonic() - t0, 1)}
-    if stop():
-        raise CnvCancelled()
-    labels = cluster(X)
+    labels = None
+    for item in iter_cluster(X):
+        if not isinstance(item, str):
+            labels = item
+            break
+        yield {"type": "progress", "stage": "clusters", "part": item,
+               "part_index": CLUSTER_PARTS.index(item) + 1, "parts": len(CLUSTER_PARTS),
+               "done": n, "total": n, "elapsed_s": round(time.monotonic() - t0, 1)}
+        if stop():
+            raise CnvCancelled()
     yield {"type": "result", "result": CnvResult(X=X, score=score, labels=labels, noise_sd=sd, cut=cut,
                                                  seconds=time.monotonic() - t0)}
 
@@ -592,10 +603,15 @@ def run(p: CnvPlan, chunk: int = CHUNK) -> CnvResult:
     raise CnvError("The run ended without a result.")  # pragma: no cover
 
 
-def cluster(X: np.ndarray, n_pcs: int = N_PCS, n_neighbors: int = N_NEIGHBORS,
-            resolution: float = RESOLUTION) -> pd.Categorical:
-    """CNV clusters as infercnvpy makes them: PCA without centring (arpack), a
-    15-neighbour graph, Leiden (in a child process, core/leiden.py)."""
+CLUSTER_PARTS = ("pca", "neighbours", "leiden")  # the clustering's parts, in order
+
+
+def iter_cluster(X: np.ndarray, n_pcs: int = N_PCS, n_neighbors: int = N_NEIGHBORS,
+                 resolution: float = RESOLUTION) -> Iterator[str | pd.Categorical]:
+    """CNV clusters as infercnvpy makes them, part by part: PCA without centring (arpack), a
+    15-neighbour graph, Leiden (in a child process, core/leiden.py). Yields each part's name
+    (``CLUSTER_PARTS``) before it runs, then the labels; no part when there is nothing to
+    cluster (one cluster)."""
     import anndata as ad
     import scanpy as sc
 
@@ -603,13 +619,26 @@ def cluster(X: np.ndarray, n_pcs: int = N_PCS, n_neighbors: int = N_NEIGHBORS,
 
     n, m = X.shape
     if n < 3 or m < 2 or not np.any(X):
-        return pd.Categorical(["0"] * n, categories=["0"])
+        yield pd.Categorical(["0"] * n, categories=["0"])
+        return
+    yield "pca"
     # Sparse float64, the matrix infercnvpy hands to the same scanpy calls.
     tmp = ad.AnnData(X=sp.csr_matrix(X, dtype=np.float64))
     k = max(1, min(n_pcs, m - 1, n - 1))
     sc.tl.pca(tmp, n_comps=k, svd_solver="arpack", zero_center=False, random_state=SEED)
+    yield "neighbours"
     sc.pp.neighbors(tmp, n_neighbors=min(n_neighbors, n - 1), use_rep="X_pca", random_state=SEED)
-    return leiden.labels(tmp.obsp["connectivities"], resolution, random_state=SEED)
+    yield "leiden"
+    yield leiden.labels(tmp.obsp["connectivities"], resolution, random_state=SEED)
+
+
+def cluster(X: np.ndarray, n_pcs: int = N_PCS, n_neighbors: int = N_NEIGHBORS,
+            resolution: float = RESOLUTION) -> pd.Categorical:
+    """``iter_cluster`` to its end: the labels."""
+    for item in iter_cluster(X, n_pcs, n_neighbors, resolution):
+        if not isinstance(item, str):
+            return item
+    raise CnvError("The clustering ended without labels.")  # pragma: no cover
 
 
 # ---------------------------------------------------------------------------

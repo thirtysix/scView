@@ -261,6 +261,42 @@ def test_mouse_genome_is_picked_from_the_symbols():
 # ---------------------------------------------------------------------------
 
 
+def test_the_clustering_reports_each_of_its_parts(tumour_run):
+    """QA round 12: a 68,297-cell run said "clusters: 68297 of 68297 cells, 8.8 s" for 400 s: the
+    one event before PCA + neighbour graph + Leiden. Each part now reports before it runs."""
+    a, p, r = tumour_run
+    events = list(cnv.iter_cnv(p))
+    progress = [e for e in events if e["type"] == "progress"]
+    stages = [e["stage"] for e in progress]
+    assert stages[0] == "reference" and "windows" in stages
+    parts = [e for e in progress if e["stage"] == "clusters"]
+    assert [(e["part"], e["part_index"], e["parts"]) for e in parts] == [
+        ("pca", 1, 3), ("neighbours", 2, 3), ("leiden", 3, 3)]
+    assert all(e["done"] == e["total"] == p.n_cells for e in parts)
+    assert [e["elapsed_s"] for e in progress] == sorted(e["elapsed_s"] for e in progress)
+    assert not any("part" in e for e in progress if e["stage"] != "clusters")
+    # the parts are the same clustering: the labels of the one-call run
+    assert list(events[-1]["result"].labels) == list(r.labels)
+    X = events[-1]["result"].X
+    steps = list(cnv.iter_cluster(X))
+    assert steps[:-1] == list(cnv.CLUSTER_PARTS) and list(steps[-1]) == list(cnv.cluster(X)) == list(r.labels)
+    # nothing to cluster: no part runs, one cluster
+    assert [list(x) for x in cnv.iter_cluster(np.zeros((5, 4), dtype=np.float32))] == [["0"] * 5]
+
+
+def test_a_stop_between_the_clustering_parts_ends_the_run(tumour_run):
+    _, p, _ = tumour_run
+    seen = []
+
+    def stop():
+        return bool(seen) and seen[-1].get("part") == "neighbours"
+
+    with pytest.raises(cnv.CnvCancelled):
+        for e in cnv.iter_cnv(p, stop=stop):
+            seen.append(e)
+    assert seen[-1]["part"] == "neighbours" and not any(e["type"] == "result" for e in seen)
+
+
 @pytest.fixture(scope="module")
 def saved(tumour_run):
     a0, p, r = tumour_run

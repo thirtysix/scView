@@ -141,7 +141,12 @@ export interface CnvProgress {
   stage: "reference" | "windows" | "clusters";
   done: number;
   total: number;
+  /** Seconds since the run began; the event comes again with a later value while a part works. */
   elapsed_s: number;
+  /** Clustering only (v0.99): the part now working, `part_index` of `parts`. */
+  part?: "pca" | "neighbours" | "leiden";
+  part_index?: number;
+  parts?: number;
 }
 
 export interface CnvRunBody {
