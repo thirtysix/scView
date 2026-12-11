@@ -6,6 +6,62 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Opening Data Assessment on a dataset opened from disk no longer reads the whole file a second time for the
+  doublet estimate. On a 647,000-cell atlas that read took 7.3 GB that nothing had reserved, and beside a small
+  run it stopped a 16 GB server (QA round 13). The estimate now reads the cell table and sample rows, holds what it
+  reads and gives the same numbers (page open 8.3 -> 1.3 GB).
+- Large `uns` entries scView has no use for (100 MB or more: a stored neighbour search forest, matrices kept in
+  `uns`) are no longer read at open or copied into its working copy. On that atlas idle memory after open fell
+  from 7.5 to 0.8 GB, open from 25-33 s to 2-5 s and a label edit from 65-114 s to 13-38 s (working copy 7.1 ->
+  4.4 GB). The original upload is never changed. History, the download menu, `GET /datasets/{id}`, MCP
+  `get_dataset` and the replay script name each entry left out and its size; `SCVIEW_UNS_LEAVE_OUT_MB` sets the
+  size (0 reads everything). Memory estimates before opening a dataset no longer count those entries.
+- The donor/sample column is chosen by one rule everywhere. A 2-value `Resample` flag was taken for the donors of
+  a 120-donor atlas (QC by sample, the one-donor cluster flag, sample PCA, deconvolution, sex and library checks):
+  re-sample flags are never samples, a column with fewer than 3 values loses to one with more, and a display
+  limit no longer changes which column is picked.
+- Sample-level QC no longer names a many-valued id column as what a PC follows: the driver is the covariate with
+  the smallest p, columns with a value per two profiles are never drivers, and covariates nearly as good are
+  listed beside it.
+- Sub-clustering reserves what it uses: the group's own stored values (not its share of the dataset), and memory
+  is given back before variable genes. 0.98.0 could rise past its reservation on large or gene-rich groups
+  (7.7 GB against 7.4 GB reserved on a 47,000-cell group).
+- Gene-set scoring (score_genes) reserves what it uses. The estimate was up to 9x over for log values in memory
+  and under on most on-disk and counts cases (PSC liver counts stored by genes in memory: 2.7 GB said, 3.5 GB
+  used). Now 1.06-1.40x on large datasets, never under in 578 measured requests; scores are unchanged. AUCell and
+  the method comparison count the by-rows copy of a matrix stored by genes (AUCell in memory was 17-52% under).
+- The copy-number cluster table no longer shows "high" beside "not called". Each cluster has one status (called,
+  candidate or none) and the part of the rule it passes; without tumour context a passing cluster is a candidate.
+  API and MCP rows carry `status` and `rule` in place of the `high` / `called` / `candidate` booleans.
+- A copy-number run reports each part of its clustering (PCA, neighbour graph, Leiden) and keeps reporting the
+  time while a part works; memory warnings arrive when they are made.
+- Cell Ontology ids for labels that are the noun for a term's cells ("Microglia" -> microglial cell, "Retinal
+  pigment epithelium" -> retinal pigment epithelial cell, "Spermatogonia"). Matching stays strict.
+- Pseudotime root warnings name the root you gave (another column's value or one cell) and give the cluster its
+  cell falls in as a detail.
+
+### Changed
+- Sub-clustering a group of a dataset opened from disk reads only that group's cells from the file and saves the
+  labels beside the matrices. A 709,000-cell atlas at 16 GB (refused before: 28.5 GB read-in) splits a 31,000-cell
+  type in about 1.5 GB; a 90,000-cell dataset works at 3 GB where it was refused. Datasets stored by columns are
+  read in column blocks; a refusal there names store-by-rows and the new-dataset route.
+- Pseudobulk gene filter follows edgeR `filterByExpr`'s sample count above 10 samples in the smaller side (10 +
+  70% of the rest, instead of every sample); 13 or fewer samples are filtered as before. On a 22 vs 23 donor
+  contrast 5.5% more genes are tested.
+- Scoring a gene set from a file reads less: matrices are judged once per request, sets stored by genes are added
+  a few columns at a time, dense blocks are sized by the genes taken.
+- When memory is too short to count doublet detection's variable genes, the estimate says so in a note instead of
+  reading anyway.
+- When groups sit off the root's lineage, the pseudotime warning and the MCP subset say which groups the lineage's
+  dataset leaves out.
+
+### Added
+- Pseudobulk DE names left-out genes that have counts in far more donor samples of one side, with the reason
+  (reply `gene_filter.notable`, DE tab, MCP).
+- Pseudotime takes an optional target (`target_column`, `target_value`; API and MCP `pseudotime`). The run says
+  whether the root reaches it and offers no lineage subset that would be without it.
+
 ## [0.98.0] - 2026-12-11
 
 Memory: closing a dataset gives its memory back at once and drops its saved tables, and TF and pathway activity,
