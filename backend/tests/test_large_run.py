@@ -920,7 +920,8 @@ def test_doublet_plan_on_disk_is_counted_once_per_file(tmp_path, monkeypatch):
     large_run._DISK_PLANS.clear()
     opened = []
     real = large_run.LargeRun.open
-    monkeypatch.setattr(large_run.LargeRun, "open", lambda self: opened.append(1) or real(self))
+    monkeypatch.setattr(large_run.LargeRun, "open",
+                        lambda self, *a: opened.append(1) or real(self, *a))
     p = _write(_dataset([150, 260, 200]), tmp_path / "a.h5ad")
     first = large_run.doublet_plan_on_disk(p, PipelineParams())
     second = large_run.doublet_plan_on_disk(p, PipelineParams())

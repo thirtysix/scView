@@ -259,6 +259,66 @@ def read_light(path: str | Path) -> ad.AnnData:
     return light
 
 
+# What the doublet step's plan reads of ``uns``: the large-dataset layout's record, what an
+# import recorded of a spatial dataset (spots have no doublet step) and the provenance (a
+# recorded batch key can stand in for the channels: ``qc_groups.sample_grouping``); with
+# each spatial library's scale factors (``PLAN_LIBRARY_KEYS``, not its images) and obsm
+# "spatial". A test reads every ``uns`` key the plan touches against this list.
+PLAN_UNS_KEYS = (large_layout.KEY, spatial.INFO_KEY, provenance.UNS_KEY)
+PLAN_LIBRARY_KEYS = ("scalefactors",)
+# ``read_plan_light`` and the choice of channels on it, over the tables' own bytes
+# (``preflight._frames_bytes``). QA round 13's atlas, 647,366 cells x 44 obs columns: 231 MiB
+# read, 359 at the peak (choosing the channels, the sample columns compared as text, took
+# 128 over the tables); this gives 388, and 129 for the choice alone.
+PLAN_LIGHT_FACTOR = 1.5
+
+
+def read_plan_light(path: str | Path) -> ad.AnnData:
+    """The dataset at ``path`` as the doublet step's plan reads it (``doublet_plan_on_disk``):
+    obs, var and, of ``uns`` and obsm, only what says which cells share a capture channel
+    and whether the step runs at all (``PLAN_UNS_KEYS``, the spatial libraries' scale
+    factors, obsm "spatial"). ``read_light`` reads every entry, which an estimate must not:
+    QA round 13's atlas (647,366 cells) holds 7 GB in ``uns`` (the authors' neighbour graph,
+    two antibody matrices), read a second time for each plan and reserved nowhere."""
+    from anndata.io import read_elem
+
+    from scview.core import h5_names
+
+    with h5py.File(str(path), "r") as f:
+        obs, var = read_elem(f["obs"]), read_elem(f["var"])
+        uns: dict[str, Any] = {}
+        stored = f.get("uns")
+        if isinstance(stored, h5py.Group):
+            for key in PLAN_UNS_KEYS:
+                if key in stored:
+                    uns[key] = read_elem(stored[key])
+            libs = stored.get(spatial.KEY)
+            if isinstance(libs, h5py.Group):
+                uns[spatial.KEY] = {}
+                for lib in h5_names.names(libs):
+                    node = h5_names.child(libs, lib)
+                    uns[spatial.KEY][lib] = {
+                        k: read_elem(node[k]) for k in PLAN_LIBRARY_KEYS
+                        if isinstance(node, h5py.Group) and k in node}
+        xy = f.get(f"obsm/{spatial.KEY}")
+        obsm = {spatial.KEY: read_elem(xy)} if isinstance(xy, h5py.Dataset) else {}
+    light = ad.AnnData(obs=obs, var=var, obsm=obsm, uns=uns)
+    if light.obs.index.name is not None and light.obs.index.name in light.obs.columns:
+        light.obs.index.name = None  # as read_light does
+    return light
+
+
+def plan_light_bytes(path: str | Path, read: bool = True) -> tuple[int, int]:
+    """(memory ``read_plan_light`` and the choice of channels take at their peak, the
+    file's cells), from the file's header. ``read=False``: the choice of channels alone,
+    on tables that are in memory already."""
+    from scview.core import preflight
+
+    h = preflight.read_header(path, "h5ad")
+    factor = PLAN_LIGHT_FACTOR if read else PLAN_LIGHT_FACTOR - 1.0
+    return int(factor * preflight._frames_bytes(h)), int(h.n_cells or 0)
+
+
 def is_chunked(control: RunControl | None) -> bool:
     """Whether ``core/processing.py`` chose large-dataset mode for this run."""
     return bool(getattr(getattr(control, "mode", None), "chunked", False))
@@ -362,7 +422,8 @@ def in_memory_need(adaptor, steps: list[str], params) -> tuple[int, int]:
     """(memory the in-memory run needs beyond what the dataset holds now, the run's own
     part of it): reading a backed dataset into memory (``working_copy.copy_bytes``), then
     the run's peak over that (``preflight.run_need``; a backed dataset's doublet channels
-    from its file, never by reading its matrix)."""
+    from its own cell table and sample rows of its file, never by reading its matrix or
+    opening the file as a dataset again)."""
     from scview.core import preflight, working_copy
 
     adata = adaptor.adata
@@ -372,7 +433,7 @@ def in_memory_need(adaptor, steps: list[str], params) -> tuple[int, int]:
         return copy + run, run
     if preflight._skips_doublets(adata):
         steps = [s for s in steps if s != "doublet_detection"]
-    plan = (doublet_plan_on_disk(adaptor.h5ad_path, params)
+    plan = (doublet_plan_on_disk(adaptor.h5ad_path, params, light=adata)
             if "doublet_detection" in steps else None)
     est = preflight.estimate_run(preflight.in_memory_header(adata), steps=steps, params=params,
                                  warm=preflight.process_warm(), doublets=plan)
@@ -494,6 +555,7 @@ class _Mat:
     dense: bool = False  # held dense in memory (the dense counts it came from)
     var: pd.DataFrame | None = None  # .raw's own var (and varm)
     varm: dict | None = None
+    nnz: int | None = None  # of the stored matrix (stale once cut: read with ``stored``)
 
     def sample(self):
         """The first rows, as ``pipeline.looks_like_counts`` judges an on-disk matrix."""
@@ -571,15 +633,26 @@ _DISK_PLANS: dict[tuple, Any] = {}
 _DISK_PLANS_MAX = 16
 
 
-def doublet_plan_on_disk(path: str | Path, params=None):
+def doublet_plan_on_disk(path: str | Path, params=None, light: ad.AnnData | None = None):
     """The doublet step's channels on a dataset file, and Scrublet's variable genes in the
-    largest of them counted on its counts as a large run reads them (``LargeRun.open``: obs
-    and the matrices' layout, then sample rows): what the in-memory ``doublet_plan`` does on
-    an open dataset. The channels from obs alone (``preflight._file_doublet_plan``) when the
-    file can't be opened that way (an anndata < 0.7 file is not rewritten for an estimate).
+    largest of them counted on its counts as a large run reads them (the matrices' layout,
+    then sample rows): what the in-memory ``doublet_plan`` does on an open dataset. The
+    channels from obs alone (``preflight._file_doublet_plan``) when the matrices can't be
+    read that way (stored by columns; an anndata < 0.7 file is not rewritten for an estimate).
 
     Without the genes the step is costed at 10% of all genes, which on CELLxGENE's 35,469
-    missed the pilot's large run by about a quarter (2026-11-04, 38b64997)."""
+    missed the pilot's large run by about a quarter (2026-11-04, 38b64997).
+
+    An estimate never opens the file as a dataset. QA round 13 (0.98.0): this opened it as
+    a large run does (``LargeRun.open`` -> ``read_light``) and so read a 647k-cell atlas's
+    7 GB of ``uns`` a second time, held nowhere, when the Data Assessment page asked; beside
+    a small run that ended a 16 GB server. Now the cell table and three small ``uns`` records
+    are read (``read_plan_light``), or nothing when ``light`` is given (the dataset open from
+    this file: its tables are in memory already), then the sample rows. The tables (their
+    read, and the choice of channels on them) and the count are each held while they last
+    (``preflight.plan_room`` in a preflight, else the budget alone); with no room for the
+    count the plan has the channels alone, with none for the tables every cell as one
+    channel, and says so (``no_room``; not kept, so asked again next time)."""
     from scview.core import preflight
 
     params = params if params is not None else PipelineParams()
@@ -591,26 +664,49 @@ def doublet_plan_on_disk(path: str | Path, params=None):
         return preflight._file_doublet_plan(path, params)
     if key in _DISK_PLANS:
         return replace(_DISK_PLANS[key])
-    plan = None
     if is_legacy_layout(p):
         plan = _legacy_doublet_plan(p, params)
-    else:
-        run = LargeRun(p, None, params)
-        try:
-            run.open()
-            plan = run.costed_doublet_plan()
-        except Exception as e:  # noqa: BLE001 — an estimate never fails a request
-            logger.debug("doublet plan of %s: %s", p.name, e)
-            plan = None
-        finally:
-            run.cleanup()
-    if plan is None or (plan.channels and plan.costed is None):
         plan = preflight._file_doublet_plan(path, params) if plan is None else plan
+    else:
+        plan = _lean_doublet_plan(p, params, light)
+    if plan is None or (plan.channels and plan.costed is None):
         return plan  # not cached: the genes may be countable next time
     if len(_DISK_PLANS) >= _DISK_PLANS_MAX:
         _DISK_PLANS.pop(next(iter(_DISK_PLANS)))
     _DISK_PLANS[key] = plan
     return replace(plan)
+
+
+def _lean_doublet_plan(p: Path, params, light: ad.AnnData | None):
+    """``doublet_plan_on_disk`` of a file in today's layout. None when it can't be read or
+    names no channels (a channel column that is not there)."""
+    from scview.core import preflight
+
+    room = preflight._PLAN_ROOM.get() or preflight._budget_room
+    release: Callable[[], None] = lambda: None  # noqa: E731
+    run = LargeRun(p, None, params)
+    try:
+        need, n_cells = plan_light_bytes(p, read=light is None)
+        held = room(need)
+        if held is None:
+            return preflight.DoubletPlan([n_cells], no_room=True) if n_cells else None
+        release = held
+        if light is None:
+            light = read_plan_light(p)
+        try:
+            run.open(light)
+            plan = run.costed_doublet_plan(room)
+        except Exception as e:  # noqa: BLE001 — an estimate never fails a request
+            logger.debug("doublet plan of %s: %s", p.name, e)
+            plan = None
+        # As before this read the tables itself: the channels from obs alone.
+        return plan if plan is not None else preflight._file_doublet_plan(p, params, obs=light.obs)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("doublet plan of %s: %s", p.name, e)
+        return None
+    finally:
+        run.cleanup()
+        release()
 
 
 def _legacy_doublet_plan(path: Path, params):
@@ -691,13 +787,18 @@ class LargeRun:
 
     # -- opening ------------------------------------------------------------
 
-    def open(self) -> None:
+    def open(self, light: ad.AnnData | None = None) -> None:
+        """Read the dataset without its matrices (``read_light``) and model the matrices.
+        ``light``: what the doublet step's plan reads of it, already in memory
+        (``read_plan_light``, or the dataset open from this file): nothing else of the
+        file is read in then, for an estimate (``doublet_plan_on_disk``), never a run."""
         from anndata.io import read_elem
 
         if is_legacy_layout(self.path):
             self.path = self._modernised()
         p = str(self.path)
-        light = read_light(p)
+        for_plan = light is not None
+        light = light if for_plan else read_light(p)
         with h5py.File(p, "r") as f:
             def get(key, default=None):
                 return read_elem(f[key]) if key in f else default
@@ -712,7 +813,7 @@ class LargeRun:
                 nnz = shape[0] * shape[1] if dense else int(elem["indptr"][-1])
                 info[key] = (dense, shape, nnz, _index_dtype(dense, nnz, shape[1]))
             raw_var = get("raw/var") if "raw/X" in info else None
-            raw_varm = get("raw/varm", {}) if "raw/X" in info else None
+            raw_varm = get("raw/varm", {}) if "raw/X" in info and not for_plan else None
         self.light = light
         self.large_in = large_layout.is_large(light.uns)
         self._shape0 = (light.n_obs, light.n_vars)
@@ -727,9 +828,9 @@ class LargeRun:
         self.nnz = info["X"][2]
 
         def mat(key, names, kind="unknown", file=p, **kw) -> _Mat:
-            dense, _, _, idx = info[key]
+            dense, _, nnz, idx = info[key]
             return _Mat(chunked.read_lazy(file, key, chunk_rows=self.rows), pd.Index(names), kind,
-                        (file, key), idx, dense, **kw)
+                        (file, key), idx, dense, nnz=nnz, **kw)
 
         if self.large_in:
             self.x = mat("X", light.var_names, "lognorm")
@@ -746,7 +847,7 @@ class LargeRun:
             self.layer = _Mat(chunked.read_lazy(counts, large_layout.COUNTS_KEY,
                                                 chunk_rows=self.rows),
                               pd.Index(light.var_names), "counts",
-                              (str(counts), large_layout.COUNTS_KEY), cidx)
+                              (str(counts), large_layout.COUNTS_KEY), cidx, nnz=cnnz)
             self._input_x, self._input_counts = self.x, self.layer
         else:
             self.x = mat("X", light.var_names)
@@ -1098,10 +1199,13 @@ class LargeRun:
         raise StepSkipped("Doublet detection needs raw counts: X holds processed values "
                           "and there is no counts layer or counts in .raw.")
 
-    def costed_doublet_plan(self):
+    def costed_doublet_plan(self, room: Callable[[int], Callable[[], None] | None] | None = None):
         """The doublet step's channels and Scrublet's variable genes in the largest of them,
         counted on the rows the step will read (``preflight.cost_channels``), once per run;
-        the channels alone when the genes can't be counted, None without channels."""
+        the channels alone when the genes can't be counted, None without channels.
+        ``room(need)`` (an estimate's: ``doublet_plan_on_disk``): a release once the
+        count's ``need`` bytes are held, or None when they cannot be: the plan then has the
+        channels alone and says so (``no_room``; asked again next time)."""
         from scview.core import preflight
 
         if self._dbl_plan is not None:
@@ -1115,13 +1219,28 @@ class LargeRun:
         plan = preflight.DoubletPlan([int(k) for k in ch.sizes])
         try:
             m, _ = self.doublet_counts()
-            with self._rows(m) as counts:
-                preflight.cost_channels(plan, counts, ch.codes)
+            release = (lambda: None) if room is None else room(self._plan_bytes(m, plan))
+            if release is None:
+                plan.no_room = True
+                return plan
+            try:
+                with self._rows(m) as counts:
+                    preflight.cost_channels(plan, counts, ch.codes)
+            finally:
+                release()
         except Exception as e:  # noqa: BLE001 — the channels' cells alone then
             logger.debug("doublet plan: variable genes not counted: %s", e)
             plan.costed, plan.hvg = None, None
         self._dbl_plan = plan
         return plan
+
+    def _plan_bytes(self, m: _Mat, plan) -> int:
+        """``preflight.plan_sample_bytes`` of the stored matrix ``m``: a sparse one by its
+        stored values (anndata's backed matrix does not give them), a dense one by its genes."""
+        from scview.core import preflight
+
+        nnz = m.nnz if m.stored is not None and not m.dense else None
+        return preflight.plan_sample_bytes(m.X, max(plan.channels, default=0), nnz=nnz)
 
     def _filtering(self) -> dict[str, Any]:
         from scview.core.anndata_adaptor import _QC_OBS_NAMES
