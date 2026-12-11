@@ -65,6 +65,34 @@ MEASURED = {
 }
 
 
+# Built graphs (no obsp; research/v100/graph/runs.jsonl, Roihu, 4 CPUs): cells, then the largest
+# rise in MiB of PAGA and pseudotime, first request of a process (nothing compiled) and a later one.
+MEASURED_BUILT = {
+    50_000: ((559, 186), (518, 116)),
+    150_000: ((906, 627), (701, 336)),
+    400_000: ((1_680, 1_328), (1_424, 1_002)),
+    650_000: ((2_242, 2_078), (2_194, 1_664)),
+}
+
+
+@pytest.mark.parametrize("n", MEASURED_BUILT)
+def test_the_estimates_cover_a_graph_built_first(n, monkeypatch):
+    """v0.99 charged 12,000 B per cell for the building: QA round 13's atlas reserved 9.2 GB and
+    rose 2.0; at 650k cells the estimate said 9.9 GB for a measured 2.2 (first request)."""
+    import sys
+
+    from scview.core import numba_warm
+
+    monkeypatch.setitem(sys.modules, "scanpy", sys.modules.get("scanpy") or object())
+    g = tr._built_size(n)
+    (paga_cold, paga_warm), (dpt_cold, dpt_warm) = MEASURED_BUILT[n]
+    for compiled, (paga_mib, dpt_mib) in ((False, (paga_cold, dpt_cold)), (True, (paga_warm, dpt_warm))):
+        monkeypatch.setattr(numba_warm, "library_bytes",
+                            lambda metric=None, c=compiled: 0 if c else 650 * MIB)  # 450 + 200 when cold
+        for need, rise in ((tr.paga_need(g), paga_mib), (tr.dpt_need(g), dpt_mib)):
+            assert 1.2 * rise * MIB <= need <= max(2.0 * rise * MIB, 120 * MIB), (n, compiled, need / MIB, rise)
+
+
 @pytest.mark.parametrize("name", MEASURED)
 def test_the_estimates_cover_what_was_measured(name, monkeypatch):
     import sys
@@ -78,15 +106,16 @@ def test_the_estimates_cover_what_was_measured(name, monkeypatch):
 
 
 def test_a_graph_to_build_counts_its_building(tmp_path, monkeypatch):
-    from scview.core import numba_warm, preflight
+    from scview.core import numba_warm
 
     monkeypatch.setattr(numba_warm, "library_bytes", lambda metric=None: 450 * MIB)
     a, _ = _path_adata()  # a PCA, no graph: built first
     g = tr.graph_size(a)
     n = a.n_obs
-    assert g.built and g.conn_links == n * 2 * tr.N_NEIGHBORS and g.dist_links == n * (tr.N_NEIGHBORS - 1)
+    assert g.built and g.conn_links == n * 2 * tr.N_NEIGHBORS and g.dist_links == n * (tr.N_NEIGHBORS + 1)
     stored = tr.GraphSize(n, g.conn_links, g.dist_links, g.stored_bytes)
-    assert tr.dpt_need(g) - tr.dpt_need(stored) == 450 * MIB + n * preflight.NEIGHBORS_PER_CELL
+    assert tr.dpt_need(g) - tr.dpt_need(stored) == 450 * MIB + n * tr.DPT_BUILT_BYTES_PER_CELL
+    assert tr.paga_need(g) - tr.paga_need(stored) == 450 * MIB  # PAGA's own terms exceed the search's peak
     a.write_h5ad(tmp_path / "p.h5ad")
     assert tr.graph_size_of_file(tmp_path / "p.h5ad") == g
     del a.obsm["X_pca"]

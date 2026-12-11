@@ -130,8 +130,18 @@ SCANPY_IMPORT_BYTES = 150 * 1024**2  # scanpy and what it imports, once per proc
 POTENCY_ROW_COPIES = 2.0
 POTENCY_DENSE_BYTES = 17
 # A graph that has to be built first (no stored one): links per cell of the result.
-BUILT_CONNECTIVITY_LINKS = 2 * N_NEIGHBORS  # at most: each cell's k links, both ways
-BUILT_DISTANCE_LINKS = N_NEIGHBORS - 1
+BUILT_CONNECTIVITY_LINKS = 2 * N_NEIGHBORS  # at most: each cell's k links, both ways (22-24 measured)
+BUILT_DISTANCE_LINKS = N_NEIGHBORS + 1  # 16.0 measured, built and stored alike (was k - 1: under)
+# Building it (v1.00, research/v100/graph: Roihu, 50k-650k cells on a 50-PC path, 2 and 4 CPUs
+# alike; RssAnon rise after gc + malloc_trim, first request of a process and a later one).
+# The search peaks at 1.9-2.2 KB per cell, the resulting graph included (650k: 1.34-1.37 GB
+# warm), plus its import and compile once (360-520 MiB, within ``numba_warm.library_bytes``).
+# v0.99 charged ``preflight.NEIGHBORS_PER_CELL`` (12,000 B, the pipeline's whole neighbours
+# step) on top of everything: 4.5-5x over (QA round 13's atlas: 9.2 GB reserved, 2.0 rose).
+BUILD_PEAK_PER_CELL = 2_600
+# What of the build's freed heap the diffusion does not reuse, beside the pseudotime's own terms
+# (warm 650k: 1.66 GB rose, the terms without it said 1.77). PAGA's terms hold it already.
+DPT_BUILT_BYTES_PER_CELL = 800
 
 
 @dataclass(frozen=True)
@@ -190,12 +200,12 @@ def graph_size_of_file(path) -> GraphSize:
 
 def _library_bytes(g: GraphSize) -> int:
     """Memory the process gains once, when this is its first such work: scanpy's import,
-    and for a graph to build, the neighbour search's import and compile and the building."""
-    from scview.core import numba_warm, preflight
+    and for a graph to build, the neighbour search's import and compile."""
+    from scview.core import numba_warm
 
     once = 0 if "scanpy" in sys.modules else SCANPY_IMPORT_BYTES
     if g.built:
-        once += numba_warm.library_bytes("euclidean") + g.n_cells * preflight.NEIGHBORS_PER_CELL
+        once += numba_warm.library_bytes("euclidean")
     return once
 
 
@@ -204,14 +214,21 @@ def dpt_need(g: GraphSize, rows_read: int = 0) -> int:
     ``rows_read``: the root checks' read of count rows (``potency_read_bytes``); it comes
     after the diffusion has given its matrices back, so the larger of the two counts."""
     diffusion = (DPT_GRAPH_COPIES - 1) * g.stored_bytes + DPT_TRANSITION_COPIES * g.conn_links * LINK_BYTES
-    return int(g.stored_bytes + max(diffusion, rows_read) + g.n_cells * DPT_BYTES_PER_CELL
-               + DPT_FIXED_BYTES + _library_bytes(g))
+    work = (g.stored_bytes + max(diffusion, rows_read) + g.n_cells * DPT_BYTES_PER_CELL
+            + (g.n_cells * DPT_BUILT_BYTES_PER_CELL if g.built else 0))
+    return int(max(work, _build_peak(g)) + DPT_FIXED_BYTES + _library_bytes(g))
 
 
 def paga_need(g: GraphSize) -> int:
     """Bytes a PAGA graph adds at its peak, over a dataset that holds its graph already."""
-    return int(PAGA_GRAPH_COPIES * g.stored_bytes + g.dist_links * PAGA_BYTES_PER_DISTANCE
-               + g.n_cells * PAGA_BYTES_PER_CELL + PAGA_FIXED_BYTES + _library_bytes(g))
+    work = (PAGA_GRAPH_COPIES * g.stored_bytes + g.dist_links * PAGA_BYTES_PER_DISTANCE
+            + g.n_cells * PAGA_BYTES_PER_CELL)
+    return int(max(work, _build_peak(g)) + PAGA_FIXED_BYTES + _library_bytes(g))
+
+
+def _build_peak(g: GraphSize) -> int:
+    """The neighbour search's own peak, when the graph is built (it ends before the work)."""
+    return g.n_cells * BUILD_PEAK_PER_CELL if g.built else 0
 
 
 class _Cells:

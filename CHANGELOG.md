@@ -13,6 +13,10 @@ All notable changes to scView are documented here. The format is based on
   dataset still wait for it.
 - A pseudotime on a dataset in memory saves its column into a copy of the file, as PAGA does, instead of writing
   the whole dataset again (80 of a pseudotime's 95 s on that atlas).
+- PAGA and pseudotime on a dataset with no stored neighbour graph reserve what building it uses. They counted
+  the pipeline's whole neighbours step per cell and reserved 4.5-5 times their rise (9.2 GB for 2.0 on the
+  atlas); now 1.3-1.9 times, measured at 50,000-650,000 cells on first and later requests. A built graph's
+  distance links were counted at 14 per cell instead of 16.
 
 ## [0.99.0] - 2026-12-11
 
