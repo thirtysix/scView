@@ -6,6 +6,14 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Other views of a dataset answer while a PAGA graph or a pseudotime computes on it. Every read waited for the
+  work to end (History, embeddings and metadata over 40 s on a 647,000-cell atlas, QA round 13); both add their
+  column and record at the very end, so reads are served the dataset as it is meanwhile. Edits and runs on that
+  dataset still wait for it.
+- A pseudotime on a dataset in memory saves its column into a copy of the file, as PAGA does, instead of writing
+  the whole dataset again (80 of a pseudotime's 95 s on that atlas).
+
 ## [0.99.0] - 2026-12-11
 
 ### Fixed

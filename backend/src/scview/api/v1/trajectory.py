@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Literal
 
 import numpy as np
@@ -19,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from scview.core import large_run, preflight
 from scview.core import pseudotime_genes as ptg
-from scview.core import activity, activity_registry, large_mode, uns_history, working_copy
+from scview.core import activity, activity_registry, large_mode, working_copy
 from scview.core.dataset_manager import DatasetManager, DatasetMemoryError
 from scview.core.obs_writes import uns_snapshot, write_derived
 from scview.core.processing import run_exclusive
@@ -100,7 +99,10 @@ async def _run_held(dm: DatasetManager, dataset_id: str, kind: str, need_of, wor
         while held:
             held.pop()()
 
-    return await run_exclusive(dm, dataset_id, work, light=True, on_end=end, admit=admit)
+    # Readable: both add their column and uns entry at the end; requests read the dataset
+    # as it is meanwhile (QA round 13: reads waited > 40 s on a pseudotime).
+    return await run_exclusive(dm, dataset_id, work, light=True, on_end=end, admit=admit,
+                               readable=True)
 
 
 # ---------------------------------------------------------------------------
@@ -308,20 +310,14 @@ async def compute_pseudotime(
         work = _light_or_memory(adaptor)  # as for PAGA: DPT reads the graph and obs alone
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
         check = _velocity_check(adaptor, dm.data_dir, dataset_id)
-        if large_run.large_info(adaptor.h5ad_path) is not None or getattr(work, "isbacked", False):
-            # No matrix in hand: the file keeps its own, obs and uns are rewritten.
-            before = uns_snapshot(work)
-            params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
-                                 velocity_check=check, **target)
-            write_derived(work, output_path, adaptor.h5ad_path, before)
-            return params
+        # Saved as PAGA is: obs and the replaced uns entries written into a copy of the
+        # file when the dataset was opened from it, or from disk (a backed or large one);
+        # a whole write otherwise. QA round 13: the whole write took 80 of a pseudotime's
+        # 95 s on 647k cells, and the dataset was busy all along.
+        before = uns_snapshot(work)
         params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
                              velocity_check=check, **target)
-        # Write beside, then swap in: a backed dataset may be reading this path.
-        partial = output_path + ".partial"
-        uns_history.before_save(output_path, work)
-        work.write_h5ad(partial, compression="gzip")
-        os.replace(partial, output_path)
+        write_derived(work, output_path, adaptor.h5ad_path, before)
         return params
 
     try:

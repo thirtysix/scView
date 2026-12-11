@@ -373,6 +373,8 @@ class DatasetManager:
         self._generation: dict[str, int] = {}
         # Datasets a pipeline run is changing in a worker thread (see core/processing.py).
         self._busy: dict[str, asyncio.Event] = {}
+        # Busy datasets that requests still read meanwhile (``mark_busy(readable=True)``).
+        self._readable: set[str] = set()
         # The running runs' expected growth (``reserve_run``), counted as used by
         # ``free_memory_for``: a load let in on the memory free at that moment got the
         # backend killed when the run reached its peak (HD 8 um clustering + opening HD
@@ -885,8 +887,9 @@ class DatasetManager:
         While a pipeline run is changing the dataset this waits for it to finish,
         so no request reads a half-processed dataset; after BUSY_WAIT_SECONDS it
         raises DatasetBusyError (a 503), before a proxy gives up on the request.
+        Work marked readable (PAGA, pseudotime) does not hold requests up.
         """
-        if dataset_id in self._busy:
+        if dataset_id in self._busy and dataset_id not in self._readable:
             try:
                 await asyncio.wait_for(self.wait_until_idle(dataset_id), BUSY_WAIT_SECONDS)
             except TimeoutError:
@@ -902,13 +905,21 @@ class DatasetManager:
         """True while a pipeline run is changing this dataset."""
         return dataset_id in self._busy
 
-    def mark_busy(self, dataset_id: str) -> None:
+    def mark_busy(self, dataset_id: str, readable: bool = False) -> None:
+        """``readable``: the work changes nothing a request reads until its last moment
+        (PAGA and pseudotime add a column and a uns entry at the end), so requests are
+        served the dataset as it is meanwhile; it stays busy for everything else (never
+        evicted, edits and runs still wait for its lock). QA round 13: /provenance,
+        /embeddings and /metadata waited over 40 s while a pseudotime ran on the atlas."""
         self._busy.setdefault(dataset_id, asyncio.Event())
+        if readable:
+            self._readable.add(dataset_id)
 
     def mark_idle(self, dataset_id: str) -> None:
         if dataset_id in self._busy:
             self._run_ended_at = time.monotonic()
         event = self._busy.pop(dataset_id, None)
+        self._readable.discard(dataset_id)
         if event is not None:
             event.set()
 
