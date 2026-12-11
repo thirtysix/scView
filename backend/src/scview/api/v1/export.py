@@ -96,6 +96,23 @@ def _active_h5ad(dm: DatasetManager, dataset_id: str) -> Path:
     return Path(candidates[0])
 
 
+def _left_out(path: Path) -> dict | None:
+    """What the .h5ad to be sent lacks of the original's uns: the entries, their sizes and
+    the sentence that says so. None when it holds everything (or cannot be read)."""
+    from scview.core import uns_left_out
+
+    found = uns_left_out.file_entries(path)
+    if not found:
+        return None
+    n = len(found)
+    return {
+        "entries": [{k: e.get(k) for k in ("name", "kind", "shape", "memory_bytes", "stored_bytes")}
+                    for e in found],
+        "note": (f"This file does not hold {n} large uns entr{'y' if n == 1 else 'ies'} of the original "
+                 f"upload, which scView does not read: {'; '.join(uns_left_out.describe(e) for e in found)}."),
+    }
+
+
 def _h5ad_download_name(dm: DatasetManager, dataset_id: str) -> str:
     info = dm.get_dataset_info(dataset_id) or {}
     return f"scview_{file_stem(info.get('name'), dataset_id)}.h5ad"
@@ -135,6 +152,9 @@ async def h5ad_download_info(
         "size_bytes": path.stat().st_size,
         "source": layer,
         "source_label": _H5AD_SOURCES.get(layer, layer),
+        # Large uns entries scView did not read and this file no longer holds
+        # (core/uns_left_out.py): the file's own record. None for a file that holds all.
+        "left_out": await asyncio.to_thread(_left_out, path),
     }
     if await asyncio.to_thread(large_mode.file_is_large, path):
         adaptor = await dm.get_or_load_dataset(dataset_id)

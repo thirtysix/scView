@@ -249,7 +249,8 @@ async def run_label_transfer(
         else:  # read directly: opening it in the cache could close this one
             # A file that opens backed stays on disk but for its counts, as the estimate says.
             big = opens_backed(os.path.getsize(paths[0]))
-            ref = opened = ad.read_h5ad(paths[0], backed="r" if big else None)
+            from scview.core import uns_left_out  # large unused uns entries are not read
+            ref = opened = uns_left_out.read_h5ad(paths[0], backed="r" if big else None)
         try:
             return lt.prepare(ref, query_adaptor.adata, label_column=body.label_column, ref_info=ref_info,
                               ref_expression=_expression(paths[1:]),

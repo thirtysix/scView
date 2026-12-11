@@ -420,6 +420,8 @@ async def get_dataset_info(
         info["expression_layers"] = adaptor.available_expression_layers()
         info["default_expression_layer"] = adaptor.default_expression_layer()
         info["protein"] = adaptor.protein_info()
+        # Large uns entries of the file that scView does not read (core/uns_left_out.py).
+        info["uns_left_out"] = adaptor.uns_left_out()
         info["atac"] = atac_state(adaptor.adata, dm.data_dir, dataset_id)  # 10x Multiome peaks
         info["perturbation"] = crispr.available(adaptor.adata)  # a CRISPR screen's guides
         info["hashing"] = hashing.available(adaptor.adata)  # hashtag counts or a saved call
@@ -511,7 +513,9 @@ async def get_recipe(
     page = picked[offset:offset + limit] if limit else picked[offset:]
     source = provenance.read_provenance(adaptor.adata).get("source") or {}
     return {"recipe": page, "source": source, "n_total": len(steps), "n_matched": len(picked),
-            "offset": offset, "step_counts": counts}
+            "offset": offset, "step_counts": counts,
+            # Not a step: what scView did not read from the file's uns (core/uns_left_out.py).
+            "left_out": adaptor.uns_left_out()}
 
 
 def _recipe_parts(dm: DatasetManager, dataset_id: str) -> tuple[str, list[str]]:

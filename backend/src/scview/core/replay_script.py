@@ -4860,6 +4860,36 @@ def input_name(adata) -> str:
     return name
 
 
+def _uns_left_out_code(adata) -> list[str]:
+    """``read_input`` without the large uns entries scView did not read
+    (core/uns_left_out.py), so the replayed object and its output file hold what scView's
+    hold. Nothing when it read all of uns."""
+    from scview.core import h5_names, uns_left_out
+
+    found = uns_left_out.entries(adata)
+    if not found:
+        return []
+    lines = [
+        "", "",
+        "_read_whole = read_input",
+        "",
+        "",
+        "def read_input(path):",
+        '    """The input without the large uns entries scView did not read: it has no use for',
+        "    them, so the working copy it saves does not hold them (the input file still does).",
+        '    Delete a line below to keep that entry in OUTPUT."""',
+        "    adata = _read_whole(path)",
+    ]
+    for e in found:
+        # as plain anndata names them: a name holding "/" is stored escaped (core/h5_names.py)
+        path = [h5_names.escape(str(n)) for n in e["path"]]
+        at = "adata.uns" + "".join(f".get({_lit(n)}, {{}})" for n in path[:-1])
+        lines.append(f"    {at}.pop({_lit(path[-1])}, None)  "
+                     f"# {comment_text(uns_left_out.describe(e), 160)}")
+    lines.append("    return adata")
+    return lines
+
+
 def build_script(adata, *, dataset_id: str = "", dataset_name: str = "",
                  input_file: dict | None = None, app_version: str | None = None) -> str:
     """The replay script for ``adata``'s recorded history.
@@ -4942,7 +4972,7 @@ def build_script(adata, *, dataset_id: str = "", dataset_name: str = "",
         'OUTPUT = sys.argv[2] if len(sys.argv) > 2 else "replayed.h5ad"',
     ]
     helpers = [_HELPERS[name].strip("\n") for name in _HELPER_ORDER if name in ctx.helpers]
-    out = header + [""] + _READ_INPUT.strip("\n").splitlines()
+    out = header + [""] + _READ_INPUT.strip("\n").splitlines() + _uns_left_out_code(adata)
     for h in helpers:
         out += ["", ""] + h.splitlines()
     out += ["", "", "adata = read_input(INPUT)", 'print(f"read {adata.n_obs:,} cells x '

@@ -1156,10 +1156,14 @@ class DatasetManager:
                 import h5py
                 from anndata.io import write_elem
 
-                from scview.core import h5_copy, h5_names
+                from scview.core import h5_copy, h5_names, uns_left_out
 
+                # Large uns entries scView never read stay out of the new file, with its record.
+                unread = uns_left_out.dropped(target, adata)
+                if unread and uns_left_out.RECORD_KEY in adata.uns and uns_left_out.RECORD_KEY not in keys:
+                    keys = [*keys, uns_left_out.RECORD_KEY]
                 # not a file copy and ``del``: that leaves each replaced entry in the file
-                h5_copy.compact_copy(target, partial, [("uns", k) for k in keys])
+                h5_copy.compact_copy(target, partial, [*(("uns", k) for k in keys), *unread])
                 with h5py.File(partial, "a") as f:
                     if "uns" not in f:
                         write_elem(f, "uns", {})
@@ -1206,6 +1210,8 @@ class DatasetManager:
                 "expression_layers": adaptor.available_expression_layers(),
                 "default_expression_layer": adaptor.default_expression_layer(),
                 "protein": adaptor.protein_info(),
+                # Large uns entries of the file scView does not read (core/uns_left_out.py).
+                "uns_left_out": adaptor.uns_left_out(),
                 # A large dataset: matrices on disk, and how its gene store and counts are.
                 "large": adaptor.large_info(),
                 "status": "ready",

@@ -145,7 +145,8 @@ async def get_dataset(dataset_id: DatasetId) -> str:
     velocity counts (spliced and unspliced) are attached. storage says how the matrices are
     held (in memory, backed: read from the file, or large-dataset mode) and what that allows:
     the memory a whole-matrix tool needs to read a backed dataset in, and what large-dataset
-    mode turns off (for good, once a run converts the dataset)."""
+    mode turns off (for good, once a run converts the dataset). not_read names the large uns
+    entries of the file that scView has no use for and does not read, with their sizes."""
     d = await _get(_ds(dataset_id))
     cols, values = [], {}
     for c in d.get("obs_columns") or []:
@@ -175,6 +176,8 @@ async def get_dataset(dataset_id: DatasetId) -> str:
     else:
         out["velocity"] = "no spliced/unspliced counts: upload_instructions shows how to attach them"
     out.update(_spatial_summary(d))
+    if isinstance(d.get("uns_left_out"), dict):  # core/uns_left_out.py
+        out["not_read"] = d["uns_left_out"].get("note")
     if d.get("status") == "ready":
         try:
             recipe = await api.get(f"{_ds(dataset_id)}/recipe")

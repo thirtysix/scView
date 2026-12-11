@@ -33,6 +33,21 @@ describe("DatasetDownloadMenu", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
+  it("says when the .h5ad no longer holds the large uns entries scView does not read", async () => {
+    api.getH5adInfo.mockResolvedValue({
+      filename: "scview_atlas.h5ad",
+      size_bytes: 4_300_000_000,
+      source: "derived",
+      source_label: "processed",
+      left_out: { entries: [{ name: "neighbors/rp_forest" }, { name: "antibody_X" }], note: "This file does not hold ..." },
+    });
+    render(<DatasetDownloadMenu datasetId="abc" />);
+    fireEvent.click(screen.getByRole("button", { name: /download/i }));
+    expect(
+      await screen.findByText("Processed · 4.30 GB · without 2 large uns entries scView does not read (History names them)"),
+    ).toBeInTheDocument();
+  });
+
   it("keeps the .h5ad item disabled when there is no file", async () => {
     api.getH5adInfo.mockRejectedValue(new Error("404"));
     render(<DatasetDownloadMenu datasetId="abc" compact />);

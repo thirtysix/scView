@@ -106,7 +106,6 @@ def drop_in_file(src: Path, dst: Path, *, original_filename: str) -> dict | None
     how many (``off_tissue``: removed, kept, column). None when there are none (``dst`` not
     written). A file too large to rewrite in the memory free keeps them: the summary says
     so (``kept_reason``) and ``dst`` is not written. ``src`` is only read."""
-    import anndata as ad
 
     from scview.core import provenance
 
@@ -120,7 +119,8 @@ def drop_in_file(src: Path, dst: Path, *, original_filename: str) -> dict | None
     if not _fits(src):
         return {"removed": 0, "kept": n, "column": COLUMN, "off_tissue": n_off,
                 "kept_reason": "the file is too large to rewrite in the memory free"}
-    a = ad.read_h5ad(src, backed="r")
+    from scview.core import uns_left_out  # large unused uns entries are not read
+    a = uns_left_out.read_h5ad(src, backed="r")
     try:
         keep = np.flatnonzero(~off_mask(a.obs[COLUMN]))
         sub = a[keep].to_memory()

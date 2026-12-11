@@ -74,9 +74,18 @@ export interface RecipeStep {
   replay?: { status: ReplayStatus; note: string };
 }
 
+/** Large uns entries of the file that scView does not read (backend core/uns_left_out.py). */
+export interface UnsLeftOut {
+  entries: { name: string; kind: string; shape: number[] | null; memory_bytes: number; stored_bytes: number | null }[];
+  memory_bytes: number;
+  /** The sentence that names them, their sizes and where they still are */
+  note: string;
+}
+
 export interface Recipe {
   recipe: RecipeStep[];
   source: ProvSource;
+  left_out?: UnsLeftOut | null;
 }
 
 export async function getRecipe(id: string): Promise<Recipe> {
