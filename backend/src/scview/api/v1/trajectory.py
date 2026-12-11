@@ -25,6 +25,7 @@ from scview.core.obs_writes import uns_snapshot, write_derived
 from scview.core.processing import run_exclusive
 from scview.core.trajectory import (
     ROOT_CHOICE,
+    TARGET_CHOICE,
     TrajectoryError,
     compute_dpt,
     compute_paga,
@@ -33,6 +34,7 @@ from scview.core.trajectory import (
     public_params,
     read_params,
     read_runs,
+    target_cells,
 )
 from scview.dependencies import get_dataset_manager
 
@@ -166,6 +168,12 @@ class DPTRequest(BaseModel):
     root_value: str | None = Field(default=None, description="The start group's value in root_column")
     root_cell: str | None = Field(default=None, max_length=512,
                                   description="One cell's name (obs name) to start from, instead of a group")
+    # The state the process is followed to (optional; changes no value): the reply then says
+    # whether the root reaches it, and advises no lineage subset that would be without it.
+    target_column: str | None = Field(default=None, max_length=256, description=(
+        "Obs column holding the target; root_column when left out"))
+    target_value: str | None = Field(default=None, max_length=256, description=(
+        "The state the process is followed to, a value of target_column: checked against the root's lineage"))
 
 
 def _velocity_check(adaptor, data_dir, dataset_id: str):
@@ -232,11 +240,23 @@ async def compute_pseudotime(
                 detail=f"No cells have {body.root_column} = '{body.root_value}'.",
             )
         del col
+    if body.target_column is not None or body.target_value is not None:
+        column = body.target_column or (None if by_cell else body.root_column)
+        if body.target_value is None or column is None:
+            raise HTTPException(status_code=422, detail=TARGET_CHOICE)
+        if column not in adata.obs.columns:
+            raise HTTPException(status_code=404, detail=f"Column '{column}' not found.")
+        try:
+            target_cells(adata, column, body.target_value, None)
+        except TrajectoryError as exc:  # no cell has the value: said with the closest values
+            raise HTTPException(status_code=400, detail=str(exc))
     try:
         graph_source(adata)
     except TrajectoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     del adaptor, adata  # no hold on the cached copy through run_exclusive's reload
+
+    target = {"target_column": body.target_column, "target_value": body.target_value}
 
     def _run(adaptor):
         work = _light_or_memory(adaptor)  # as for PAGA: DPT reads the graph and obs alone
@@ -246,11 +266,11 @@ async def compute_pseudotime(
             # No matrix in hand: the file keeps its own, obs and uns are rewritten.
             before = uns_snapshot(work)
             params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
-                                 velocity_check=check)
+                                 velocity_check=check, **target)
             write_derived(work, output_path, adaptor.h5ad_path, before)
             return params
         params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
-                             velocity_check=check)
+                             velocity_check=check, **target)
         # Write beside, then swap in: a backed dataset may be reading this path.
         partial = output_path + ".partial"
         uns_history.before_save(output_path, work)

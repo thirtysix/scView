@@ -318,6 +318,66 @@ def test_a_cell_root_s_lineage_warning_names_the_cell():
     assert "are not on a path from the root (cell 'c5', in 'P1'): every route" in w
 
 
+def test_a_target_off_the_roots_lineage_is_said_and_no_subset_is_advised():
+    """QA round 12 (OPC -> oligodendrocyte): every mature oligodendrocyte sat off the root's
+    lineage, and the reply advised a subset of the lineage, i.e. without the cells the question
+    was about. Told the target, the run says it is not reachable and advises no subset."""
+    a = _two_lineages()
+    got = compute_dpt(a, "grp", "P1", target_value="Q")  # the target's column: the root's, when not given
+    assert got["root_checks"]["target"] == {
+        "column": "grp", "value": "Q", "n_cells": 120, "lineage_column": "grp", "reachable": "no", "on_share": 0.0,
+        "n_on_lineage": 0, "n_off_lineage": 120, "n_unordered": 0, "on_groups": [],
+        "off_groups": [{"group": "Q", "n_cells": 120}]}
+    (w,) = [x for x in got["warnings"] if x.startswith("The target")]
+    assert w.startswith("The target (grp = 'Q', 120 cells) is not on a path from the root: 120 of its cells (100%) "
+                        "are in groups of grp the root reaches only through a narrow link ('Q' 120); none is on "
+                        "the root's lineage. DPT cannot follow the step from the root to this target on this graph")
+    assert w.endswith("A dataset of the root's lineage would leave the target out, so none is suggested.")
+    (lin,) = [x for x in got["warnings"] if "not on a path from 'P1'" in x]
+    assert "subset_dataset" not in lin and "New dataset" not in lin
+    # The target is not part of the recipe: it changes no value
+    assert "target" not in str({k: v for k, v in provenance.read_provenance(a)["history"][-1]["params"].items()
+                                if k != "warnings"})
+    # A target on the lineage: nothing said, and the lineage's dataset is still advised
+    on = compute_dpt(a, "grp", "P1", target_value="P3")
+    assert on["root_checks"]["target"]["reachable"] == "yes" and on["root_checks"]["target"]["on_share"] == 1.0
+    assert not any(x.startswith("The target") for x in on["warnings"])
+    assert any("subset_dataset" in x for x in on["warnings"])
+    # A target of another column, half of it on the lineage (P3) and half off (Q)
+    a.obs["kind"] = np.where(a.obs["grp"].isin(["P3", "Q"]), "b", "a")
+    part = compute_dpt(a, "grp", "P1", target_column="kind", target_value="b")
+    t = part["root_checks"]["target"]
+    assert t["reachable"] == "partly" and t["on_share"] == 0.5 and t["n_cells"] == 240
+    assert t["on_groups"] == [{"group": "P3", "n_cells": 120}] and t["off_groups"] == [{"group": "Q", "n_cells": 120}]
+    (w,) = [x for x in part["warnings"] if x.startswith("The target")]
+    assert w.startswith("The target (kind = 'b', 240 cells) is only partly on a path from the root: 120 of its cells "
+                        "(50%) are in groups of grp the root reaches only through a narrow link ('Q' 120); 120 (50%) "
+                        "are on the root's lineage (in 'P3').")
+    assert any("subset_dataset" in x for x in part["warnings"])
+
+
+def test_a_target_the_root_cannot_reach_at_all_and_a_target_that_is_no_value():
+    a, _ = _path_adata()
+    got = compute_dpt(a, "stage", "early", target_value="island")
+    t = got["root_checks"]["target"]
+    assert t["reachable"] == "no" and t["n_unordered"] == N_ISLAND and t["n_off_lineage"] == 0
+    (w,) = [x for x in got["warnings"] if x.startswith("The target")]
+    assert f"{N_ISLAND} of its cells (100%) have no pseudotime" in w and "none is on the root's lineage" in w
+    assert compute_dpt(a, "stage", "early", target_value="late")["warnings"] == []
+    # A cell root with no PAGA graph has no groups to read a lineage in: said, not guessed
+    cell = compute_dpt(a, root_cell="c3", target_column="stage", target_value="late")
+    assert "skipped" in cell["root_checks"]["target"] and cell["root_checks"]["target"]["n_cells"] > 0
+    # Before anything is computed: a typo is told it is a typo
+    with pytest.raises(TrajectoryError, match="'lat' is not a value of 'stage'. Closest: late"):
+        compute_dpt(a, "stage", "early", target_value="lat")
+    with pytest.raises(TrajectoryError, match="Column 'nope' not found"):
+        compute_dpt(a, "stage", "early", target_column="nope", target_value="late")
+    for kw in ({"root_cell": "c3", "target_value": "late"}, {"root_column": "stage", "root_value": "early",
+                                                              "target_column": "stage"}):
+        with pytest.raises(TrajectoryError, match="target_value"):
+            compute_dpt(a, **kw)
+
+
 def test_a_small_group_between_two_lineages_does_not_join_them():
     """QA-7 (B4): 33 cycling myeloid cells linked macrophages to 734 mast cells; measured against
     the smaller group the bridge passed the 1% rule and DPT put mast cells last with no warning.

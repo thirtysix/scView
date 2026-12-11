@@ -431,6 +431,14 @@ async def test_endpoint_rejects_bad_requests(client, dataset_manager):
     assert r.status_code == 404
     r = await client.post(url, json={"root_column": "stage", "root_value": "nope"})
     assert r.status_code == 400
+    # A target (the state the process is followed to) is checked as cheaply
+    root = {"root_column": "stage", "root_value": "early"}
+    r = await client.post(url, json={**root, "target_column": "nope", "target_value": "late"})
+    assert r.status_code == 404
+    r = await client.post(url, json={**root, "target_value": "lat"})
+    assert r.status_code == 400 and "'lat' is not a value of 'stage'. Closest: late" in r.json()["detail"]
+    r = await client.post(url, json={**root, "target_column": "stage"})
+    assert r.status_code == 422 and "target_value" in r.json()["detail"]
     r = await client.post(url, json={"root_column": "stage", "root_value": "early"})
     assert r.status_code == 400 and "PCA" in r.json()["detail"]
 

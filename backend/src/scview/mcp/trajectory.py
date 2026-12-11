@@ -136,6 +136,13 @@ async def pseudotime(
     root_cell: Annotated[str | None, Field(max_length=512, description=(
         "Instead of a group: one cell's name (obs name) to start from, e.g. a cell at the tip of the start "
         "state. Give root_cell, or root_column with root_value, not both."))] = None,
+    target_value: Annotated[str | None, Field(max_length=256, description=(
+        "Optional: the state you are following the process TO (e.g. the mature cell type), a value of "
+        "target_column. It changes no pseudotime value; the reply then says whether the root reaches it "
+        "(target.reachable yes | partly | no) and offers no subset of the root's lineage that would be "
+        "without it."))] = None,
+    target_column: Annotated[str | None, Field(max_length=256, description=(
+        "Obs column holding target_value; root_column when left out (needed with root_cell)."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Diffusion pseudotime (scanpy's DPT) from a root group or one root cell, saved as the obs
@@ -143,10 +150,14 @@ async def pseudotime(
     root runs; scview_dpt_cell_<name> for a cell). The reply has the route's warnings word for word
     (a root inside the PAGA tree, a pseudotime that runs against another one, weakly linked cells
     left out, groups not on a path from the root: their value is distance, not progress), n_detached and n_unreachable, and each group's median pseudotime, earliest first
-    (root_column's groups, or PAGA's for a cell root). Without a root: the pseudotime columns the
-    dataset holds and how each was made."""
+    (root_column's groups, or PAGA's for a cell root). When groups sit off the root's lineage, subset
+    names the subset_dataset call for the lineage and the groups it leaves out; give target_value
+    (the state the process is followed to) to be told whether the root reaches it. Without a root:
+    the pseudotime columns the dataset holds and how each was made."""
     n = clamp(limit)
     if root_column is None and root_value is None and root_cell is None:
+        if target_value is not None or target_column is not None:
+            raise ToolError("A target needs a root: give root_column with root_value, or root_cell.")
         d = await _get(f"{_ds(dataset_id)}/trajectory")
         out = {"dataset_id": dataset_id, "pseudotime_columns": d.get("pseudotime_columns") or [],
                "runs": {c: _run_record(p) for c, p in (d.get("runs") or {}).items()},
@@ -164,6 +175,8 @@ async def pseudotime(
         raise ToolError("Give both root_column and root_value (or root_cell, or none to list the pseudotime columns).")
     else:
         body = {"root_column": root_column, "root_value": root_value}
+    if target_value is not None or target_column is not None:
+        body |= {"target_column": target_column, "target_value": target_value}
     r = await _post(f"{_ds(dataset_id)}/trajectory/dpt", body)
     out = {"dataset_id": dataset_id, "warnings": r.get("warnings") or [], **_run_record(r),
            **pick(r, "root_rule", "diffmap_n_comps", "n_dcs")}
@@ -184,7 +197,12 @@ async def pseudotime(
             "n_on_lineage": len(lineage.get("lineage") or []), "weakest_on_lineage": lineage.get("weakest_on"),
             "off_lineage": [pick(x, "group", "n_cells", "widest_share", "via") for x in off[:12]],
             **({"n_off_lineage": len(off)} if len(off) > 12 else {})}
-    if lineage.get("off_lineage") and any("not on a path" in w for w in out["warnings"]):
+    target = (r.get("root_checks") or {}).get("target") or {}
+    if target:  # the state the process is followed to: does the root reach it
+        out["target"] = target
+    if (lineage.get("off_lineage") and any("not on a path from" in w and not w.startswith("The target")
+                                           for w in out["warnings"])
+            and target.get("reachable") != "no"):  # never a subset without the target
         # groups off the root's lineage: their own dataset gives a pseudotime of the lineage alone
         # ... and says what it is without (QA round 12: it dropped the cells the process was followed to)
         left = [x.get("group") for x in lineage["off_lineage"]]

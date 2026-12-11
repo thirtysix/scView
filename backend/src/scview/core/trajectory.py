@@ -668,12 +668,100 @@ def lineage_check(adata, work: ad.AnnData, pt: np.ndarray, column: str,
     return out
 
 
+# A target (``target_check``) is on a path from the root when at least TARGET_ON of its cells sit
+# in groups on the root's lineage, not on one when at most TARGET_OFF do, partly in between.
+TARGET_ON, TARGET_OFF = 0.9, 0.1
+TARGET_CHOICE = ("Give target_value (the state the process is followed to) with target_column, the obs column "
+                 "that holds it; target_column alone can be left out when the root is given by a column (the "
+                 "target is then a value of that column).")
+
+
+def target_cells(adata, column: str | None, value: str | None, root_column: str | None) -> tuple[str, np.ndarray]:
+    """(the target's column, its cells); refuses a column or value the dataset does not have,
+    the value with its closest ones (core/column_values.py)."""
+    from scview.core import column_values
+
+    column = column or root_column
+    if value is None or column is None:
+        raise TrajectoryError(TARGET_CHOICE)
+    if column not in adata.obs.columns:
+        raise TrajectoryError(f"Column '{column}' not found.")
+    col = adata.obs[column]
+    cells = (col.astype(str).where(col.notna()) == value).to_numpy()
+    if not cells.any():
+        raise TrajectoryError(column_values.missing_value(value, column, column_values.present(col)))
+    return column, cells
+
+
+def target_check(adata, pt: np.ndarray, lineage: dict[str, Any] | None, column: str, value: str,
+                 cells: np.ndarray) -> dict[str, Any]:
+    """Whether the root reaches a target the user names (``column`` = ``value``: the state the
+    process is followed to), read from the lineage check: the target's cells in groups on the
+    root's lineage, in groups off it, and with no pseudotime at all (unreachable or left out).
+
+    QA round 12 followed OPC -> oligodendrocyte: every mature oligodendrocyte sat off the root's
+    lineage, and the reply advised a dataset of the lineage, without the cells the question was
+    about. ``reachable`` "no" or "partly" comes with a ``warning``; on "no" the caller advises
+    no subset. ``skipped`` when there is no lineage to read (a cell root without a PAGA graph)."""
+    n = int(cells.sum())
+    out: dict[str, Any] = {"column": column, "value": value, "n_cells": n}
+    if lineage is None:
+        return out | {"skipped": "no groups to read the root's lineage in: give the root as a group, or run "
+                                 "PAGA first"}
+    _, labels = _group_labels(adata, lineage["column"])
+    labels = labels.to_numpy(dtype=object)[cells]
+    ordered = np.isfinite(pt[cells])
+    on = ordered & np.isin(labels, lineage["lineage"])
+    n_on, n_unordered = int(on.sum()), int((~ordered).sum())
+    n_off = n - n_on - n_unordered
+
+    def groups(mask: np.ndarray) -> list[dict[str, Any]]:
+        counts = pd.Series(labels[mask]).value_counts()
+        return [{"group": str(g), "n_cells": int(c)} for g, c in counts.items()]
+
+    share = n_on / n
+    reach = "yes" if share >= TARGET_ON else "no" if share <= TARGET_OFF else "partly"
+    out |= {"lineage_column": lineage["column"], "reachable": reach, "on_share": round(share, 4),
+            "n_on_lineage": n_on, "n_off_lineage": n_off, "n_unordered": n_unordered,
+            "on_groups": groups(on), "off_groups": groups(ordered & ~on)}
+    if reach == "yes":
+        return out
+
+    def named(rows: list[dict[str, Any]], counts: bool) -> str:
+        shown = ", ".join(f"'{r['group']}'" + (f" {r['n_cells']:,}" if counts else "") for r in rows[:LINEAGE_NAMED])
+        return shown + (f" and {len(rows) - LINEAGE_NAMED} more" if len(rows) > LINEAGE_NAMED else "")
+
+    parts, first = [], " of its cells"
+    if n_off:
+        parts.append(f"{n_off:,}{first} ({n_off / n:.0%}) are in groups of {lineage['column']} the root reaches only "
+                     f"through a narrow link ({named(out['off_groups'], True)})")
+        first = ""
+    if n_unordered:
+        parts.append(f"{n_unordered:,}{first} ({n_unordered / n:.0%}) have no pseudotime (no route from the root "
+                     "through the neighbour graph, or left out as weakly linked)")
+    parts.append(f"{n_on:,} ({share:.0%}) are on the root's lineage (in {named(out['on_groups'], False)})" if n_on
+                 else "none is on the root's lineage")
+    head = f"The target ({column} = '{value}', {n:,} cells) is "
+    if reach == "no":
+        out["warning"] = (
+            f"{head}not on a path from the root: {'; '.join(parts)}. DPT cannot follow the step from the root to "
+            "this target on this graph" + (": where the target has a pseudotime, it is distance from the root, not "
+                                           "progress" if n_off else "")
+            + ". A dataset of the root's lineage would leave the target out, so none is suggested.")
+    else:
+        out["warning"] = (
+            f"{head}only partly on a path from the root: {'; '.join(parts)}. Read the target's pseudotime as "
+            "progress only in its groups on the lineage; in the others it is distance from the root.")
+    return out
+
+
 def _fmt(v: float) -> str:
     return f"{v:.2g}" if v < 0.1 else f"{v:.2f}"
 
 
 def compute_dpt(adata, root_column: str | None = None, root_value: str | None = None, *,
-                root_cell: str | None = None, velocity_check=None) -> dict[str, Any]:
+                root_cell: str | None = None, velocity_check=None,
+                target_column: str | None = None, target_value: str | None = None) -> dict[str, Any]:
     """Diffusion pseudotime from a root group (``root_column`` = ``root_value``: the group's
     most central cell, ``root_cell``) or from one cell named by ``root_cell``; writes
     ``DPT_COLUMN`` into ``adata``.
@@ -684,6 +772,11 @@ def compute_dpt(adata, root_column: str | None = None, root_value: str | None = 
     (also recorded in ``uns`` and the provenance history), with ``warnings`` and the
     ``root_checks`` behind them (``root_warnings``; ``velocity_check(column, group)`` gives
     the saved velocity run's direction check from that group, or None).
+
+    ``target_value`` (in ``target_column``, else in ``root_column``): the state the process is
+    followed to. It changes no value: the run then says whether the root reaches it
+    (``target_check``, ``root_checks["target"]``), and advises no dataset of the root's lineage
+    when that would be without the target.
     """
     by_cell = root_cell is not None
     if by_cell == (root_column is not None or root_value is not None) or (
@@ -705,6 +798,9 @@ def compute_dpt(adata, root_column: str | None = None, root_value: str | None = 
         if not in_group.any():
             raise TrajectoryError(f"No cells have {root_column} = '{root_value}'.")
         what = f"'{root_value}' cells"
+    target = None
+    if target_column is not None or target_value is not None:  # refused before anything is computed
+        target = target_cells(adata, target_column, target_value, None if by_cell else root_column)
 
     source = graph_source(adata)
     work = _scratch_with_graph(adata, source)
@@ -767,13 +863,19 @@ def compute_dpt(adata, root_column: str | None = None, root_value: str | None = 
     found, checks = root_warnings(adata, pt, iroot, named, velocity_check, lineage_of, given)
     warnings.extend(found)
     lineage_col = root_column if not by_cell else (checks.get("paga") or {}).get("column")
-    if lineage_col:
-        lineage = _lineage(lineage_col)
-        if lineage is not None:
-            checks["lineage"] = lineage
-            advice = lineage.pop("advice", "")
-            if lineage.get("warning"):
-                warnings.append(f"{lineage.pop('warning')} {advice}")
+    lineage = _lineage(lineage_col) if lineage_col else None
+    aimed = target_check(adata, pt, lineage, target[0], target_value, target[1]) if target else None
+    if lineage is not None:
+        checks["lineage"] = lineage
+        advice = lineage.pop("advice", "")
+        if lineage.get("warning"):
+            # no dataset of the lineage is advised when it would be without the target
+            keep = aimed is None or aimed.get("reachable") != "no"
+            warnings.append(lineage.pop("warning") + (f" {advice}" if keep else ""))
+    if aimed is not None:
+        checks["target"] = aimed
+        if aimed.get("warning"):
+            warnings.append(aimed.pop("warning"))
 
     params: dict[str, Any] = {
         "column": DPT_COLUMN,
