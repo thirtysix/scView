@@ -197,7 +197,9 @@ async def test_work_that_does_not_fit_is_refused_before_anything_is_done(client,
     assert detail.startswith(f"{label} on traj needs about 10.0 GB at its peak; scView has ")
     assert "Raise SCVIEW_MEMORY_GB" in detail
     # nothing was run, held, listed or dropped for it, and the file is as it was
-    assert dropped == [] and not dataset_manager.is_busy(did)
+    from scview.core import obs_writes
+
+    assert dropped == [] and not dataset_manager.is_busy(did) and not obs_writes.is_locked(did)
     assert activity_registry.running(did) == [] and dataset_manager._reads == {}
     assert not (Path(dataset_manager.data_dir) / "derived" / did).exists()
 
@@ -282,6 +284,80 @@ async def test_a_client_that_goes_away_leaves_the_work_held_and_listed_until_its
     # ... and the work was saved all the same
     listed = (await client.get(f"{API}/datasets/{did}/trajectory")).json()
     assert tr.DPT_COLUMN in listed["pseudotime_columns"]
+
+
+async def test_a_request_waiting_for_a_run_holds_nothing_the_run_would_wait_for(client, dataset_manager, monkeypatch):
+    """A run takes the dataset just after a pseudotime request has opened it (the request is
+    between its checks and the dataset's lock). The request used to reserve before it had the
+    dataset: waiting for the run, it held its bytes and was listed as running, and the run's
+    pre-step check counted that reservation as memory still to be taken. A step that fits
+    alone then waited (``QUEUE_WAIT_SECONDS``, 30 minutes) for a request that was itself
+    waiting for the run, and stopped."""
+    import anndata as ad
+    import numpy as np
+
+    from scview.core import obs_writes, preflight, run_watchdog
+    from scview.core.run_watchdog import RunControl, RunWatchdog
+
+    did, _ = _register(dataset_manager, _graphed())
+    assert (await client.get(f"{API}/datasets/{did}")).status_code == 200
+    _budget(monkeypatch)  # 8 GB limit, 1 GB used
+    monkeypatch.setattr("scview.api.v1.trajectory.dpt_need", lambda g, rows=0: 4 * GB)
+    # The run's next step needs 5 GB (4 at the low end): fits in the 7 free, not beside 4 more.
+    monkeypatch.setattr(preflight, "step_peak_for", lambda *a, **k: 5 * GB)
+    monkeypatch.setattr(run_watchdog, "QUEUE_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(run_watchdog, "QUEUE_WAIT_SECONDS", 0.5)
+    asked = []
+    real_reserve = dataset_manager.reserve
+
+    async def reserve(dataset_id, need, *args, **kw):
+        if str(kw.get("what", "")).startswith("Pseudotime"):
+            asked.append(obs_writes.is_locked(did))
+        return await real_reserve(dataset_id, need, *args, **kw)
+
+    monkeypatch.setattr(dataset_manager, "reserve", reserve)
+    lock = obs_writes.dataset_lock(did)
+    events: list[dict] = []
+    control = RunControl(RunWatchdog(read=lambda: run_watchdog.Memory(None, None, False)))
+    control.watchdog.emit = events.append
+    real_open = dataset_manager.get_or_load_dataset
+    opened = []
+
+    async def open_then_the_run_starts(dataset_id):
+        adaptor = await real_open(dataset_id)
+        if not opened:  # the request has the dataset open; now the run claims it, as processing does
+            opened.append(dataset_id)
+            await lock.acquire()
+            dataset_manager.mark_busy(did)
+            dataset_manager.reserve_run(did, 1 * GB)
+            processing._queue(dataset_manager, did, control)
+        return adaptor
+
+    monkeypatch.setattr(dataset_manager, "get_or_load_dataset", open_then_the_run_starts)
+    task = asyncio.ensure_future(client.post(f"{API}/datasets/{did}/trajectory/dpt",
+                                             json={"root_column": "stage", "root_value": "early"}))
+    try:
+        for _ in range(1000):  # until the request waits for the dataset
+            if lock._waiters:
+                break
+            await asyncio.sleep(0.01)
+        assert lock._waiters, ("the request never asked for the dataset", task.done())
+        # Waiting, it holds no memory and is not said to be running ...
+        assert asked == [] and dataset_manager._reads == {}
+        assert activity_registry.running(did) == []
+        assert control.others_growth(1 * GB) == 0
+        # ... so the run's step goes on at once: nothing to wait for.
+        step = ad.AnnData(np.ones((3, 2), dtype=np.float32))
+        stop = await asyncio.wait_for(asyncio.to_thread(control.halt_before, "pca", step, None), 20)
+        assert stop is None and events == []
+    finally:
+        dataset_manager.release_run(did)
+        dataset_manager.mark_idle(did)
+        lock.release()
+    r = await task
+    assert r.status_code == 200, r.text
+    assert asked == [True]  # reserved once the dataset was the request's own
+    assert dataset_manager._reads == {} and activity_registry.running(did) == []
 
 
 async def test_work_that_never_starts_ends_at_once(dataset_manager):
