@@ -272,6 +272,165 @@ def read_rows(M, keep: np.ndarray):
     return out
 
 
+# Stored values read from the file at a time by ``read_rows_in_blocks`` (their values, their
+# indices as stored, often int64, and a mask of them: ~14 bytes a value, 2M: ~28 MB).
+BLOCK_VALUES = 2_000_000
+
+
+def _stored_sparse(M) -> str | None:
+    """"csr" / "csc" for a backed dataset's sparse matrix whose h5 group can be read
+    directly (anndata's sparse dataset), else None (dense, or a large dataset's guarded one)."""
+    fmt = getattr(M, "format", None)
+    if fmt in ("csr", "csc") and getattr(M, "group", None) is not None and not hasattr(M, "row_blocks"):
+        return fmt
+    return None
+
+
+def _index_dtype(n_values: int, n_minor: int):
+    """scipy's own choice for a matrix of that size (int32 unless it cannot hold it)."""
+    return np.int32 if max(n_values, n_minor) <= np.iinfo(np.int32).max else np.int64
+
+
+def _csr_rows_in_blocks(M, keep: np.ndarray) -> sp.csr_matrix:
+    group = M.group
+    data, indices = group["data"], group["indices"]
+    indptr = np.asarray(group["indptr"][:], dtype=np.int64)
+    rows = np.flatnonzero(keep)
+    starts, stops = indptr[rows], indptr[rows + 1]
+    del indptr
+    out_ptr = np.zeros(rows.size + 1, dtype=np.int64)
+    np.cumsum(stops - starts, out=out_ptr[1:])
+    total = int(out_ptr[-1])
+    out_data = np.empty(total, dtype=data.dtype)
+    out_idx = np.empty(total, dtype=_index_dtype(total, int(M.shape[1])))
+    # Rows whose values lie within one chunk of each other are read in one call: that
+    # chunk is decompressed either way, and a call per row is slow (a cell type's cells
+    # lie scattered over an atlas). A read never spans more than a block of values.
+    gap = max(1024, int((data.chunks or (0,))[0]))
+    breaks = np.flatnonzero(starts[1:] - stops[:-1] > gap) + 1
+    for r0, r1 in zip(np.concatenate(([0], breaks)), np.concatenate((breaks, [rows.size]))):
+        while r0 < r1:
+            # as many of the run's rows as a block holds (one row alone, however long)
+            r = int(np.searchsorted(stops[r0:r1], starts[r0] + BLOCK_VALUES, side="right")) + r0
+            r = min(max(r, r0 + 1), r1)
+            a, b = int(starts[r0]), int(stops[r - 1])
+            o0, o1 = int(out_ptr[r0]), int(out_ptr[r])
+            if b > a:
+                if o1 - o0 == b - a:  # consecutive rows: the span as it is
+                    out_data[o0:o1] = data[a:b]
+                    out_idx[o0:o1] = indices[a:b]
+                else:
+                    edge = np.zeros(b - a + 1, dtype=np.int8)
+                    np.add.at(edge, starts[r0:r] - a, 1)
+                    np.add.at(edge, stops[r0:r] - a, -1)
+                    take = np.cumsum(edge[:-1], dtype=np.int8).astype(bool)
+                    del edge
+                    out_data[o0:o1] = data[a:b][take]
+                    out_idx[o0:o1] = indices[a:b][take]
+                    del take
+            r0 = r
+    ptr = out_ptr.astype(out_idx.dtype, copy=False)
+    return sp.csr_matrix((out_data, out_idx, ptr), shape=(rows.size, int(M.shape[1])), copy=False)
+
+
+def _csc_rows_in_blocks(M, keep: np.ndarray) -> sp.csc_matrix:
+    group = M.group
+    data, indices = group["data"], group["indices"]
+    indptr = np.asarray(group["indptr"][:], dtype=np.int64)
+    n_cols = int(M.shape[1])
+    n_rows = int(keep.sum())
+    new_row = np.cumsum(keep, dtype=np.int64) - 1  # a kept row's place among the kept ones
+    idx_dtype = _index_dtype(int(indptr[-1]), n_rows)
+    out_ptr = np.zeros(n_cols + 1, dtype=np.int64)
+    parts_data, parts_idx = [], []
+    j0 = 0
+    while j0 < n_cols:
+        # columns of about a block of values (one column alone, however long)
+        j1 = int(np.searchsorted(indptr, indptr[j0] + BLOCK_VALUES, side="right")) - 1
+        j1 = min(max(j1, j0 + 1), n_cols)
+        a, b = int(indptr[j0]), int(indptr[j1])
+        if b > a:
+            idx = indices[a:b]
+            take = keep[idx]
+            kept = np.zeros(b - a + 1, dtype=np.int64)
+            np.cumsum(take, out=kept[1:])
+            out_ptr[j0 + 1:j1 + 1] = out_ptr[j0] + kept[indptr[j0 + 1:j1 + 1] - a]
+            del kept
+            parts_idx.append(new_row[idx[take]].astype(idx_dtype, copy=False))
+            del idx
+            parts_data.append(data[a:b][take])
+            del take
+        else:
+            out_ptr[j0 + 1:j1 + 1] = out_ptr[j0]
+        j0 = j1
+    out_data = np.concatenate(parts_data) if parts_data else np.empty(0, dtype=data.dtype)
+    del parts_data
+    out_idx = np.concatenate(parts_idx) if parts_idx else np.empty(0, dtype=idx_dtype)
+    del parts_idx
+    ptr = out_ptr.astype(_index_dtype(int(out_ptr[-1]), n_rows), copy=False)
+    out_idx = out_idx.astype(ptr.dtype, copy=False)
+    return sp.csc_matrix((out_data, out_idx, ptr), shape=(n_rows, n_cols), copy=False)
+
+
+def read_rows_in_blocks(M, keep: np.ndarray):
+    """``read_rows`` in bounded memory, for a group of cells of a dataset too large to read:
+    the rows of on-disk ``M`` where ``keep`` is True, equal to ``read_matrix(M)[keep]`` (same
+    format, values and stored order), holding the rows and one block of the file at a time
+    (``read_rows`` holds a CSR's rows 1.85 times while it joins them, and a whole CSC).
+    A CSR is read row run by row run straight into the result; a CSC column block by column
+    block, keeping the rows' values (every stored value passes through, never all at once).
+    ``rows_in_blocks_bytes`` says what it takes."""
+    kind = _stored_sparse(M) if on_disk(M) else None
+    if kind is None or keep.all():
+        return read_rows(M, keep) if on_disk(M) else M[keep]
+    return _csr_rows_in_blocks(M, keep) if kind == "csr" else _csc_rows_in_blocks(M, keep)
+
+
+def rows_stored_values(M, keep: np.ndarray) -> int:
+    """Stored values of the rows ``keep`` of ``M``, in memory or on disk, without reading a
+    value: a CSR from its ``indptr``; a CSC by a pass over its row indices in blocks (on disk
+    that reads the index array, about half the matrix's bytes); dense: every cell x gene.
+    A group's share of the matrix would be wrong by its cells' richness: on a liver dataset
+    the cell types differ 4-fold in genes detected per cell."""
+    n = int(keep.sum())
+    if sp.issparse(M) and M.format == "csr":
+        return int(np.diff(M.indptr)[keep].sum())
+    kind = _stored_sparse(M) if on_disk(M) else None
+    if kind == "csr":
+        return int(np.diff(np.asarray(M.group["indptr"][:], dtype=np.int64))[keep].sum())
+    if kind == "csc" or (sp.issparse(M) and M.format == "csc"):
+        indices = M.group["indices"] if kind else M.indices
+        return sum(int(np.count_nonzero(keep[indices[a:a + BLOCK_VALUES]]))
+                   for a in range(0, int(indices.shape[0]), BLOCK_VALUES))
+    if sp.issparse(M):  # another sparse format: its share
+        return int(M.nnz * n / max(1, M.shape[0]))
+    return n * int(M.shape[1])
+
+
+def rows_in_blocks_bytes(M, keep: np.ndarray, values: int | None = None) -> int:
+    """Memory ``read_rows_in_blocks(M, keep)`` takes BEYOND the rows it returns (0 for a
+    matrix in memory): a block of the file, the index arrays it walks and h5py's buffers;
+    for a CSC also the rows a second time (the blocks' pieces while they are joined).
+    ``values``: the rows' stored values when the caller has them (``rows_stored_values``)."""
+    if not on_disk(M):
+        return 0
+    n_all, n_genes = int(M.shape[0]), int(M.shape[1])
+    n = int(keep.sum())
+    kind = _stored_sparse(M)
+    if kind is None:  # dense: read_rows reads DENSE_ROWS rows at a time
+        return int(DENSE_ROWS * n_genes * np.dtype(M.dtype).itemsize + preflight.READ_FIXED)
+    group = M.group
+    item, idx = group["data"].dtype.itemsize, group["indices"].dtype.itemsize
+    if kind == "csr":  # a block: its values and indices, each beside the part taken, and the mask
+        return int(BLOCK_VALUES * (2 * max(item, idx) + 3) + (n_all + 1) * 8 + n * 32 + preflight.READ_FIXED)
+    if values is None:
+        values = rows_stored_values(M, keep)
+    # a block: its indices, the running count of the kept ones (8 B), the mask, its values;
+    # then the pieces beside the joined rows
+    return int(BLOCK_VALUES * (idx + 9 + item) + values * (item + 4) + (n_all + 2 * n_genes) * 8
+               + preflight.READ_FIXED)
+
+
 def rows_bytes(adaptor, wheres: tuple[str, ...] | list[str], n_rows: int) -> int:
     """Memory ``n_rows`` rows of the on-disk matrices ``wheres`` ("X", "raw/X") take, from
     the file header (``preflight``); 0 when the dataset is in memory."""

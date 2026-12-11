@@ -35,8 +35,9 @@ from scview.core import resolution_sweep as rs
 from scview.core import subcluster as sc_sub
 from scview.core import working_copy
 from scview.core.confounding import recorded_batch_key
-from scview.core.dataset_manager import DatasetManager, DatasetMemoryError
-from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
+from scview.core.dataset_manager import DatasetManager
+from scview.core.obs_writes import (dataset_edit, edit_room, editable, save_edit, skips_read_in,
+                                    uns_snapshot)
 from scview.dependencies import get_dataset_manager
 
 logger = logging.getLogger(__name__)
@@ -271,49 +272,59 @@ async def subcluster_group(
     dm: DatasetManager = Depends(get_dataset_manager),
 ):
     """Split one group of a column into sub-clusters on its own graph, saved as
-    ``<column>_sub`` (core/subcluster.py)."""
+    ``<column>_sub`` (core/subcluster.py).
+
+    A dataset opened from disk (backed) stays there: the group's rows are read from its file
+    and the labels saved beside its matrices (obs and uns only). Before v0.99 the whole
+    dataset was read in first, which a backed atlas cannot do (709k cells at 16 GB: a 507
+    for 28.5 GB)."""
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adata(dm, dataset_id)
         large_mode.check(adaptor, "Sub-clustering",
                          "it re-runs variable genes and PCA on the group's values for every gene in memory")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
-        try:  # on obs alone, before any memory: a typo is a 400, not a read-in refusal
+        try:  # on obs alone, before any memory: a typo is a 400, not a memory refusal
             mask = sc_sub.check_request(adaptor.adata, body.column, body.group, body.resolution)
         except sc_sub.SubclusterError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        need = sc_sub.need_bytes(adaptor.adata, int(mask.sum()))
+        # Only the group's rows are read and only obs and uns saved (``labels_only``): no
+        # read-in of a backed dataset, unless its file is an older format (read in whole
+        # then, as before: ``skips_read_in``).
+        from_disk = skips_read_in(adaptor, labels_only=True)
+        # The group's stored values are counted from the file's index arrays: off the loop.
+        need, read = await held.run(sc_sub.memory_need, adaptor.adata, mask, from_disk)
+        n_cells = int(mask.sum())
         del mask
-        backed = await edit_room(dm, dataset_id, adaptor, alternative=sc_sub.SUBSET_ALTERNATIVE)
-        # The group's own work (variable genes, PCA, graph, the Leiden child) beside the
-        # read-in: reserved nowhere before v0.97 (a 620 MB backend was OOM-killed on Kang NK).
-        what = working_copy.subject(dm, dataset_id, need, "Sub-clustering")
-        try:
-            await dm.reserve(dataset_id, need, what=what, strict=True)
-        except DatasetMemoryError as exc:
-            if type(exc) is DatasetMemoryError:  # not a run's "wait for it"
-                raise exc.offering(sc_sub.SUBSET_ALTERNATIVE) from None
-            raise
-        release = working_copy.hold(dm, dataset_id, need, what)
+        backed = await edit_room(dm, dataset_id, adaptor, labels_only=True,
+                                 alternative=sc_sub.SUBSET_ALTERNATIVE)
+        logger.info("Sub-clustering %s '%s' of '%s' (%d cells) reserves %d MiB (%d of them for reading "
+                    "its rows from the file)", dataset_id, body.group, body.column, n_cells,
+                    (need + read) >> 20, read >> 20)
 
         def _run():
-            work = editable(adaptor)
+            work = editable(adaptor, labels_only=True)
             before = uns_snapshot(work)
             result = sc_sub.subcluster(work, body.column, body.group, body.resolution,
                                        batch_key=recorded_batch_key(work))
             save_edit(adaptor, work, output_path, before)
             return result
 
-        try:
-            # HVG + PCA + graph + Leiden on the group: seconds, so in a worker thread.
-            result = await held.run(_run)
-        except sc_sub.SubclusterError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))  # raised before any change
-        except Exception as exc:
-            dm.evict(dataset_id)  # the cached copy may hold a column that was never saved
-            logger.error("Sub-clustering failed for %s: %s", dataset_id, exc, exc_info=True)
-            raise HTTPException(status_code=500, detail=f"Sub-clustering failed: {exc!s}")
-        finally:
-            release()
+        # The rows' read and the group's own work (variable genes, PCA, graph, the Leiden
+        # child), reserved and held until the worker thread has ended, the file pinned open
+        # under it (a client that goes away does not end the read). Reserved nowhere before
+        # v0.97: a 620 MB backend was OOM-killed on Kang NK.
+        what = working_copy.subject(dm, dataset_id, need + read, "Sub-clustering")
+        async with working_copy.reading(dm, dataset_id, need + read, what,
+                                        alternative=sc_sub.SUBSET_ALTERNATIVE) as reading:
+            try:
+                # HVG + PCA + graph + Leiden on the group: seconds, so in a worker thread.
+                result = await reading.run_with(held, _run)
+            except sc_sub.SubclusterError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))  # raised before any change
+            except Exception as exc:
+                dm.evict(dataset_id)  # the cached copy may hold a column that was never saved
+                logger.error("Sub-clustering failed for %s: %s", dataset_id, exc, exc_info=True)
+                raise HTTPException(status_code=500, detail=f"Sub-clustering failed: {exc!s}")
         if backed:
             await working_copy.reopen_backed(dm, dataset_id, adaptor)
         else:
