@@ -19,8 +19,9 @@ All notable changes to scView are documented here. The format is based on
   size (0 reads everything). Memory estimates before opening a dataset no longer count those entries.
 - The donor/sample column is chosen by one rule everywhere. A 2-value `Resample` flag was taken for the donors of
   a 120-donor atlas (QC by sample, the one-donor cluster flag, sample PCA, deconvolution, sex and library checks):
-  re-sample flags are never samples, a column with fewer than 3 values loses to one with more, and a display
-  limit no longer changes which column is picked.
+  re-sample flags are never samples, a sample- or replicate-named column with fewer than 3 values ranks after
+  the other sample columns (a donor column keeps its place with two donors), a column with about one value per
+  cell is never taken as the samples, and a display limit no longer changes which column is picked.
 - Sample-level QC no longer names a many-valued id column as what a PC follows: the driver is the covariate with
   the smallest p, columns with a value per two profiles are never drivers, and covariates nearly as good are
   listed beside it.
