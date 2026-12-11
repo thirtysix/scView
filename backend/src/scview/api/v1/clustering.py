@@ -276,8 +276,8 @@ async def subcluster_group(
 
     A dataset opened from disk (backed) stays there: the group's rows are read from its file
     and the labels saved beside its matrices (obs and uns only). Before v0.99 the whole
-    dataset was read in first, which a backed atlas cannot do (QA round 12: 709k cells, a 507
-    for 27.6 GB)."""
+    dataset was read in first, which a backed atlas cannot do (709k cells at 16 GB: a 507
+    for 28.5 GB)."""
     async with dataset_edit(dataset_id) as held:
         adaptor = await _adata(dm, dataset_id)
         large_mode.check(adaptor, "Sub-clustering",
