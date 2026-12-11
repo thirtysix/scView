@@ -23,7 +23,7 @@ import pandas as pd
 
 from scview.core import cluster_qc
 from scview.core.confounding import batch_columns, condition_columns, recorded_batch_key
-from scview.core.replicates import MIN_REPLICATE_VALUES, donor_candidates, pick_donor
+from scview.core.replicates import MIN_REPLICATE_VALUES, donor_candidates, names_person, pick_donor
 
 MAX_GROUPS = 50  # more violins than this are unreadable side by side
 N_QUANTILES = 201  # 0, 0.5 %, ..., 100 %
@@ -54,9 +54,10 @@ def sample_grouping(adata, max_groups: int | None = MAX_GROUPS) -> tuple[str | N
     the one-donor flag, the library check and the doublet step's fallback channels, which
     are never drawn side by side). The limit never changes which column is the samples:
     when the pick has more groups, a coarser donor-like column within the limit stands in
-    (lanes of pooled donors), but never one with too few values to be replicates (QA
-    round 13: 120 donors and 143 samples were over the 50 violins, so the 2-value
-    Resample was taken as the donors by cluster QC, the sex check and QC per sample)."""
+    (lanes of pooled donors; two donors under a person's name), but never a sample-named
+    one with too few values to be replicates (QA round 13: 120 donors and 143 samples
+    were over the 50 violins, so a 2-value sample flag was taken as the donors by cluster
+    QC, the sex check and QC per sample). A per-cell column is never a candidate."""
     obs = adata.obs
     ranked = [c for c in donor_candidates(obs) if _usable(obs, c, None)]
     # A sample column that only repeats the condition loses to a real donor column.
@@ -64,8 +65,8 @@ def sample_grouping(adata, max_groups: int | None = MAX_GROUPS) -> tuple[str | N
               for c in condition_columns(obs) for lvl in obs[c].astype(str).unique()]
     donor = pick_donor(obs, ranked, levels)
     if donor and not _usable(obs, donor, max_groups):
-        fits = [c for c in ranked
-                if _usable(obs, c, max_groups) and _n_groups(obs, c) >= MIN_REPLICATE_VALUES]
+        fits = [c for c in ranked if _usable(obs, c, max_groups)
+                and (names_person(c) or _n_groups(obs, c) >= MIN_REPLICATE_VALUES)]
         donor = pick_donor(obs, fits, levels)
     if donor:
         return donor, "donor"
