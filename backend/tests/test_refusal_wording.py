@@ -38,8 +38,13 @@ def _too_big(monkeypatch, hosted: bool = False) -> None:
 @pytest.mark.parametrize("hosted", [False, True])
 async def test_backed_subcluster_507_offers_a_new_dataset_of_the_group(
         client, dataset_manager, backed, monkeypatch, hosted):
+    """A file from before anndata 0.8 is still read in whole (a current one gives up the
+    group's rows alone, v0.99: tests/test_subcluster_backed.py); its refusal names the route."""
+    from scview.core import obs_writes
+
     did = _register(Path(dataset_manager.data_dir))
     _too_big(monkeypatch, hosted)
+    monkeypatch.setattr(obs_writes, "_current_h5ad", lambda path: False)
     r = await client.post(f"{API}/datasets/{did}/clustering/subcluster", json={"column": "grp", "group": "a"})
     assert r.status_code == 507, r.text
     detail = r.json()["detail"]
@@ -83,7 +88,7 @@ async def test_subcluster_reserves_the_group_s_own_work(client, dataset_manager,
 
     did = _register(Path(dataset_manager.data_dir))
     _too_big(monkeypatch)
-    monkeypatch.setattr(subcluster, "need_bytes", lambda adata, n: 100 * GB)
+    monkeypatch.setattr(subcluster, "need_bytes", lambda adata, n, values=None: 100 * GB)
     r = await client.post(f"{API}/datasets/{did}/clustering/subcluster", json={"column": "grp", "group": "a"})
     assert r.status_code == 507, r.text
     detail = r.json()["detail"]
@@ -97,7 +102,7 @@ async def test_subcluster_holds_its_estimate_while_it_runs(client, dataset_manag
     monkeypatch.setattr(memory_budget, "read_budget",
                         lambda *a, **k: memory_budget.MemoryBudget(64 * GB, 1 * GB, True, "container limit"))
     monkeypatch.setattr(memory_budget, "release_memory", lambda: None)
-    monkeypatch.setattr(subcluster, "need_bytes", lambda adata, n: 3 * GB)
+    monkeypatch.setattr(subcluster, "need_bytes", lambda adata, n, values=None: 3 * GB)
     seen = []
     real = subcluster.subcluster
 

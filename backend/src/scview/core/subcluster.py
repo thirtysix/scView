@@ -32,8 +32,9 @@ N_TOP_GENES = 2000
 N_PCS = 30
 N_NEIGHBORS = 15
 
-# What works when the read-in does not fit (``more_memory_advice``'s alternative, after "or"):
-# a new dataset holds only the group's cells. As ``hvg_sensitivity.SUBSET_WAY``.
+# What works when the group's rows and work do not fit beside the open datasets (an older
+# file: when its read-in does not) (``more_memory_advice``'s alternative, after "or"): a new
+# dataset holds only the group's cells. As ``hvg_sensitivity.SUBSET_WAY``.
 SUBSET_ALTERNATIVE = ("make a dataset of that group first (Unified View > New dataset…, or the "
                       "MCP tool subset_dataset) and cluster it there")
 SEED = 0
@@ -47,12 +48,27 @@ def target_column(column: str) -> str:
     return column if column.endswith("_sub") else f"{column}_sub"
 
 
+def _sources(adata: ad.AnnData) -> list[tuple[Any, pd.Index]]:
+    """The matrices ``_log_expression`` tries, in its order, each with its genes' names:
+    the counts layer alone when the dataset keeps one, else .raw (if any), then X."""
+    if "counts" in adata.layers:
+        return [(adata.layers["counts"], adata.var_names)]
+    raw = [(adata.raw.X, adata.raw.var_names)] if adata.raw is not None else []
+    return [*raw, (adata.X, adata.var_names)]
+
+
 def _log_expression(adata: ad.AnnData, mask: np.ndarray) -> ad.AnnData:
     """The group's cells, log-normalised, all genes: from counts when the dataset
-    keeps them, else .raw or X when they hold log-normalised values."""
+    keeps them, else .raw or X when they hold log-normalised values.
+
+    Of a dataset opened from disk (backed) only the group's rows are read, in blocks
+    (``working_copy.read_rows_in_blocks``): the same matrix as a slice of the dataset in
+    memory, so the sub-clusters are the same, and a 709k-cell atlas that cannot be read
+    in gives up a 30k-cell group."""
     import scanpy as sc
 
     from scview.core.pipeline import looks_like_counts
+    from scview.core.working_copy import read_rows_in_blocks
 
     def _from_counts(X, var_names) -> ad.AnnData:
         sub = ad.AnnData(X=X.astype(np.float32), var=pd.DataFrame(index=var_names))
@@ -60,11 +76,11 @@ def _log_expression(adata: ad.AnnData, mask: np.ndarray) -> ad.AnnData:
         sc.pp.log1p(sub)
         return sub
 
+    sources = _sources(adata)
     if "counts" in adata.layers:
-        return _from_counts(adata.layers["counts"][mask], adata.var_names)
-    sources = [(adata.raw.X, adata.raw.var_names)] if adata.raw is not None else []
-    for X, names in [*sources, (adata.X, adata.var_names)]:
-        X = X[mask]
+        return _from_counts(read_rows_in_blocks(sources[0][0], mask), adata.var_names)
+    for X, names in sources:
+        X = read_rows_in_blocks(X, mask)
         if looks_like_counts(X):
             return _from_counts(X, names)
         if float(X.min()) >= 0:  # log-normalised (scaled data has negatives)
@@ -134,25 +150,39 @@ def _stored_values(X) -> int:
     return int(np.prod(X.shape))
 
 
-def need_bytes(adata: ad.AnnData, n_cells: int) -> int:
-    """Estimated peak of sub-clustering a group of ``n_cells`` beyond the dataset in memory
-    (the read-in of a backed dataset is ``edit_room``'s). Reads no matrix: the group's stored
-    values are its share of the source's (``_log_expression`` picks the same source)."""
+def need_bytes(adata: ad.AnnData, n_cells: int, values: float | None = None) -> int:
+    """Estimated peak of sub-clustering a group of ``n_cells`` beyond the dataset as it is
+    held: the group's rows and the work on them. Reads no matrix. ``values``: the group's
+    stored values in the source (``_log_expression``'s first choice) when the caller counted
+    them (``memory_need``); else its share of the source's, which is under for a group whose
+    cells are richer than the rest. Reading the rows from a backed dataset's file takes
+    ``memory_need``'s second number more."""
     from scview.core import numba_warm, preflight
 
-    if "counts" in adata.layers:
-        X = adata.layers["counts"]
-    elif adata.raw is not None:
-        X = adata.raw.X
-    else:
-        X = adata.X
+    X = _sources(adata)[0][0]
     n_all, n_genes = (int(x) for x in X.shape)
-    values = _stored_values(X) * n_cells / max(1, n_all)
+    if values is None:
+        values = _stored_values(X) * n_cells / max(1, n_all)
     hvg = min(N_TOP_GENES, n_genes)
     leiden_child = preflight.CNV_LEIDEN_FIXED + n_cells * preflight.CNV_LEIDEN_PER_CELL
     work = max(values * NEED_BYTES_PER_VALUE, n_cells * hvg * NEED_BYTES_PER_CELL_GENE + leiden_child)
     search = "euclidean" if n_cells >= numba_warm.SEARCH_MIN_CELLS else None  # exact below it
     return int(work + numba_warm.library_bytes(search) + NEED_FIXED)
+
+
+def memory_need(adata: ad.AnnData, mask: np.ndarray, from_disk: bool = True) -> tuple[int, int]:
+    """What sub-clustering the cells ``mask`` reserves: ``need_bytes`` on the group's stored
+    values, counted from the source's index arrays (a CSR's ``indptr``; a CSC's row indices,
+    on disk a pass over that array, in a worker thread), and what reading its rows from the
+    file takes beyond them (``working_copy.rows_in_blocks_bytes``; 0 for a dataset in memory
+    or with ``from_disk`` False: one that is read in whole first, the route's older files).
+    Both for ``_log_expression``'s first choice of matrix, as ``need_bytes``."""
+    from scview.core import working_copy
+
+    X = _sources(adata)[0][0]
+    values = working_copy.rows_stored_values(X, mask)
+    read = working_copy.rows_in_blocks_bytes(X, mask, values) if from_disk else 0
+    return need_bytes(adata, int(mask.sum()), values), read
 
 
 def subcluster(
