@@ -134,6 +134,11 @@ def check_request(adata: ad.AnnData, column: str, group: str,
 # said), warm / cold: 646 cells 308 / 381 MiB (said 412 warm), 1,353 377 / 399 (446), 4,225
 # 493 / 487 (585), 6,573 620 / 549 (698), 13,836 938 / 973 (1,046). The cold compile rose less
 # than ``library_bytes`` says (+650 MiB): over in a fresh backend only (research/v097/subcluster).
+# Step by step on 31,392 cells x 17,631 genes (43.2M values, 2,000 variable genes; v0.99,
+# research/v099/subrows): the values' steps peak at 20 B a value (variable genes), the PCA at
+# 24 B a cell and variable gene (6 x the scaled float32 matrix), the Leiden child comes after
+# it. The second term below covers the PCA only with the child's share added (50.5 KB a cell
+# against the PCA's 48), and only since the all-genes matrix is let go before scaling.
 NEED_BYTES_PER_VALUE = 24
 NEED_BYTES_PER_CELL_GENE = 20
 NEED_FIXED = 100 * 1024**2
@@ -207,7 +212,14 @@ def subcluster(
         sub.obs[batch_key] = adata.obs.loc[mask, batch_key].astype(str).to_numpy()
 
     sc.pp.highly_variable_genes(sub, n_top_genes=min(N_TOP_GENES, sub.n_vars), flavor="seurat")
-    sub = sub[:, sub.var["highly_variable"]].copy()
+    full = sub
+    sub = full[:, full.var["highly_variable"]].copy()
+    # The all-genes matrix is let go now. An AnnData sits in reference cycles, so it stayed
+    # until some later garbage collection, beside the scaled matrix and the PCA: a 31,392-cell
+    # group of a 709k-cell atlas rose 1,790 MiB once the libraries were loaded (1,762
+    # reserved), 330 of them this matrix; a first run's imports happened to collect it.
+    full.X = None
+    del full
     sc.pp.scale(sub, max_value=10)
     n_comps = max(2, min(N_PCS, n - 1, sub.n_vars - 1))
     sc.tl.pca(sub, n_comps=n_comps, random_state=SEED)

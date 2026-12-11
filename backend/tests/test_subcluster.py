@@ -79,6 +79,37 @@ def test_requests_that_cannot_be_served_say_why():
     assert "cl_sub" not in a.obs.columns and "tiny_sub" not in a.obs.columns
 
 
+def test_the_all_genes_matrix_is_let_go_before_scaling(monkeypatch):
+    """It sat in the AnnData's reference cycles until some later collection, beside the PCA
+    (v0.99: 330 MiB over the reservation on a 31k-cell group). No collector runs here."""
+    import gc
+    import weakref
+
+    import scanpy as sc
+
+    a, _ = _planted()
+    seen: dict = {}
+    real_hvg, real_scale = sc.pp.highly_variable_genes, sc.pp.scale
+
+    def hvg(adata, *args, **kw):
+        seen["all_genes"] = weakref.ref(adata.X)
+        return real_hvg(adata, *args, **kw)
+
+    def scale(adata, *args, **kw):
+        seen["alive_at_scale"] = seen["all_genes"]() is not None
+        return real_scale(adata, *args, **kw)
+
+    monkeypatch.setattr(sc.pp, "highly_variable_genes", hvg)
+    monkeypatch.setattr(sc.pp, "scale", scale)
+    gc.collect()
+    gc.disable()
+    try:
+        subcluster(a, "cl", "B", resolution=0.3)
+    finally:
+        gc.enable()
+    assert seen["alive_at_scale"] is False
+
+
 async def test_endpoint_saves_the_sub_column(client, dataset_manager):
     a, _ = _planted()
     d = Path(dataset_manager.data_dir) / "uploads" / "ds"
