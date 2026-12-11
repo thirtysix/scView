@@ -1,5 +1,5 @@
 {
-  "_note": "Read by backend tests/test_donor_attribute_columns.py and frontend src/lib/de.test.ts: core/replicates.is_attribute_column and lib/de.ts isAttributeColumn give the same answer, and (picks) core/replicates.donor_candidates and lib/de.ts suggestReplicateColumn rank the same columns first. picks: columns = [name, distinct values] in the dataset's own order; ranked = the backend's whole ranking; pick = its first, \"\" when no column is donor-like.",
+  "_note": "Read by backend tests/test_donor_attribute_columns.py and frontend src/lib/de.test.ts: core/replicates.is_attribute_column and lib/de.ts isAttributeColumn give the same answer, and (picks) core/replicates.donor_candidates and lib/de.ts suggestReplicateColumn rank the same columns first. picks: columns = [name, distinct values] in the dataset's own order; n_cells = the dataset's cells (given where a column has about a value per cell; else every value has several cells); ranked = the backend's whole ranking; pick = its first, \"\" when no column is donor-like.",
   "attribute": [
     "donor_age", "donor_sex", "donor_BMI", "donor_cause_of_death", "donor_living_at_sample_collection",
     "sample_preservation_method", "sample_derivation_process", "DonorAge", "patient_group", "age_of_donor",
@@ -18,8 +18,14 @@
     {"case": "Kang 2018: Donor (8 people) beats orig_ident (CTRL / STIM)", "columns": [["orig_ident", 2], ["stim", 2], ["cluster", 13], ["Donor", 8]], "ranked": ["Donor", "orig_ident"], "pick": "Donor"},
     {"case": "a 2-value column with the better name (sample = tumour / normal) loses to the ids", "columns": [["sample", 2], ["orig.ident", 12], ["cell_type", 9]], "ranked": ["orig.ident", "sample"], "pick": "orig.ident"},
     {"case": "replicate = rep1 / rep2 loses to the 8 samples", "columns": [["replicate", 2], ["sample", 8]], "ranked": ["sample", "replicate"], "pick": "sample"},
-    {"case": "two donors and nothing better: the 2-value donor column stands", "columns": [["donor", 2], ["sample", 2], ["treatment", 2]], "ranked": ["donor", "sample"], "pick": "donor"},
-    {"case": "an id-like name first within its pattern, and 2 values after 3+", "columns": [["donor_split", 2], ["donor_id", 8]], "ranked": ["donor_id", "donor_split"], "pick": "donor_id"},
-    {"case": "three patients beat six samples: the more specific name, both with enough values", "columns": [["sample_name", 6], ["patient", 3]], "ranked": ["patient", "sample_name"], "pick": "patient"}
+    {"case": "two donors and a 2-value sample column: the donor column, by name", "columns": [["donor", 2], ["sample", 2], ["treatment", 2]], "ranked": ["donor", "sample"], "pick": "donor"},
+    {"case": "an id-like name first within its pattern, whatever the numbers of values", "columns": [["donor_split", 2], ["donor_id", 8]], "ranked": ["donor_id", "donor_split"], "pick": "donor_id"},
+    {"case": "three patients beat six samples: the more specific name, both with enough values", "columns": [["sample_name", 6], ["patient", 3]], "ranked": ["patient", "sample_name"], "pick": "patient"},
+    {"case": "two donors beside 60 library samples: the donor is the unit whatever its number of values", "columns": [["donor", 2], ["condition", 2], ["library_sample", 60]], "ranked": ["donor", "library_sample"], "pick": "donor"},
+    {"case": "two donors, four samples (donor x condition): keyed by the donor, so the comparison stays paired", "columns": [["donor", 2], ["sample", 4], ["condition", 2]], "ranked": ["donor", "sample"], "pick": "donor"},
+    {"case": "two patients listed after eight samples: the person-named column first", "columns": [["sample_id", 8], ["patient", 2]], "ranked": ["patient", "sample_id"], "pick": "patient"},
+    {"case": "a barcode per cell named like a sample is never the samples: the two donors are", "columns": [["sample_barcode", 5000], ["donor", 2]], "n_cells": 5000, "ranked": ["donor"], "pick": "donor"},
+    {"case": "a per-cell column alone is no sample column", "columns": [["sample_barcode", 5000], ["cell_type", 9]], "n_cells": 5000, "ranked": [], "pick": ""},
+    {"case": "nearly a value per cell (3 of 4 cells their own) is per cell too", "columns": [["sample_index", 3000], ["orig.ident", 6]], "n_cells": 4000, "ranked": ["orig.ident"], "pick": "orig.ident"}
   ]
 }

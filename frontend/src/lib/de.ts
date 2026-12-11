@@ -19,6 +19,8 @@ const REPLICATE_PATTERNS: RegExp[] = [
   /sample/i,
   /orig[._]ident/i,
 ];
+/** The first of them name a person (backend core/replicates.py PERSON_PATTERNS). */
+const N_PERSON_PATTERNS = 6;
 
 /** The backend caps pseudobulk samples at this (core/pseudobulk.py MAX_SAMPLES);
  *  a column with more levels is per-cell, not per-donor. */
@@ -82,23 +84,34 @@ function namesWho(name: string): boolean {
   return nameWords(name).every((w) => WHO_WORDS.has(w) || /^\d+$/.test(w));
 }
 
-/** Fewer values than this and a donor-named column is more often a flag or a condition
- *  than the donors (backend core/replicates.py MIN_REPLICATE_VALUES). */
+/** Fewer values than this and a column named for a sample, a replicate or orig.ident is more
+ *  often a flag or a condition than the samples (backend core/replicates.py
+ *  MIN_REPLICATE_VALUES). Never applied to a column named for the person: two donors are
+ *  two donors. */
 export const MIN_REPLICATE_VALUES = 3;
+/** More distinct values than this share of the cells: a per-cell column (a barcode), never
+ *  the samples (backend core/replicates.py PER_CELL_SHARE). */
+export const PER_CELL_SHARE = 0.5;
 
 /** Pre-select the most donor-like column, or "" when none looks like one: the backend's
  *  ranking (core/replicates.py donor_candidates; the shared fixture's `picks` hold the two
- *  together). By name, per pattern an id-like name (donor_id) first; a column with under
- *  MIN_REPLICATE_VALUES values after every other; attributes (donor_age, Resample) never. */
-export function suggestReplicateColumn(cols: ObsColumnInfo[]): string {
-  const usable = cols.filter((c) => c.n_unique > 1 && !isAttributeColumn(c.name));
+ *  together). By name, per pattern an id-like name (donor_id) first. A column named for the
+ *  person keeps that place whatever its number of values (two donors are the unit); the
+ *  sample-named ones with under MIN_REPLICATE_VALUES values go last. Attributes (donor_age,
+ *  Resample) never, nor a column with about a value per cell (`nCells`: the dataset's). */
+export function suggestReplicateColumn(cols: ObsColumnInfo[], nCells?: number | null): string {
+  const usable = cols.filter(
+    (c) => c.n_unique > 1 && !isAttributeColumn(c.name) && !(nCells && c.n_unique > PER_CELL_SHARE * nCells),
+  );
   const ranked: ObsColumnInfo[] = [];
-  for (const re of REPLICATE_PATTERNS) {
-    const hits = usable.filter((c) => re.test(c.name) && !ranked.includes(c));
-    ranked.push(...hits.filter((c) => namesWho(c.name)), ...hits.filter((c) => !namesWho(c.name)));
-  }
-  const pick = ranked.find((c) => c.n_unique >= MIN_REPLICATE_VALUES) ?? ranked[0];
-  return pick?.name ?? "";
+  const few: ObsColumnInfo[] = [];
+  REPLICATE_PATTERNS.forEach((re, i) => {
+    const hits = usable.filter((c) => re.test(c.name) && !ranked.includes(c) && !few.includes(c));
+    for (const c of [...hits.filter((h) => namesWho(h.name)), ...hits.filter((h) => !namesWho(h.name))]) {
+      (i < N_PERSON_PATTERNS || c.n_unique >= MIN_REPLICATE_VALUES ? ranked : few).push(c);
+    }
+  });
+  return (ranked[0] ?? few[0])?.name ?? "";
 }
 
 /** What the DE table calls significant; the enrichment hand-off uses the same rule. */

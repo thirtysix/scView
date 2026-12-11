@@ -161,9 +161,9 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
   // Keep a valid donor column picked, pre-selecting the most donor-like name.
   useEffect(() => {
     if (!donorCols.some((c) => c.name === replicateKey)) {
-      setReplicateKey(suggestReplicateColumn(donorCols));
+      setReplicateKey(suggestReplicateColumn(donorCols, dataset?.n_cells));
     }
-  }, [donorCols, replicateKey, setReplicateKey]);
+  }, [donorCols, replicateKey, setReplicateKey, dataset?.n_cells]);
 
   // Pseudobulk covariates: per-sample columns (sex, batch) put in the design before the condition.
   const [covariates, setCovariates] = useState<string[]>([]);
