@@ -365,6 +365,54 @@ def test_without_room_the_plan_is_rough_says_so_and_reads_nothing(tmp_path, monk
     assert _numbers(again) == _numbers(want) and not again.no_room
 
 
+RECORDED_SKIPS = [{"technology": "visium_hd", "unit": "bin"}, {"technology": "visium", "unit": "spot"},
+                  {"technology": "visium_hd", "unit": "cell"}]
+
+
+def _recorded(record: dict) -> ad.AnnData:
+    """The atlas with what an import records of spots, bins or Visium HD's cells."""
+    a = _atlas("csr")
+    a.uns[spatial.INFO_KEY] = dict(record)
+    return a
+
+
+@pytest.mark.parametrize("record", RECORDED_SKIPS, ids=lambda r: f"{r['technology']}-{r['unit']}")
+def test_a_recorded_skip_is_never_costed_room_or_not(tmp_path, monkeypatch, record):
+    """The run skips the doublet step on spots, bins and Visium HD's cells. A plan given up
+    for want of room took every bin as one channel of cells (the header rule knows no spot):
+    the two recorded scalars are read before room is asked for anything."""
+    path = _write(_recorded(record), tmp_path / "bins.h5ad")
+    monkeypatch.setattr(large_run, "PLAN_SMALL_BYTES", 0)  # as a Visium HD section's table
+    asked, released = _rooms(monkeypatch, fits=lambda need: False)
+    read = _spy_reads(monkeypatch)
+    plan = large_run.doublet_plan_on_disk(path, PipelineParams())
+    assert (_numbers(plan), plan.no_room) == (([], None, None), False)
+    assert not asked and not read  # no room asked, no table read
+
+    large_run._DISK_PLANS.clear()
+    asked, released = _rooms(monkeypatch)
+    plan = large_run.doublet_plan_on_disk(path, PipelineParams())
+    assert (_numbers(plan), plan.no_room) == (([], None, None), False) and not asked and not read
+
+
+def test_tables_that_cannot_be_read_leave_the_channels_from_obs(tmp_path, monkeypatch):
+    """As before the plan read its own tables: when they can't be read, the channels from
+    obs alone (the variable genes not counted), the read held like the tables' own."""
+    path = _write(_atlas("csr"), tmp_path / "a.h5ad")
+    tables = large_run.plan_light_bytes(path)[0]
+
+    def broken(_path):
+        raise ValueError("an obsm entry anndata cannot read")
+
+    monkeypatch.setattr(large_run, "read_plan_light", broken)
+    asked, released = _rooms(monkeypatch)
+    read = _spy_reads(monkeypatch)
+    plan = large_run.doublet_plan_on_disk(path, PipelineParams())
+    assert (sorted(plan.channels), plan.costed, plan.no_room) == (sorted(SIZES), None, False)
+    assert asked == [tables] and released == [tables] and read == ["/obs"]
+    assert not large_run._DISK_PLANS  # not kept: the genes may be countable next time
+
+
 # --- the route ----------------------------------------------------------------------------
 
 
@@ -451,3 +499,21 @@ async def test_a_preflight_without_room_answers_with_a_note_never_a_507(
         sorted(SIZES) if opened else [a.n_obs], None, True)
     assert not {"/obs", "/uns", "/obsm"} & set(read)
     assert any(s["step"] == "doublet_detection" for s in out.get("in_memory_estimate", out)["steps"])
+
+
+async def test_an_unopened_bin_dataset_without_room_has_no_doublet_cost(
+        client, dataset_manager, monkeypatch):
+    """Visium HD bins, not open, no room for their table: the estimate costs no doublet
+    step (the run skips it) and has nothing rough to say about one."""
+    _register(dataset_manager.data_dir, "d", _recorded(RECORDED_SKIPS[0]))
+    monkeypatch.setattr(large_run, "PLAN_SMALL_BYTES", 0)
+    _budget(monkeypatch, limit=16, used=15.9)
+    read = _spy_reads(monkeypatch)
+    plans = _seen_plans(monkeypatch)
+    r = await client.get(f"{API}/datasets/d/preflight?steps={STEPS}")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    notes = out.get("in_memory_estimate", out)["verdict"]["notes"] + out["verdict"]["notes"]
+    assert not any("estimated roughly" in n for n in notes)
+    assert plans and all(p is None or (p.channels == [] and not p.no_room) for p in plans)
+    assert not {"/obs", "/uns", "/obsm"} & set(read)

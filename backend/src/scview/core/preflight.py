@@ -3039,6 +3039,17 @@ def run_step_needs(adata, steps: list[str], params=None) -> dict[str, int]:
     return {e.step: max(0, int(e.peak_bytes - est.start_bytes)) for e in est.steps}
 
 
+def recorded_doublet_skip(f) -> bool:
+    """Whether the open h5ad ``f`` records observations the doublet step is skipped on:
+    spots, bins, or anything of Visium HD (two scalars of ``uns/scview_spatial``, as an
+    import writes them). A plan asks this before it costs anything: the header rule
+    (``_step_doublet``) does not know a spot from a cell."""
+    unit = f.get("uns/scview_spatial/unit")
+    tech = f.get("uns/scview_spatial/technology")
+    return unit is not None and (_s(unit[()]) in ("spot", "bin")
+                                 or (tech is not None and _s(tech[()]) == "visium_hd"))
+
+
 def _file_doublet_plan(path, params=None, obs=None) -> DoubletPlan | None:
     """The doublet step's channels from a file's obs alone (its matrix is not read, so
     Scrublet's variable genes are not counted). None when obs can't be read. ``obs``: the
@@ -3054,9 +3065,7 @@ def _file_doublet_plan(path, params=None, obs=None) -> DoubletPlan | None:
             legacy = isinstance(f["obs"], h5py.Dataset)
             if obs is None and not legacy:
                 obs = ad.io.read_elem(f["obs"])
-            unit = f.get("uns/scview_spatial/unit")
-            tech = f.get("uns/scview_spatial/technology")
-            if unit is not None and (_s(unit[()]) in ("spot", "bin") or (tech is not None and _s(tech[()]) == "visium_hd")):
+            if recorded_doublet_skip(f):
                 return DoubletPlan([])  # the step is skipped
         if obs is None:
             from scview.core import uns_left_out  # large unused uns entries are not read

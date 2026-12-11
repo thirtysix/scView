@@ -658,7 +658,9 @@ def doublet_plan_on_disk(path: str | Path, params=None, light: ad.AnnData | None
     (``preflight.plan_room`` in a preflight, else the budget alone); with no room for the
     count the plan has the channels alone, with none to read tables over
     ``PLAN_SMALL_BYTES`` every cell as one channel (the rule for a file's header alone),
-    and says so (``no_room``; not kept, so asked again next time)."""
+    and says so (``no_room``; not kept, so asked again next time). Recorded spots, bins and
+    Visium HD cells are answered before any of that (no step: ``recorded_doublet_skip``);
+    tables that can't be read leave the channels from obs alone, as before."""
     from scview.core import preflight
 
     params = params if params is not None else PipelineParams()
@@ -692,6 +694,11 @@ def _lean_doublet_plan(p: Path, params, light: ad.AnnData | None):
     release: Callable[[], None] = lambda: None  # noqa: E731
     run = LargeRun(p, None, params)
     try:
+        # Before any question of room: recorded spots, bins and Visium HD cells have no
+        # doublet step, and a plan given up for want of room would cost one on every bin.
+        with h5py.File(str(p), "r") as f:
+            if preflight.recorded_doublet_skip(f):
+                return preflight.DoubletPlan([])
         need, n_cells = plan_light_bytes(p, read=light is None)
         held = room(need)
         if held is None and light is None and need > PLAN_SMALL_BYTES:
@@ -705,7 +712,14 @@ def _lean_doublet_plan(p: Path, params, light: ad.AnnData | None):
         else:
             release = held
         if light is None:
-            light = read_plan_light(p)
+            try:
+                light = read_plan_light(p)
+            except Exception as e:  # noqa: BLE001 — obs alone then, inside the same hold
+                logger.debug("doublet plan of %s: tables not read: %s", p.name, e)
+                plan = preflight._file_doublet_plan(p, params)
+                if plan is not None and plan.channels and held is None:
+                    plan.no_room = True
+                return plan
         try:
             run.open(light)
             plan = run.costed_doublet_plan(room)
