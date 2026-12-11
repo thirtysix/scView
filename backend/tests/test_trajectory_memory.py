@@ -1,7 +1,8 @@
 """PAGA and pseudotime reserve their memory and say themselves while they run (v0.99).
 
 QA round 13 (Stephenson 2021, 647,366 cells opened from disk at 16 GB): a pseudotime rose
-8.2 -> 9.9 GB for over 100 s with nothing reserved, and ``/activity`` named nothing.
+8.2 -> 9.9 GB for over 100 s with nothing reserved, ``/activity`` named nothing, and the MCP
+tool kept its one call open until the client gave up and lost the answer.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import pytest
 
 from scview.core import activity_registry, memory_budget, processing
 from scview.core import trajectory as tr
+from scview.mcp import jobs
+from tests.test_mcp import _call, _finish, msigdb_dir, test_settings  # noqa: F401 - fixtures
 from tests.test_trajectory_dpt import N_ISLAND, N_PATH, _path_adata, _register
 
 API = "/api/v1"
@@ -303,3 +306,49 @@ async def test_a_failed_computation_gives_its_reservation_back(client, dataset_m
     assert r.status_code == 500 and "no eigenvectors today" in r.json()["detail"]
     assert activity_registry.running(did) == [] and dataset_manager._reads == {}
     assert not dataset_manager.is_busy(did)
+
+
+# -- the MCP tools: a job when the work takes long ----------------------------------------
+
+
+async def test_a_long_pseudotime_or_paga_call_answers_with_a_job(client, dataset_manager, monkeypatch):
+    from scview.mcp import trajectory as mt
+    from tests.test_hvg_sensitivity import _register as register
+
+    did = register(dataset_manager, _graphed(), "mjob")
+    root = {"dataset_id": did, "root_column": "stage", "root_value": "early"}
+    quick = await _call("pseudotime", root)  # within the wait: the reply itself, as before
+    assert quick["root_named_column"] == "scview_dpt_early" and "job_id" not in quick
+    monkeypatch.setattr(mt, "WAIT_SECONDS", 0.0)
+    reached, gate = threading.Event(), threading.Event()
+    real = tr.compute_dpt
+
+    def held(*args, **kw):
+        reached.set()
+        gate.wait(30)
+        return real(*args, **kw)
+
+    monkeypatch.setattr("scview.api.v1.trajectory.compute_dpt", held)
+    r = await _call("pseudotime", root)
+    try:
+        assert r["status"] == "running" and r["kind"] == "pseudotime" and r["dataset_id"] == did
+        assert "job_status" in r["next"] and "saves its result" in r["note"]
+        assert await asyncio.to_thread(reached.wait, 30)
+        # a second call does not queue behind it, and it cannot be stopped half-way
+        assert "still running on this dataset" in await _call("pseudotime", root, error=True)
+        assert "cannot be stopped" in await _call("cancel_job", {"job_id": r["job_id"]}, error=True)
+        assert jobs.get(r["job_id"]).status == "running"
+    finally:
+        gate.set()
+    done = await _finish(r["job_id"])
+    assert done["status"] == "complete", done
+    assert {k: v for k, v in done["result"].items() if k != "warnings"} == {
+        k: v for k, v in quick.items() if k != "warnings"}
+    p = await _call("paga", {"dataset_id": did, "groupby": "stage"})
+    done = await _finish(p["job_id"])
+    assert done["status"] == "complete" and done["result"]["groupby"] == "stage" and done["result"]["tree"]
+    # an error is the job's error past the wait, the tool's error within it
+    bad = await _call("pseudotime", {**root, "root_value": "nope"})
+    assert (await _finish(bad["job_id"]))["status"] == "error"
+    monkeypatch.setattr(mt, "WAIT_SECONDS", 20.0)
+    assert "No cells have stage = 'nope'" in await _call("pseudotime", {**root, "root_value": "nope"}, error=True)
