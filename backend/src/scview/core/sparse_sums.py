@@ -18,6 +18,28 @@ def csc_on_disk(M) -> bool:
             and getattr(M, "format", None) == "csc")
 
 
+def stored_share(M, cols, sample_rows: int = 2000) -> float | None:
+    """The share of a matrix on disk's stored values that lie in columns ``cols``, from its
+    index arrays only (no values read): a CSC's ``indptr`` exactly, a CSR's first
+    ``sample_rows`` rows. None when it cannot tell (in memory, empty, no h5 group)."""
+    try:
+        g, fmt = M.group, getattr(M, "format", None)
+        cols = np.asarray(cols, dtype=np.int64)
+        if fmt == "csc":
+            indptr = np.asarray(g["indptr"][:], dtype=np.int64)
+            total = int(indptr[-1])
+            return float(np.diff(indptr)[cols].sum()) / total if total else None
+        if fmt == "csr":
+            ip = np.asarray(g["indptr"][: sample_rows + 1], dtype=np.int64)
+            lo, hi = int(ip[0]), int(ip[-1])
+            if hi <= lo:
+                return None
+            return float(np.isin(g["indices"][lo:hi], cols).sum()) / (hi - lo)
+    except Exception:  # noqa: BLE001 - the caller falls back to its stand-in
+        return None
+    return None
+
+
 def first_columns(M, values: int):
     """The first columns of ``M`` holding about ``values`` stored values (at least one)."""
     from scview.core.anndata_adaptor import column_spans

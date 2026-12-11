@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -92,13 +93,45 @@ def _sides(req: CytokineRequest) -> dict[str, str | None]:
 # 2,598-2,790 MiB on CSR, 3,053-3,393 on CSC vs 1,357 reserved before 0.96 (n = 2 fresh servers);
 # s (CytoSig genes' share of the stored values) 0.48 on PSC, 0.50 on Kang. research/v097/est-refit 4.5.
 CYTOKINE_PER_SHARE = {False: 2.5, True: 3.5}  # by CSC on disk
-CYTOKINE_SIGNATURE_SHARE = 0.6  # s, a stand-in above the measured 0.48-0.50 (read before the signature)
+# s when it cannot be read from the file (no signature on disk yet, no index arrays): above the
+# measured 0.48-0.50.
+CYTOKINE_SIGNATURE_SHARE = 0.6
+# A CSR's s is read from its first rows (sparse_sums.stored_share): PSC 47.6% sampled vs 48.2% whole.
+CYTOKINE_SAMPLE_MARGIN = 1.05
 
 
-def _need(adaptor) -> int:
+def _signature_share(adaptor, settings: Settings) -> float:
+    """s: the matched CytoSig genes' share of the stored values of the matrix the request
+    reads, from the file's index arrays; the stand-in when that cannot be read."""
+    from scview.core.sparse_sums import stored_share
+
+    try:
+        adata = adaptor.adata
+        choice = activity.lognorm_source(adata)
+        sig = ca.load(_dest(settings), auto_download=False)
+        species = detect_species(adata).species
+        table = None
+        if species == "mouse":
+            try:
+                table = orthologs.load(Path(settings.DATA_DIR) / "networks", auto_download=False)
+            except orthologs.OrthologsUnavailable:
+                pass
+        pos = ca.match_genes(sig, choice.names, species, table).positions
+        cols = pos if choice.cols is None else np.asarray(choice.cols)[pos]
+        s = stored_share(choice.M, cols)
+    except Exception:  # noqa: BLE001 - an estimate never fails the request
+        s = None
+    if s is None:
+        return CYTOKINE_SIGNATURE_SHARE
+    return min(1.0, s if getattr(choice.M, "format", None) == "csc" else s * CYTOKINE_SAMPLE_MARGIN)
+
+
+def _need(adaptor, settings: Settings) -> int:
     L = activity.lognorm_bytes(adaptor)
+    if not L:
+        return 0
     a = CYTOKINE_PER_SHARE[activity.lognorm_by_columns(adaptor)]
-    return int(L * (1 + a * CYTOKINE_SIGNATURE_SHARE))
+    return int(L * (1 + a * _signature_share(adaptor, settings)))
 
 
 @router.post("/datasets/{dataset_id}/cytokines/activity")
@@ -159,7 +192,7 @@ async def cytokine_activity(
 
     try:
         # A backed dataset's matrix is read whole (the gene store of a large one is not).
-        need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(_need, adaptor)
+        need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(_need, adaptor, settings)
         async with working_copy.reading(dm, dataset_id, need,
                                         working_copy.subject(dm, dataset_id, need, "Cytokine response")) as held:
             result = await held.run(_run)

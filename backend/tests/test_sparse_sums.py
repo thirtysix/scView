@@ -80,3 +80,23 @@ def test_group_sums_csc_float32():
     got = sparse_sums.group_sums(sp.csc_matrix(X), codes, 4)
     want = np.stack([X[codes == c].sum(axis=0, dtype=np.float64) for c in range(4)])
     np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("fmt", ["csr", "csc"])
+def test_stored_share_reads_the_index_arrays_of_a_file(tmp_path, fmt):
+    """The cytokine estimate's s: the share of stored values in some columns, from the file's
+    index arrays. Exact on a CSC; on a CSR from the first rows (here all of them)."""
+    import anndata as ad
+
+    rng = np.random.default_rng(0)
+    X = sp.random(300, 50, density=0.2, format=fmt, random_state=rng, dtype=np.float32)
+    path = tmp_path / "m.h5ad"
+    ad.AnnData(X).write_h5ad(path)
+    cols = np.array([1, 4, 9, 30])
+    want = (X.tocsc()[:, cols].nnz) / X.nnz
+    backed = ad.read_h5ad(path, backed="r")
+    assert sparse_sums.stored_share(backed.X, cols) == pytest.approx(want)
+    if fmt == "csr":  # a sample of the first rows
+        head = X.tocsr()[:20]
+        assert sparse_sums.stored_share(backed.X, cols, sample_rows=20) == pytest.approx(head[:, cols].nnz / head.nnz)
+    assert sparse_sums.stored_share(X, cols) is None  # in memory: nothing to read from

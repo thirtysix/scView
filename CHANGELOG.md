@@ -6,6 +6,28 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-11
+
+Memory: closing a dataset gives its memory back at once and drops its saved tables, and TF and pathway activity,
+upstream TF candidates and genes along pseudotime reserve what they use on a dataset opened from disk (they
+used 2-4x their reservation) while using about half as much.
+
+### Fixed
+- Closing a dataset now gives its memory back at once. Before, the close kept the dataset alive while it freed
+  memory, so nothing came back until some later request: closing a 39,000-cell kidney dataset left the server at
+  2.41 GB instead of 0.32 GB.
+- A dataset dropped from memory no longer leaves its saved marker and enrichment tables behind (110 MB for three
+  label columns of a 35,000-gene dataset, kept until the dataset was deleted). Together with the fix above, this is
+  what held a long session's memory with nothing open (QA round 12: 3.6 GB, against 0.57 GB fresh).
+- TF and pathway activity, upstream TF candidates and genes along pseudotime on a dataset opened from disk now
+  reserve what they use. They reserved the matrix read alone and rose 2-4x past it (a 39,000-cell kidney: 2.35 GB
+  against 1.13 GB reserved), so a full server could be killed. Scoring also uses less: whole-matrix temporaries
+  are now made in blocks (activity on that kidney 2.35 -> 1.02 GB, TF candidates 2.37 -> 0.98 GB, same scores).
+
+### Changed
+- The cytokine response estimate reads the signature genes' share of the matrix from the file instead of
+  assuming 60% (it reserved up to 1.7x what it used).
+
 ## [0.97.0] - 2026-12-10
 
 Honest labels and refusals from QA round 12: annotation names the marker databases it could not use and qualifies

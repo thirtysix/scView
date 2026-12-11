@@ -300,7 +300,7 @@ async def test_a_backed_dataset_keeps_its_scores_not_its_matrix(client, dataset_
     # room for the read and for the scores kept beside it; nothing held once they are kept
     n_sources = activity_nets.read_meta(networks, "collectri")["n_sources"]
     room = activity.kept_bytes(a.n_obs, n_sources) + activity.KEEP_BLOCK_BYTES
-    assert held == [activity.lognorm_bytes(dataset_manager.get_dataset(did)) + room, 0, 0, 0]
+    assert held == [activity.scoring_bytes(dataset_manager.get_dataset(did)) + room, 0, 0, 0]
 
     dataset_manager.evict(did)  # a dataset dropped from memory takes them with it
     r = await client.get(f"{API}/datasets/{did}/activity/collectri/cells", params={"source": "STAT1"})
@@ -326,7 +326,7 @@ async def test_scores_too_big_to_keep_are_scored_per_request(client, dataset_man
         r = await client.get(f"{API}/datasets/{did}/activity/collectri/cells", params={"source": "STAT1"})
         assert r.status_code == 200, r.text
     assert reads == [1, 1] and activity_api._MODELS.get(dataset_manager.get_dataset(did).adata, "collectri") is None
-    assert held == [activity.lognorm_bytes(dataset_manager.get_dataset(did))] * 2  # the read only
+    assert held == [activity.scoring_bytes(dataset_manager.get_dataset(did))] * 2  # the read only
 
 
 async def test_scores_more_than_the_room_held_are_not_kept(client, dataset_manager, networks,  # noqa: F811
@@ -457,6 +457,7 @@ def _needs(monkeypatch, gb: float) -> None:
     # the routes that scale the matrix's bytes for their own copies (tested on their own below)
     monkeypatch.setattr(cytokines_api, "_need", lambda *_a: int(gb * GB))
     monkeypatch.setattr(communication_api, "_need", lambda *_a: int(gb * GB))
+    monkeypatch.setattr(activity, "scoring_bytes", lambda *_a: int(gb * GB))
 
 
 @pytest.mark.parametrize("csc", [False, True])
@@ -467,7 +468,7 @@ def test_cytokines_and_communication_count_their_copies_of_the_matrix(monkeypatc
     monkeypatch.setattr(activity, "lognorm_bytes", lambda _a, n=None: GB if n is None else GB // 4)
     monkeypatch.setattr(activity, "lognorm_by_columns", lambda _a: csc)
     monkeypatch.setattr(communication_api, "lognorm_bytes", activity.lognorm_bytes)
-    assert cytokines_api._need(None) == int(GB * (1 + (3.5 if csc else 2.5) * 0.6))
+    assert cytokines_api._need(None, None) == int(GB * (1 + (3.5 if csc else 2.5) * 0.6))  # s unreadable: stand-in
     factor = 2.6 if csc else 1.55
     assert communication_api._need(None, None) == int(GB * factor)
     # a subset of a CSC on disk reads it all; of a CSR, its rows
@@ -566,3 +567,16 @@ def test_spatial_read_estimate_counts_the_section_only(tmp_path, monkeypatch):
     whole = sa.read_bytes(adaptor, None, None)
     section = sa.read_bytes(adaptor, "B", None)
     assert whole > section > 0 and sa.read_bytes(adaptor, None, "counts") == 0
+
+
+@pytest.mark.parametrize("csc", [False, True])
+def test_scoring_counts_the_layout_and_a_fixed_part(monkeypatch, csc):
+    """TF / pathway activity, TF motifs and genes along pseudotime: the read, its CSR
+    conversion on a CSC, and the network and buffers (v0.98: 2-4x under on the read alone)."""
+    monkeypatch.setattr(activity, "lognorm_bytes", lambda _a, n=None: GB if n is None else GB // 4)
+    monkeypatch.setattr(activity, "lognorm_by_columns", lambda _a: csc)
+    f = 2.2 if csc else 1.05
+    assert activity.scoring_bytes(None) == int(GB * f + activity.SCORING_EXTRA)
+    assert activity.scoring_bytes(None, 10) == int(GB // 4 * f + activity.SCORING_EXTRA)
+    monkeypatch.setattr(activity, "lognorm_bytes", lambda _a, n=None: 0)
+    assert activity.scoring_bytes(None) == 0  # in memory: nothing read
