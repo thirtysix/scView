@@ -61,21 +61,23 @@ LOG_S, RAW_S = (9_655_137, "float32", False), (9_655_137, "float64")
 LOG_D, RAW_D = (177_833_228, "float32", False), (185_315_872, "float32")
 
 # shape, X, .raw, the larger of the set's / its controls' stored values (counts by genes), the
-# largest rise in MiB over sets of 20 and 500 genes and the ribosomal genes, a large point
+# largest rise in MiB (sets of 20 and 500 genes, the ribosomal genes, 20 hardly expressed
+# genes; every state; 58-70 requests a row, the by-genes counts rows 7-24), a large point
 BACKED = [
-    ("small log by rows", SMALL, (LOG_S[0], "csr", *LOG_S[1:]), (RAW_S[0], "csr", RAW_S[1]), 0, 92, False),
+    ("small log by rows", SMALL, (LOG_S[0], "csr", *LOG_S[1:]), (RAW_S[0], "csr", RAW_S[1]), 0, 93, False),
     ("small log by genes", SMALL, (LOG_S[0], "csc", *LOG_S[1:]), (RAW_S[0], "csc", RAW_S[1]), 0, 56, False),
-    ("small log dense", SMALL, (None, "dense", "float32", False), (RAW_S[0], "csr", RAW_S[1]), 0, 159, False),
-    ("small counts by rows", SMALL, (RAW_S[0], "csr", RAW_S[1], True), None, 0, 107, False),
-    ("deep log by rows", DEEP, (LOG_D[0], "csr", *LOG_D[1:]), (RAW_D[0], "csr", RAW_D[1]), 0, 131, True),
-    ("deep log by genes", DEEP, (LOG_D[0], "csc", *LOG_D[1:]), (RAW_D[0], "csc", RAW_D[1]), 0, 85, True),
-    ("deep counts by rows", DEEP, (RAW_D[0], "csr", RAW_D[1], True), None, 0, 139, True),
-    ("deep counts by genes, 20 genes", DEEP, (RAW_D[0], "csc", RAW_D[1], True), None, 6_400_527, 254, True),
+    ("small log dense", SMALL, (None, "dense", "float32", False), (RAW_S[0], "csr", RAW_S[1]), 0, 170, False),
+    ("small counts by rows", SMALL, (RAW_S[0], "csr", RAW_S[1], True), None, 0, 108, False),
+    ("deep log by rows", DEEP, (LOG_D[0], "csr", *LOG_D[1:]), (RAW_D[0], "csr", RAW_D[1]), 0, 132, True),
+    ("deep log by genes", DEEP, (LOG_D[0], "csc", *LOG_D[1:]), (RAW_D[0], "csc", RAW_D[1]), 0, 94, True),
+    ("deep counts by rows", DEEP, (RAW_D[0], "csr", RAW_D[1], True), None, 0, 142, True),
+    ("deep counts by genes, 20 genes", DEEP, (RAW_D[0], "csc", RAW_D[1], True), None, 6_400_527, 267, True),
     ("deep counts by genes, 500 genes", DEEP, (RAW_D[0], "csc", RAW_D[1], True), None, 11_317_868, 391, True),
-    ("deep counts by genes, ribosomal", DEEP, (RAW_D[0], "csc", RAW_D[1], True), None, 6_109_433, 238, True),
+    ("deep counts by genes, ribosomal", DEEP, (RAW_D[0], "csc", RAW_D[1], True), None, 6_109_433, 257, True),
     ("tall log by rows", TALL, (3 * LOG_D[0], "csr", *LOG_D[1:]), (3 * RAW_D[0], "csr", RAW_D[1]), 0, 132, True),
-    ("tall log by genes", TALL, (3 * LOG_D[0], "csc", *LOG_D[1:]), (3 * RAW_D[0], "csc", RAW_D[1]), 0, 110, True),
-    ("wide log by rows", WIDE, (2 * LOG_D[0], "csr", *LOG_D[1:]), (2 * RAW_D[0], "csr", RAW_D[1]), 0, 259, True),
+    ("tall log by genes", TALL, (3 * LOG_D[0], "csc", *LOG_D[1:]), (3 * RAW_D[0], "csc", RAW_D[1]), 0, 117, True),
+    ("tall counts by rows", TALL, (3 * RAW_D[0], "csr", RAW_D[1], True), None, 0, 145, True),
+    ("wide log by rows", WIDE, (2 * LOG_D[0], "csr", *LOG_D[1:]), (2 * RAW_D[0], "csr", RAW_D[1]), 0, 268, True),
 ]
 
 
@@ -94,15 +96,17 @@ def test_scoring_from_the_file_reserves_what_it_was_measured_to_take(monkeypatch
         assert said <= rise + 96, (said, rise)
 
 
-IN_MEMORY = [  # shape, X, the largest rise in MiB, a large point
-    ("small log by rows", SMALL, (LOG_S[0], "csr", *LOG_S[1:]), 32, False),
+IN_MEMORY = [  # shape, X, the largest rise in MiB (61-70 requests a row), a large point
+    ("small log by rows", SMALL, (LOG_S[0], "csr", *LOG_S[1:]), 33, False),
+    ("small log by genes", SMALL, (LOG_S[0], "csc", *LOG_S[1:]), 13, False),
+    ("small log dense", SMALL, (None, "dense", "float32", False), 21, False),
     ("small counts by rows", SMALL, (RAW_S[0], "csr", RAW_S[1], True), 145, False),
     ("small counts by genes", SMALL, (RAW_S[0], "csc", RAW_S[1], True), 158, False),
-    ("deep log by rows", DEEP, (LOG_D[0], "csr", *LOG_D[1:]), 43, True),
+    ("deep log by rows", DEEP, (LOG_D[0], "csr", *LOG_D[1:]), 51, True),
     ("deep log by genes", DEEP, (LOG_D[0], "csc", *LOG_D[1:]), 26, False),
     ("deep counts by rows", DEEP, (RAW_D[0], "csr", RAW_D[1], True), 2_190, True),
     ("deep counts by genes", DEEP, (RAW_D[0], "csc", RAW_D[1], True), 3_542, True),
-    ("tall log by rows", TALL, (3 * LOG_D[0], "csr", *LOG_D[1:]), 73, True),
+    ("tall log by rows", TALL, (3 * LOG_D[0], "csr", *LOG_D[1:]), 75, True),
 ]
 
 

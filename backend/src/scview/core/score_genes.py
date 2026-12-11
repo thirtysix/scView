@@ -448,12 +448,12 @@ MIB = 1024 ** 2
 # and bins, scanpy's draw.
 MEMORY_FIXED_BYTES = 40 * MIB
 # From a file: the same, the HDF5 reads' buffers, and heap the passes leave unusable while
-# they run (blocks of unequal sizes).
-DISK_FIXED_BYTES = 48 * MIB
-# The reads that judge a backed dataset's sparse matrices (``judging_bytes``) rise by up to 1.7
-# times the bytes they return, the fixed part aside (gzip files stored by rows: 60-92 / 131 /
-# 268 MiB for 32 / 77 / 147 MiB read); a dense matrix's by what they return (169 for 177).
-SPARSE_READ_FACTOR = 1.7
+# they run (blocks of unequal sizes): 22-46 MiB beside the blocks and the per-cell arrays.
+DISK_FIXED_BYTES = 56 * MIB
+# The reads that judge a backed dataset's sparse matrices (``judging_bytes``) rise by about 1.5
+# times the bytes they return, the fixed part aside (gzip files stored by rows: 60-93 / 132 /
+# 268 MiB for 32 / 77 / 147 MiB read); a dense matrix's by what they return (170 for 177).
+SPARSE_READ_FACTOR = 1.6
 # Per cell: the running sums, the two means, the scores and their JSON list (in memory, log
 # values by rows: 32 / 43 / 73 MiB for 13,836 / 89,637 / 268,911 cells: 145-167 B a cell).
 BYTES_PER_CELL = 192
@@ -582,9 +582,9 @@ def on_disk_bytes(adata, choice, gene_list: Sequence[str], ctrl_size: int = 50, 
       nanmean's copy: (b + i) + 2 (8 + i) + 8;
     * counts stored by columns: the genes' means pass holds a span, its log, and the gene and
       mask of each value (about 53 B per value); after it (``means_first``) the cells' totals
-      (a span and its scored values), then the columns of the set or of its controls read
-      whole: as read, their float64 log and each value's cell scale, (b + i) + (8 + i) + 8 per
-      stored value of those columns."""
+      (a span and its scored values, counted twice), then the columns of the set or of its
+      controls read whole: as read, their float64 log and each value's cell scale,
+      (b + i) + (8 + i) + 8 per stored value of those columns."""
     from scview.core.sparse_sums import csc_on_disk
 
     M = choice.M
@@ -597,7 +597,9 @@ def on_disk_bytes(adata, choice, gene_list: Sequence[str], ctrl_size: int = 50, 
     elif kept_means(adata, choice) is None:
         work = (read + (8 + i) + 8 + 8 + (8 + 8) + 1) * V
     else:
-        work = (2 * read + 1) * V  # the cells' totals: a span and its scored values
+        # The cells' totals (a span and its scored values), and as much again: beside the
+        # columns the rise was 57-94 MiB, more than one such block and the fixed part.
+        work = 2 * (2 * read + 1) * V
         try:
             work += _column_values(adata, choice, gene_list, ctrl_size, n_bins) * (read + (8 + i) + 8)
         except Exception as e:  # noqa: BLE001 - too few genes to bin: the score says so
