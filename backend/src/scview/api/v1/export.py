@@ -96,12 +96,13 @@ def _active_h5ad(dm: DatasetManager, dataset_id: str) -> Path:
     return Path(candidates[0])
 
 
-def _left_out(path: Path) -> dict | None:
+def _left_out(path: Path, adata=None) -> dict | None:
     """What the .h5ad to be sent lacks of the original's uns: the entries, their sizes and
-    the sentence that says so. None when it holds everything (or cannot be read)."""
+    the sentence that says so. None when it holds everything (or cannot be read). ``adata``:
+    a large dataset's download is written from the open dataset, so lacks all it did not read."""
     from scview.core import uns_left_out
 
-    found = uns_left_out.file_entries(path)
+    found = uns_left_out.file_entries(path) if adata is None else uns_left_out.entries(adata)
     if not found:
         return None
     n = len(found)
@@ -161,6 +162,7 @@ async def h5ad_download_info(
         counts = _large_counts_path(adaptor)
         out["size_bytes"] = await asyncio.to_thread(large_mode.export_bytes, path, counts, raw)
         out["large"] = True
+        out["left_out"] = _left_out(path, adaptor.adata)
         out["with_counts"] = counts is not None
     return out
 

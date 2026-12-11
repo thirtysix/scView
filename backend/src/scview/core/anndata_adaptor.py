@@ -951,8 +951,9 @@ class AnnDataAdaptor:
 
     def uns_left_out(self) -> dict | None:
         """The large uns entries of the file that scView does not read, with their sizes
-        and the sentence that says so (``core/uns_left_out.py``); None when there are none."""
-        return uns_left_out.summary(self.adata)
+        and the sentence that says so (``core/uns_left_out.py``); None when there are none.
+        A large dataset is edited in place: its file keeps them on disk, and the note says so."""
+        return uns_left_out.summary(self.adata, in_place=self.is_large)
 
     def _raw_holds_counts(self) -> bool:
         from scview.core.pipeline import looks_like_counts
