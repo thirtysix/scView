@@ -208,6 +208,51 @@ def test_a_root_inside_the_paga_tree_is_flagged():
     assert "changed since PAGA" in stale["root_checks"]["paga"]["skipped"]
 
 
+def _own_column(a, t, lo: float, hi: float, value: str) -> None:
+    """The user's own column beside PAGA's 'stage': the path cells between ``lo`` and ``hi``."""
+    path = np.where((t > lo) & (t < hi), value, "rest")
+    a.obs["bin"] = pd.Categorical(np.r_[path, ["island"] * N_ISLAND])
+
+
+def test_a_root_given_by_another_column_is_named_by_that_column():
+    """QA round 12: the root was ``type_bin = "OPC | GW15-19"``; the first warning said "'2' sits
+    inside the PAGA tree of leiden", the cluster its root cell falls in, as if cluster 2 were
+    the root. The warning names the user's column and value; the cluster is a detail."""
+    a, t = _path_adata()
+    compute_paga(a, "stage")
+    _own_column(a, t, 0.4, 0.6, "mid | young")
+    got = compute_dpt(a, "bin", "mid | young")
+    (w,) = [x for x in got["warnings"] if "PAGA tree" in x]
+    assert w.startswith("The root (bin = 'mid | young') sits inside the PAGA tree of stage, not at an end: the "
+                        "root cell is in 'mid' (linked to 'early', 'late'), so pseudotime runs out from it both ways.")
+    assert "'mid' opens 2 large branches" in w and not w.startswith("'mid'")
+    assert got["root_checks"]["paga"]["root_group"] == "mid"
+    # PAGA's own column as the root column: the group is the root, said as before
+    same = compute_dpt(a, "stage", "mid")
+    assert any(x.startswith("'mid' sits inside the PAGA tree of stage (linked to 'early', 'late'), not at an end")
+               for x in same["warnings"])
+
+
+def test_the_other_root_checks_name_the_users_root_too():
+    a = _specialising_path()
+    compute_paga(a, "stage")
+    t = np.sort(np.random.default_rng(1).uniform(0, 1, N_PATH))  # _path_adata's positions
+    _own_column(a, t, 0.9, 1.1, "late | old")
+    seen = []
+
+    def backward(column, group):
+        seen.append((column, group))
+        return {"checked": True, "n_forward": 0, "embedding": "X_umap", "transitions": [
+            {"from": group, "to": "mid", "status": "backward", "mean_cos": -0.4, "n_cells": 60}]}
+
+    got = compute_dpt(a, "bin", "late | old", velocity_check=backward)
+    assert seen == [("stage", "late")]
+    assert any(w.startswith("'early', another end of the PAGA tree of stage, looks less specialised than 'late', "
+                            "the group the root (bin = 'late | old') starts in: its cells detect more genes")
+               and w.endswith("If the process starts there, pick a root in 'early'.") for w in got["warnings"])
+    assert any("The arrows flow into 'late' (the root cell's group) from 'mid'." in w for w in got["warnings"])
+
+
 def test_root_position_tells_an_end_a_path_and_a_branch_point():
     # paul15-like: MEP between three large branches and a small one.
     rec = {"groups": ["MEP", "Ery", "GMP", "Mk", "Lymph", "Ery2"], "sizes": [10, 400, 400, 80, 5, 100],
@@ -451,7 +496,8 @@ def test_a_cell_root_inside_the_paga_tree_is_checked_as_its_group():
     compute_paga(a, "stage")
     mid = str(a.obs_names[int(np.argmin(np.abs(t - 0.5)))])
     got = compute_dpt(a, root_cell=mid)["warnings"]
-    assert any("'mid' sits inside the PAGA tree of stage" in w for w in got)
+    assert any(w.startswith(f"The root (cell '{mid}') sits inside the PAGA tree of stage, not at an end: the root "
+                            "cell is in 'mid' (linked to 'early', 'late')") for w in got)
 
 
 def test_a_cell_root_replays_from_that_cell():

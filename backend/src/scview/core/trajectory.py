@@ -422,8 +422,13 @@ def velocity_against_root(direction: dict[str, Any] | None, root: str) -> dict[s
 
 
 def root_warnings(adata, pt: np.ndarray, iroot: int, own_column: str,
-                  velocity_check=None, lineage_of=None) -> tuple[list[str], dict[str, Any]]:
+                  velocity_check=None, lineage_of=None, given: str | None = None) -> tuple[list[str], dict[str, Any]]:
     """Signs that the root is not where the process starts, and the checks behind them.
+
+    ``given``: the root as the user gave it when that is not a group of PAGA's column ("bin =
+    'OPC | GW15-19'", "cell 'AAAC-1'"). The checks read the group the root cell falls in; the
+    warnings then name the user's root and give that group as a detail (QA round 12: "'2' sits
+    inside the PAGA tree" for a root given by another column read as if cluster 2 were the root).
 
     With a current PAGA graph, the root cell's group in PAGA's column (a single-cell root is
     checked as its group is):
@@ -461,9 +466,12 @@ def root_warnings(adata, pt: np.ndarray, iroot: int, own_column: str,
             nbrs = _tree_neighbours(record, group)
             shown = ", ".join(f"'{n}'" for n in nbrs[:3]) + (" and more" if len(nbrs) > 3 else "")
             big = sum(x >= BRANCH_SHARE for x in pos["branches"])
+            where = (f"'{group}' sits inside the PAGA tree of {col} (linked to {shown}), not at an end, so "
+                     "pseudotime runs out from it both ways. It" if given is None else
+                     f"The root ({given}) sits inside the PAGA tree of {col}, not at an end: the root cell is in "
+                     f"'{group}' (linked to {shown}), so pseudotime runs out from it both ways. '{group}'")
             out.append(
-                f"'{group}' sits inside the PAGA tree of {col} (linked to {shown}), not at an end, so pseudotime "
-                f"runs out from it both ways. It opens {big} large branch{'es' if big != 1 else ''} "
+                f"{where} opens {big} large branch{'es' if big != 1 else ''} "
                 f"(at least {BRANCH_SHARE:.0%} of the cells each), not the {BRANCH_POINT} or more of a progenitor "
                 "between lineages. The usual root is the start state at an end of the tree."
             )
@@ -483,12 +491,14 @@ def root_warnings(adata, pt: np.ndarray, iroot: int, own_column: str,
                 other = less_specialised_end(stats, group, ends)
                 if other is not None:
                     o, r = stats[other], stats[group]
+                    than = f"'{group}'" if given is None else f"'{group}', the group the root ({given}) starts in"
+                    pick = f"pick '{other}' as the root" if given is None else f"pick a root in '{other}'"
                     out.append(
-                        f"'{other}', another end of the PAGA tree of {col}, looks less specialised than '{group}': "
+                        f"'{other}', another end of the PAGA tree of {col}, looks less specialised than {than}: "
                         f"its cells detect more genes (median {o['genes']:,.0f} vs {r['genes']:,.0f}) and their "
                         f"{TOP_GENES} most-counted genes take less of the counts ({o['top_share']:.0%} vs "
                         f"{r['top_share']:.0%}). Less specialised cells usually come first. If the process starts "
-                        f"there, pick '{other}' as the root."
+                        f"there, {pick}."
                     )
         if velocity_check is not None:
             try:
@@ -501,7 +511,9 @@ def root_warnings(adata, pt: np.ndarray, iroot: int, own_column: str,
                 if verdict["against"]:
                     steps = "; ".join(f"{r['from']} -> {r['to']} ({r['mean_cos']:+.2f})"
                                       for r in verdict["backward"][:4])
-                    into = (f" The arrows flow into '{group}' from {', '.join(repr(t) for t in verdict['root_edges_backward'])}."
+                    its = "" if given is None else " (the root cell's group)"
+                    into = (f" The arrows flow into '{group}'{its} from "
+                            f"{', '.join(repr(t) for t in verdict['root_edges_backward'])}."
                             if verdict["root_edges_backward"] else "")
                     out.append(
                         f"The RNA velocity arrows run against this root along the PAGA tree of {col}: "
@@ -737,7 +749,11 @@ def compute_dpt(adata, root_column: str | None = None, root_value: str | None = 
         found = _lineage(col)
         return set(found["lineage"]) if found is not None else None
 
-    found, checks = root_warnings(adata, pt, iroot, named, velocity_check, lineage_of)
+    # The root as the user gave it, where PAGA's own group is not it (another column, one cell).
+    paga = read_paga(adata)
+    given = (f"cell '{root_cell}'" if by_cell
+             else None if paga and paga.get("groupby") == root_column else f"{root_column} = '{root_value}'")
+    found, checks = root_warnings(adata, pt, iroot, named, velocity_check, lineage_of, given)
     warnings.extend(found)
     lineage_col = root_column if not by_cell else (checks.get("paga") or {}).get("column")
     if lineage_col:
