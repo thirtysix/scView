@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   DEFAULT_MIN_PCT,
   describeGeneFilter,
+  describeNotableDropped,
   describePrefilter,
   detectionBins,
   formatPct,
@@ -90,5 +91,44 @@ describe("describeGeneFilter", () => {
       "All 14,053 genes tested.",
     );
     expect(describeGeneFilter(undefined)).toBe("");
+  });
+
+  it("keeps the large-cohort rule's reason out of the line (22 vs 23 donors: 19 samples, not 22)", () => {
+    const f = {
+      n_genes: 24245, n_tested: 9000,
+      rule:
+        "tested when it has at least 10 counts in at least 19 of the 45 donor samples (the smaller side has 22; " +
+        "above 10 the rule is 10 + 0.7 x the rest = 18.4, as edgeR's filterByExpr)",
+      dropped: { low_counts: 15245, gene_cap: 0, not_fit: 0 },
+    };
+    expect(describeGeneFilter(f)).toBe(
+      "9,000 of 24,245 genes tested; not tested: 15,245 with too few counts (a gene needs at least 10 counts in " +
+        "at least 19 of the 45 donor samples).",
+    );
+  });
+});
+
+describe("describeNotableDropped", () => {
+  const gene = (name: string, a: [number, number], b: [number, number]) => ({
+    gene: name, higher_in: "severe", samples_with_counts: { severe: a, healthy: b }, reason: "r",
+  });
+  const f = {
+    n_genes: 100, n_tested: 60, rule: "r", dropped: { low_counts: 40, gene_cap: 0, not_fit: 0 },
+  };
+
+  it("names the dropped genes that are on in one side and off in the other", () => {
+    const notable = [gene("IFI27", [15, 22], [0, 23]), gene("SIGLEC1", [14, 22], [1, 23])];
+    expect(describeNotableDropped({ ...f, n_notable: 2, notable })).toBe(
+      "Not tested, yet with 10+ counts in far more donor samples of one side: IFI27 (severe 15 of 22, healthy 0 of 23); " +
+        "SIGLEC1 (severe 14 of 22, healthy 1 of 23).",
+    );
+  });
+
+  it("names five and counts the rest; says nothing when there are none or the server is older", () => {
+    const notable = Array.from({ length: 6 }, (_, i) => gene(`G${i}`, [9, 12], [0, 12]));
+    expect(describeNotableDropped({ ...f, n_notable: 31, notable })).toMatch(/G4 \(severe 9 of 12, healthy 0 of 12\) and 26 more\.$/);
+    expect(describeNotableDropped({ ...f, n_notable: 0, notable: [] })).toBe("");
+    expect(describeNotableDropped(f)).toBe("");
+    expect(describeNotableDropped(null)).toBe("");
   });
 });

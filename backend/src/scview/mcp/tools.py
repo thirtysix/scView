@@ -1545,7 +1545,8 @@ async def differential_expression(
     (layer='protein'). Returns the result_id (for enrichment and
     get_result), counts significant at padj_max and |log2FC| >= lfc_min, the top up and down
     genes, and the route's warnings (confounding with batch, cell-type composition shift,
-    too few donors, transcriptome size); pseudobulk adds gene_filter (genes each filter dropped)
+    too few donors, transcriptome size); pseudobulk adds gene_filter (genes each filter dropped;
+    notable = dropped genes detected in one side far more than the other, each with its reason)
     and numeric_readings (each text value of a numeric covariate and the number used).
     genes=[...] reports named genes whatever their result, or why untested. Across conditions
     prefer method='pseudobulk'."""
@@ -1642,8 +1643,11 @@ async def differential_expression(
     if comp.get("groups") and comp.get("warn"):
         out["composition_shift"] = [pick(g, "group", "share_a", "share_b", "diff_points", "p")
                                     for g in comp["groups"][:5] if g.get("flagged")]
-    if r.get("gene_filter"):  # pseudobulk: what each filter left out
-        out["gene_filter"] = r["gene_filter"]
+    if r.get("gene_filter"):  # pseudobulk: what each filter left out, and the on/off genes among them by name
+        f = dict(r["gene_filter"])
+        if f.get("notable"):
+            f["notable"] = [pick(g, "gene", "reason") for g in f["notable"]]
+        out["gene_filter"] = f
     if not asked:
         return dumps(out, _max_chars(limit))
     # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each
