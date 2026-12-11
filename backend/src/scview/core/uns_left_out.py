@@ -9,13 +9,20 @@ held 7.6 GB of a 16 GB budget idle, and every label edit copied the three into a
 file (55 to 110 s).
 
 The rule, decided from the file header alone (shapes and types, no data read; ``plan``):
-an array, matrix or table in ``uns`` that would take ``MIN_BYTES`` (100 MB) or more of
-memory is not read, unless scView reads it (``_reads``: its own records, marker and
-enrichment results, tissue images, colours ...). Of scanpy's own entries (``SETTINGS``:
-neighbors, pca, umap ...), which scView reads settings from, each child is judged alone:
-``params`` stays, a 100 MB ``rp_forest`` does not. A graph kept inside ``uns/neighbors``
-(``connectivities``, ``distances``: anndata < 0.7) always stays: anndata moves it to obsp
-when it makes the object, and that is the dataset's graph.
+an array, matrix, table or group in ``uns`` that would take ``MIN_BYTES`` (100 MB) or more
+of memory is not read, unless
+
+- scView reads it (``_reads``: its own records, marker and enrichment results, tissue
+  images, colours, squidpy results ...). ``tests/test_uns_left_out.py`` parses the source
+  for every uns name the server reads or writes and fails on one ``_reads`` does not cover.
+- it is a group that carries settings (``_has_settings``: scanpy's own names in
+  ``SETTINGS``, and any group holding ``params``, ``connectivities_key`` or
+  ``distances_key``, whatever it is called: ``neighbors_scvi``, a clustering's own entry).
+  Its children are judged alone: ``params`` stays, a 100 MB ``rp_forest`` does not. A graph
+  kept inside (``connectivities``, ``distances``: anndata < 0.7) always stays: anndata
+  moves it to obsp when it makes the object, and that is the dataset's graph.
+- the file is in the layout of anndata < 0.7 and the entry is ``<column>_categories``:
+  anndata turns the column's codes back into labels with it.
 
 - ``read_h5ad`` is ``anndata.read_h5ad`` without those entries. Every read of a dataset
   file in the server goes through it (a test scans for others). anndata has no way to skip
@@ -70,15 +77,31 @@ def _min_bytes() -> int:
 MIN_BYTES = _min_bytes()
 
 # uns entries scView reads whole, whatever their size (from every ``uns[...]`` in the source).
+# A test parses the source for the names it reads and writes: a new one must be covered here.
 _READ_PREFIXES = ("scview_", "rank_genes_groups", "enrichment__", "ora_meta__", "about_", "atac", "wnn")
-_READ_NAMES = frozenset({"spatial", "paga", "moranI", "scrublet"})
-_READ_ENDINGS = ("_colors", "_qualifiers")
+_READ_NAMES = frozenset({
+    "spatial", "paga", "moranI", "scrublet",
+    # enrichment tables a file brings (api/v1/enrichment.py, core/assessor.py)
+    "enrichment_results", "enrich_results", "pathway_enrichment", "gsea_results",
+    # what a file says about itself (co-pilot, disease context, genome hints, exports)
+    "title", "source", "organism_ontology_term_id", "default_embedding",
+    "genome", "assembly", "reference_genome", "reference", "genome_build",
+    # scanpy's diffusion map and its root (core/trajectory.py)
+    "diffmap_evals", "iroot",
+})
+# <column>_colors, label qualifiers, squidpy's <column>_nhood_enrichment / _co_occurrence
+_READ_ENDINGS = ("_colors", "_qualifiers", "_nhood_enrichment", "_co_occurrence")
 _READ_WITHIN = ("_llm_", "_markerscore_")
 # scanpy's entries scView reads settings from: each child is judged alone.
 SETTINGS = frozenset({"neighbors", "pca", "umap", "tsne", "leiden", "louvain", "hvg", "log1p",
                       "diffmap", "draw_graph"})
-# Their children that are read: anndata moves a graph inside uns/neighbors to obsp.
+# What marks any other group as one that carries settings (``_has_settings``).
+_SETTINGS_CHILDREN = frozenset({"params", "connectivities_key", "distances_key"})
+# Children of such a group that are read whatever their size: anndata moves a graph inside
+# uns/neighbors to obsp.
 _READ_CHILDREN = frozenset({"params", "connectivities", "distances"})
+# anndata < 0.7 keeps a column's labels in uns/<column>_categories.
+_LEGACY_CATEGORIES = "_categories"
 
 
 def _reads(name: str) -> bool:
@@ -105,6 +128,21 @@ def _is_dict(node) -> bool:
 
     return (isinstance(node, h5py.Group) and _encoding(node) in ("", "dict")
             and "h5sparse_format" not in node.attrs)
+
+
+def _has_settings(name: str, node) -> bool:
+    """Whether the uns group ``node`` carries settings scView (or scanpy) reads, so is
+    judged child by child: scanpy's own names, and any group that holds ``params`` or a
+    graph's obsp keys under a name of the user's (``sc.pp.neighbors(key_added=...)``; found
+    by those keys in ``embedding_reliability._graph_entry``)."""
+    return _is_dict(node) and (name in SETTINGS or any(k in node for k in _SETTINGS_CHILDREN))
+
+
+def _legacy_layout(f) -> bool:
+    """A file of anndata < 0.7: obs (or var) is one compound dataset."""
+    import h5py
+
+    return isinstance(f.get("obs"), h5py.Dataset) or isinstance(f.get("var"), h5py.Dataset)
 
 
 def _children(group):
@@ -210,21 +248,26 @@ def plan(source, *, stored: bool = True, min_bytes: int | None = None) -> list[d
     if not isinstance(uns, h5py.Group):
         return []
     n_obs = _n_obs(source)
+    legacy = _legacy_layout(source)
     out: list[dict[str, Any]] = []
-    for key, node in _children(uns):
-        name = h5_names.unescape(key)
-        if _reads(name):
-            continue
+
+    def judge(node, names: list[str]) -> None:
         size = _memory_bytes(node)
         if size < limit:
+            return
+        if not _has_settings(names[-1], node):
+            out.append(_entry(node, names, n_obs, size, stored))
+            return
+        for sub, child in _children(node):  # settings stay; a large child is judged alone
+            sub = h5_names.unescape(sub)
+            if sub not in _READ_CHILDREN:
+                judge(child, [*names, sub])
+
+    for key, node in _children(uns):
+        name = h5_names.unescape(key)
+        if _reads(name) or (legacy and name.endswith(_LEGACY_CATEGORIES)):
             continue
-        if name in SETTINGS and _is_dict(node):
-            for sub, child in _children(node):
-                sub_size = _memory_bytes(child)
-                if sub_size >= limit and sub not in _READ_CHILDREN:
-                    out.append(_entry(child, [name, h5_names.unescape(sub)], n_obs, sub_size, stored))
-        else:
-            out.append(_entry(node, [name], n_obs, size, stored))
+        judge(node, [name])
     return out
 
 
@@ -308,7 +351,9 @@ def read_h5ad(path, backed=None, **kwargs):
         logger.warning("uns of %s not checked for large unused entries: %s", path, e)
         entries = []
     if not entries:
-        return ad.read_h5ad(path, backed=backed, **kwargs)
+        adata = ad.read_h5ad(path, backed=backed, **kwargs)
+        _record(adata.uns, [])
+        return adata
     _install()
     token = _skip.set((_same_file(str(path)), frozenset(e["h5"] for e in entries)))
     try:
@@ -334,7 +379,9 @@ def read_uns(f) -> dict[str, Any]:
         logger.warning("uns of %s not checked for large unused entries: %s", f.filename, e)
         entries = []
     if not entries:
-        return read_elem(f["uns"])
+        uns = read_elem(f["uns"])
+        _record(uns, [])
+        return uns
     _install()
     token = _skip.set((_same_file(f.filename), frozenset(e["h5"] for e in entries)))
     try:
@@ -366,12 +413,17 @@ def _load(raw: Any) -> list[dict[str, Any]]:
 def _record(uns, new: list[dict[str, Any]]) -> None:
     """Set ``uns[RECORD_KEY]``: what an earlier save recorded (the file's own record), and
     what this read left out (only what ``uns`` truly does not hold: the record is what the
-    user is told and what a save drops)."""
-    kept = {tuple(e["path"]): e for e in _load(uns.get(RECORD_KEY))}
+    user is told and what a save drops). ``in_file`` is this read's finding, whatever a
+    save wrote: True for an entry the file read still holds (a file not saved since, a
+    large dataset edited in place), False for one known from the file's record alone."""
+    if RECORD_KEY not in uns and not new:
+        return
+    before = _load(uns.get(RECORD_KEY))
+    kept = {tuple(e["path"]): {**e, "in_file": False} for e in before}
     for e in new:
         if not _held(uns, e["path"]):
-            kept[tuple(e["path"])] = {k: v for k, v in e.items() if k != "h5"}
-    if kept:
+            kept[tuple(e["path"])] = {**{k: v for k, v in e.items() if k != "h5"}, "in_file": True}
+    if kept and list(kept.values()) != before:
         uns[RECORD_KEY] = json.dumps({"version": 1, "min_bytes": MIN_BYTES, "entries": list(kept.values())})
 
 
@@ -382,14 +434,26 @@ def entries(adata) -> list[dict[str, Any]]:
 
 
 def file_entries(path) -> list[dict[str, Any]]:
-    """The record an .h5ad itself holds: entries no longer in that file. [] when none."""
+    """The entries an .h5ad's own record names that the file no longer holds (one it still
+    holds, a large dataset's edited in place, is not named). [] when none."""
     import h5py
     from anndata.io import read_elem
+
+    from scview.core import h5_names
+
+    def holds(f, names) -> bool:
+        at = f["uns"]
+        for name in names:
+            if not isinstance(at, h5py.Group) or not h5_names.has(at, str(name)):
+                return False
+            at = h5_names.child(at, str(name))
+        return True
 
     try:
         with h5py.File(path, "r") as f:
             node = f.get(f"uns/{RECORD_KEY}")
-            return _load(read_elem(node)) if node is not None else []
+            found = _load(read_elem(node)) if node is not None else []
+            return [e for e in found if not holds(f, e["path"])]
     except (OSError, KeyError, ValueError, TypeError):
         return []
 
@@ -412,23 +476,33 @@ def describe(entry: Mapping[str, Any]) -> str:
     return f"{entry.get('name')} ({size_text(entry.get('memory_bytes'))}, {what})"
 
 
-def note(found: list[Mapping[str, Any]]) -> str | None:
-    """The sentence a user reads, or None when nothing was left out."""
+def note(found: list[Mapping[str, Any]], in_place: bool = False) -> str | None:
+    """The sentence a user reads, or None when nothing was left out. ``in_place``: a large
+    dataset, whose file scView edits in place and never copies without them, so the file
+    keeps on disk what this read found in it (``in_file``)."""
     if not found:
         return None
     n = len(found)
     total = sum(int(e.get("memory_bytes") or 0) for e in found)
     them = "it" if n == 1 else "them"
-    kept = ("the working copy scView saves, and an .h5ad exported from that copy, do not"
-            if DROP_FROM_WORKING_COPY else f"scView's working copy keeps {them} on disk")
+    on_disk = sum(1 for e in found if e.get("in_file")) if in_place else 0
+    if on_disk:
+        which = them if on_disk == n else f"{on_disk} of them"
+        kept = (f"this large dataset's own file, which scView edits in place, keeps {which} on disk too "
+                f"(not read); an .h5ad exported from scView does not hold {them}")
+    elif DROP_FROM_WORKING_COPY:
+        kept = "the working copy scView saves, and an .h5ad exported from that copy, do not"
+    else:
+        kept = f"scView's working copy keeps {them} on disk"
     return (f"scView does not read {n} entr{'y' if n == 1 else 'ies'} of this file's uns "
             f"({size_text(total)} in memory) that it has no use for: "
             f"{'; '.join(describe(e) for e in found)}. The original upload still holds {them}; {kept}.")
 
 
-def summary(adata) -> dict[str, Any] | None:
+def summary(adata, in_place: bool = False) -> dict[str, Any] | None:
     """What the API says about a dataset's left-out entries: ``entries`` (name, kind, shape,
-    rows_are_cells, memory_bytes, stored_bytes), the totals and the ``note``. None when none."""
+    rows_are_cells, memory_bytes, stored_bytes), the totals and the ``note`` (``in_place``:
+    as ``note``). None when none."""
     found = entries(adata)
     if not found:
         return None
@@ -439,7 +513,7 @@ def summary(adata) -> dict[str, Any] | None:
         "memory_bytes": sum(int(e.get("memory_bytes") or 0) for e in found),
         "stored_bytes": sum(int(s) for s in stored) if all(s is not None for s in stored) else None,
         "min_bytes": MIN_BYTES,
-        "note": note(found),
+        "note": note(found, in_place),
     }
 
 

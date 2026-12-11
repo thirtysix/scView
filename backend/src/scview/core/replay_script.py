@@ -4875,8 +4875,8 @@ def _uns_left_out_code(adata) -> list[str]:
         "",
         "",
         "def read_input(path):",
-        '    """The input without the large uns entries scView did not read: it has no use for',
-        "    them, so the working copy it saves does not hold them (the input file still does).",
+        '    """The input without the large uns entries scView did not read (it has no use for',
+        "    them; the input file still holds them), so OUTPUT is what scView exports.",
         '    Delete a line below to keep that entry in OUTPUT."""',
         "    adata = _read_whole(path)",
     ]

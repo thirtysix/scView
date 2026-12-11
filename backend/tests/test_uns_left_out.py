@@ -139,7 +139,11 @@ def test_what_scview_reads_is_never_left_out_whatever_its_size():
     for name in ("scview_provenance", "scview_qc_removed", "rank_genes_groups", "rank_genes_groups__leiden",
                  "enrichment__leiden__0", "ora_meta__leiden__0", "about_title", "spatial", "leiden_colors",
                  "cell_type_llm_cl", "cell_type_llm_mapping", "cell_type_markerscore_source",
-                 "cell_type_qualifiers", "paga", "moranI", "scrublet", "atac", "atac_chromvar", "wnn", "wnn_atac"):
+                 "cell_type_qualifiers", "paga", "moranI", "scrublet", "atac", "atac_chromvar", "wnn", "wnn_atac",
+                 # tables a file brings that GET /enrichment and the assessment read
+                 "enrichment_results", "enrich_results", "pathway_enrichment", "gsea_results",
+                 # squidpy's results under a column's name
+                 "cell_type_nhood_enrichment", "cell_type_co_occurrence", "title", "iroot"):
         assert uns_left_out._reads(name), name
     for name in ("antibody_X", "neighbors", "X_name", "velocity_graph", "pca"):
         assert not uns_left_out._reads(name), name
@@ -319,6 +323,322 @@ def test_every_h5ad_read_in_the_server_goes_through_this_module():
                     and node.func.value.id != "uns_left_out"):
                 bare.append(f"{rel}:{node.lineno}")
     assert bare == [], f"use uns_left_out.read_h5ad: {bare}"
+
+
+# --- every uns name the source reads or writes is one the rule knows -------------------------
+
+_COL = "COLUMN"  # stands for a column, group or target name in a made-up key
+
+
+class _Unresolved(Exception):
+    pass
+
+
+def _is_uns(node) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "uns") or (isinstance(node, ast.Name) and node.id == "uns")
+
+
+def _key_names(expr, ns: dict, func, loops: dict, depth: int = 0) -> list[str]:
+    """The uns names a key expression stands for: a text, an f-string, a constant of the
+    module (or of one it imports), a call of a key function (``markers_key(col)``), a
+    variable set in its function, or the variable of the loop it is in (``loops``: name ->
+    what is looped over) when that is a list of those."""
+    if depth > 4:
+        raise _Unresolved
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return [expr.value]
+    if isinstance(expr, ast.JoinedStr):
+        return ["".join(v.value if isinstance(v, ast.Constant) else _COL for v in expr.values)]
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        def part(e):
+            try:
+                return _key_names(e, ns, func, loops, depth + 1)[0]
+            except _Unresolved:
+                return _COL
+        left, right = part(expr.left), part(expr.right)
+        if left == right == _COL:
+            raise _Unresolved
+        return [left + right]
+    if isinstance(expr, ast.Name) and expr.id in loops:
+        it = loops[expr.id]
+        if isinstance(it, (ast.Tuple, ast.List, ast.Set)):
+            return [n for e in it.elts for n in _key_names(e, ns, func, loops, depth + 1)]
+        try:
+            value = eval(compile(ast.Expression(it), "<key>", "eval"), dict(ns))  # noqa: S307
+        except Exception:
+            raise _Unresolved from None
+        if isinstance(value, (tuple, list, set, frozenset)) and value and all(isinstance(v, str) for v in value):
+            return sorted(value)
+        raise _Unresolved
+    if isinstance(expr, ast.Name) and func is not None:
+        sources = [n.value for n in ast.walk(func) if isinstance(n, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == expr.id for t in n.targets)]
+        names: list[str] = []
+        for value in sources:  # every value it is given that can be read off the source
+            try:
+                names += _key_names(value, ns, func, loops, depth + 1)
+            except _Unresolved:
+                pass
+        if names:
+            return names
+        bound = {n.id for n in ast.walk(func) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        if expr.id in bound or expr.id in {a.arg for a in ast.walk(func.args) if isinstance(a, ast.arg)}:
+            raise _Unresolved
+    if isinstance(expr, (ast.Name, ast.Attribute, ast.Call)):
+        try:
+            if isinstance(expr, ast.Call):
+                fn = eval(compile(ast.Expression(expr.func), "<key>", "eval"), dict(ns))  # noqa: S307
+                value = fn(*[_COL for _ in expr.args], **{k.arg: _COL for k in expr.keywords if k.arg})
+            else:
+                value = eval(compile(ast.Expression(expr), "<key>", "eval"), dict(ns))  # noqa: S307
+        except Exception:
+            raise _Unresolved from None
+        if isinstance(value, str):
+            return [value]
+    raise _Unresolved
+
+
+def _uns_names_in_source() -> tuple[dict[str, list[str]], int]:
+    """({uns name: where}, accesses whose name only the running program knows) over every
+    ``x.uns[key]``, ``x.uns.get/pop/setdefault(key)`` and ``key in x.uns`` of the server."""
+    import importlib
+
+    src = Path(uns_left_out.__file__).parents[2]
+    found: dict[str, list[str]] = {}
+    unresolved = 0
+    for path in sorted((src / "scview").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        ns = None
+        for node in ast.walk(tree):
+            key = None
+            if isinstance(node, ast.Subscript) and _is_uns(node.value):
+                key = node.slice
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _is_uns(node.func.value)
+                  and node.func.attr in ("get", "pop", "setdefault") and node.args):
+                key = node.args[0]
+            elif (isinstance(node, ast.Compare) and len(node.ops) == 1
+                  and isinstance(node.ops[0], (ast.In, ast.NotIn)) and _is_uns(node.comparators[0])):
+                key = node.left
+            if key is None:
+                continue
+            if ns is None:  # the module's names, and those its functions import
+                ns = dict(vars(importlib.import_module(".".join(path.relative_to(src).with_suffix("").parts))))
+                for imp in ast.walk(tree):
+                    if isinstance(imp, ast.ImportFrom) and imp.module and imp.level == 0:
+                        try:
+                            mod = importlib.import_module(imp.module)
+                        except ImportError:
+                            continue
+                        for a in imp.names:
+                            if (a.asname or a.name) not in ns:
+                                try:
+                                    ns[a.asname or a.name] = getattr(mod, a.name)
+                                except AttributeError:
+                                    ns[a.asname or a.name] = importlib.import_module(f"{imp.module}.{a.name}")
+            func, loops = node, {}
+            while func in parent and not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                func = parent[func]  # the loops the access is in, innermost first
+                gens = func.generators if hasattr(func, "generators") else [func] if isinstance(func, ast.For) else []
+                for g in gens:
+                    if isinstance(g.target, ast.Name):
+                        loops.setdefault(g.target.id, g.iter)
+            func = func if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+            try:
+                for name in _key_names(key, ns, func, loops):
+                    found.setdefault(name, []).append(f"{path.relative_to(src)}:{node.lineno}")
+            except _Unresolved:
+                unresolved += 1
+    return found, unresolved
+
+
+# Names the scan finds that are no top-level uns entry of a dataset file, and why.
+_NOT_TOP_LEVEL = {
+    "params": "inside a settings group (a local named uns)",
+    "variance": "inside uns['pca']",
+    "variance_ratio": "inside uns['pca']",
+    "threshold": "inside uns['scrublet']",
+    "protein_counts": "the R export's own dict of what it hands the converter",
+    "protein_clr": "the R export's own dict of what it hands the converter",
+    "uncorrected": "a neighbours entry (params) made and removed within the step",
+    "X_umap_uncorrected": "umap's own entry, removed within the step",
+    _COL: "a key rewritten whatever its name (uns_keys)",
+}
+
+
+def test_every_uns_name_the_server_reads_or_writes_is_never_left_out():
+    """The rule leaves out large entries scView has no use for: a name the source reads (or
+    writes: it reads its own results back) must be one ``_reads`` knows, or a settings
+    group judged child by child. A new uns read fails here until it is covered."""
+    found, unresolved = _uns_names_in_source()
+    # the scan sees what it should: constants, key functions, f-strings, loops of texts
+    for name in ("scview_provenance", "neighbors", "rank_genes_groups__COLUMN", "enrichment__COLUMN__COLUMN",
+                 "COLUMN_nhood_enrichment", "COLUMN_co_occurrence", "COLUMN_llm_cl", "COLUMN_qualifiers",
+                 "COLUMN_colors", "enrichment_results", "gsea_results", "title", "genome_build", "spatial"):
+        assert name in found, name
+    assert len(found) >= 90 and unresolved < 2 * len(found)
+    missing = {name: where[0] for name, where in sorted(found.items())
+               if not (uns_left_out._reads(name) or name in uns_left_out.SETTINGS or name in _NOT_TOP_LEVEL)}
+    assert missing == {}, ("uns names the source uses that core/uns_left_out.py would leave out when large: "
+                           f"add them to its _READ_* lists: {missing}")
+
+
+# --- groups that carry settings, under any name --------------------------------------------
+
+
+def _custom_neighbours() -> ad.AnnData:
+    """Neighbours under a key of the user's (``sc.pp.neighbors(key_added="neighbors_scvi")``,
+    scanpy 1.5 to 1.8: with its search forest), the only graph of the dataset."""
+    rng = np.random.default_rng(2)
+    a = ad.AnnData(sp.random(N, G, density=0.2, format="csr", dtype=np.float32, random_state=rng))
+    a.obs["cluster"] = pd.Categorical(np.where(np.arange(N) < 150, "a", "b"))
+    a.obs["leiden_scvi"] = pd.Categorical(np.where(np.arange(N) < 100, "0", "1"))
+    graph = sp.random(N, N, density=0.05, format="csr", dtype=np.float64, random_state=rng)
+    a.obsp["neighbors_scvi_distances"] = graph
+    a.obsp["neighbors_scvi_connectivities"] = graph.copy()
+    a.uns["neighbors_scvi"] = {
+        "params": {"n_neighbors": 15, "method": "umap", "use_rep": "X_scVI"},
+        "connectivities_key": "neighbors_scvi_connectivities", "distances_key": "neighbors_scvi_distances",
+        "rp_forest": {"hyperplanes": rng.normal(size=(200, 60)), "offsets": rng.normal(size=20)},
+    }
+    # a clustering's own entry, and another tool's: settings beside what the tool kept
+    a.uns["leiden_scvi"] = {"params": {"resolution": 0.8, "neighbors_key": "neighbors_scvi"},
+                            "trace": rng.normal(size=(100, 100))}
+    a.uns["some_tool"] = {"params": {"alpha": 0.5}, "model": {"weights": rng.normal(size=(100, 100))}}
+    a.uns["bag"] = {"a": rng.normal(size=(100, 100)), "b": "no settings here"}
+    return a
+
+
+@pytest.mark.parametrize("backed", [True, False])
+def test_a_group_with_settings_is_judged_child_by_child_whatever_its_name(tmp_path, backed):
+    """Review of 0.99: only scanpy's own names were judged child by child, so neighbours
+    under ``key_added`` went whole, ``params`` and the obsp keys with them, and the plot
+    reliability check found no stored graph (and silently built another)."""
+    from scview.core import embedding_reliability
+
+    p = tmp_path / "custom.h5ad"
+    _custom_neighbours().write_h5ad(p)
+    assert {e["name"] for e in uns_left_out.plan(p)} == {
+        "neighbors_scvi/rp_forest", "leiden_scvi/trace", "some_tool/model", "bag"}
+    a = anndata_adaptor.AnnDataAdaptor(str(p), backed=backed).adata
+    assert set(a.uns["neighbors_scvi"]) == {"params", "connectivities_key", "distances_key"}
+    assert a.uns["neighbors_scvi"]["params"]["use_rep"] == "X_scVI"
+    assert a.uns["leiden_scvi"] == {"params": {"resolution": 0.8, "neighbors_key": "neighbors_scvi"}}
+    assert set(a.uns["some_tool"]) == {"params"} and "bag" not in a.uns
+    key, entry = embedding_reliability._graph_entry(a)
+    assert key == "neighbors_scvi" and entry["distances_key"] in a.obsp  # the stored graph is found
+    # a save keeps the settings in the working copy
+    out = tmp_path / "copy.h5ad"
+    h5_copy.compact_copy(p, out, uns_left_out.dropped(p, a))
+    with h5py.File(out, "r") as f:
+        assert set(f["uns/neighbors_scvi"]) == {"params", "connectivities_key", "distances_key"}
+        assert set(f["uns/leiden_scvi"]) == {"params"} and "bag" not in f["uns"]
+
+
+def test_a_graph_and_params_stay_under_any_settings_group(tmp_path):
+    a = _custom_neighbours()
+    rng = np.random.default_rng(3)
+    a.uns["neighbors_scvi"]["distances"] = sp.random(N, N, density=0.3, format="csr", random_state=rng)
+    a.uns["neighbors_scvi"]["params"]["big"] = rng.normal(size=(100, 100))  # params: never judged
+    p = tmp_path / "custom.h5ad"
+    a.write_h5ad(p)
+    names = {e["name"] for e in uns_left_out.plan(p)}
+    assert "neighbors_scvi/rp_forest" in names
+    assert not any(n.startswith(("neighbors_scvi/distances", "neighbors_scvi/params")) for n in names)
+
+
+def test_enrichment_tables_a_file_brings_are_read(tmp_path):
+    """``GET /enrichment`` and the assessment read them (api/v1/enrichment.py)."""
+    a = _adata()
+    rng = np.random.default_rng(4)
+    for key in ("enrichment_results", "enrich_results", "pathway_enrichment", "gsea_results"):
+        a.uns[key] = {"a": pd.DataFrame(rng.normal(size=(2000, 8)), columns=[f"c{i}" for i in range(8)])}
+    a.uns["cluster_nhood_enrichment"] = {"zscore": rng.normal(size=(100, 100)), "count": rng.normal(size=(100, 100))}
+    a.uns["cluster_co_occurrence"] = {"occ": rng.normal(size=(20, 20, 49)), "interval": rng.normal(size=50)}
+    p = tmp_path / "tables.h5ad"
+    a.write_h5ad(p)
+    assert {e["name"] for e in uns_left_out.plan(p)} == UNREAD
+    got = uns_left_out.read_h5ad(p, backed="r")
+    assert {"enrichment_results", "enrich_results", "pathway_enrichment", "gsea_results",
+            "cluster_nhood_enrichment", "cluster_co_occurrence"} <= set(got.uns)
+
+
+# --- anndata < 0.7: a column's labels live in uns -------------------------------------------
+
+
+@pytest.mark.parametrize("backed", [None, "r"])
+def test_an_old_file_keeps_the_labels_of_its_columns(tmp_path, backed):
+    """anndata < 0.7 stores a categorical column as codes in obs and its labels in
+    ``uns/<column>_categories``; left out, the column came back as numbers with no error."""
+    p = tmp_path / "old.h5ad"
+    _write_before_07(p)
+    labels = np.array([f"cell type {i}".encode() for i in range(1000)])  # 64 kB as counted: "large" here
+    codes = (np.arange(N) % 7).astype(np.int8)
+    with h5py.File(p, "r+") as f:
+        del f["obs"]
+        f.create_dataset("obs", data=np.array(list(zip([f"c{i}".encode() for i in range(N)], codes, strict=True)),
+                                              dtype=[("index", "S16"), ("cell_type", "i1")]))
+        f.create_dataset("uns/cell_type_categories", data=labels)
+        f.create_dataset("uns/other_categories_table", data=np.zeros((100, 100)))
+    assert {e["name"] for e in uns_left_out.plan(p)} == {"neighbors/rp_forest", "other_categories_table"}
+    whole = ad.read_h5ad(p)
+    got = uns_left_out.read_h5ad(p, backed=backed)
+    assert str(got.obs["cell_type"].dtype) == "category"
+    assert list(got.obs["cell_type"].astype(str)) == list(whole.obs["cell_type"].astype(str))
+    assert got.obs["cell_type"].iloc[8] == "cell type 1"
+    # in a file of today's layout the same name is an entry like any other
+    q = tmp_path / "new.h5ad"
+    a = _adata()
+    a.uns["cell_type_categories"] = np.zeros((100, 100))
+    a.write_h5ad(q)
+    assert "cell_type_categories" in {e["name"] for e in uns_left_out.plan(q)}
+
+
+# --- a large dataset is edited in place: its file keeps them --------------------------------
+
+
+def test_the_note_of_a_large_dataset_says_its_file_keeps_them(source, tmp_path, monkeypatch):
+    """Review of 0.99: a large dataset's file is edited in place and never copied without
+    the entries, while the note said the working copy does not hold them."""
+    adaptor = anndata_adaptor.AnnDataAdaptor(str(source), backed=True)
+    plain = adaptor.uns_left_out()["note"]
+    assert "the working copy scView saves, and an .h5ad exported from that copy, do not" in plain
+    monkeypatch.setattr(anndata_adaptor.AnnDataAdaptor, "is_large", property(lambda self: True))
+    note = adaptor.uns_left_out()["note"]
+    assert "working copy scView saves" not in note
+    assert ("this large dataset's own file, which scView edits in place, keeps them on disk too (not read); "
+            "an .h5ad exported from scView does not hold them") in note
+    some = [{"name": "a", "memory_bytes": 1, "in_file": True}, {"name": "b", "memory_bytes": 1, "in_file": False}]
+    assert "keeps 1 of them on disk too" in uns_left_out.note(some, in_place=True)
+    # its download is written from the open dataset: it lacks them, and the info says so
+    from scview.api.v1 import export
+
+    assert export._left_out(source) is None  # the file itself holds them all
+    assert {e["name"] for e in export._left_out(source, adaptor.adata)["entries"]} == UNREAD
+    # a record written into the file in place (entries still there) names nothing the file holds
+    held = tmp_path / "in_place.h5ad"
+    held.write_bytes(source.read_bytes())
+    with h5py.File(held, "r+") as f:
+        f["uns"].create_dataset(uns_left_out.RECORD_KEY, data=adaptor.adata.uns[uns_left_out.RECORD_KEY])
+    assert uns_left_out.file_entries(held) == []
+    again = uns_left_out.read_h5ad(held, backed="r")
+    assert all(e["in_file"] for e in uns_left_out.entries(again)) and len(uns_left_out.entries(again)) == len(UNREAD)
+    adaptor.close()
+
+
+def test_what_a_file_holds_is_found_at_each_read_not_taken_from_a_saved_record(source, tmp_path):
+    """After a save that leaves them out, the new file's record may still say ``in_file``
+    (written from memory): the next read finds they are not there, and a large dataset made
+    from it gets the plain note."""
+    a = uns_left_out.read_h5ad(source)
+    assert all(e["in_file"] for e in uns_left_out.entries(a))
+    out = tmp_path / "copy.h5ad"
+    a.write_h5ad(out)  # a full write: the record as held in memory
+    b = uns_left_out.read_h5ad(out, backed="r")
+    assert {e["name"] for e in uns_left_out.entries(b)} == UNREAD
+    assert not any(e["in_file"] for e in uns_left_out.entries(b))
+    assert "working copy scView saves" in uns_left_out.summary(b, in_place=True)["note"]
+    assert {e["name"] for e in uns_left_out.file_entries(out)} == UNREAD
 
 
 # --- estimates --------------------------------------------------------------------------
