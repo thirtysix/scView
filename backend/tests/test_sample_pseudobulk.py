@@ -85,6 +85,68 @@ def test_the_condition_drives_pc1_and_duplicates_are_merged():
     assert not any(a["covariate"] == "cell_type" for a in r["association"])  # varies within
 
 
+def _site_cohort(n_samples: int = 40, cells: int = 12, seed: int = 0) -> ad.AnnData:
+    """``n_samples`` samples, one profile each, half from each of two sites (the site moves
+    genes 0-59 threefold: PC1). Columns beside ``site``: ``stage_id`` with a value per pair
+    of samples and ``visit_code`` with one per four, both nested in the site and saying
+    nothing more."""
+    rng = np.random.default_rng(seed)
+    base = rng.gamma(2.0, 1.0, N_GENES) + 1.0
+    rows, obs = [], []
+    for i in range(n_samples):
+        site = "north" if i < n_samples // 2 else "south"
+        lam = base * np.exp(rng.normal(0, 0.1, N_GENES))
+        if site == "south":
+            lam[:60] *= 3
+        for _ in range(cells):
+            rows.append(rng.poisson(lam))
+            obs.append({"sample_id": f"S{i:02d}", "site": site, "stage_id": f"HsapDv:{i // 2:04d}",
+                        "visit_code": f"V{i // 4:02d}"})
+    counts = np.array(rows, dtype=np.float32)
+    a = ad.AnnData(sp.csr_matrix(counts), obs=pd.DataFrame(obs))
+    a.layers["counts"] = sp.csr_matrix(counts)
+    a.obs_names = [f"c{i}" for i in range(a.n_obs)]
+    a.var_names = [f"G{i}" for i in range(N_GENES)]
+    return a
+
+
+def test_a_column_with_nearly_a_value_per_sample_is_not_what_a_pc_follows():
+    """QA round 13 (143 samples of 3 sites): PC1's driver was a 46-level ontology-id column
+    (R2 0.66, p 2e-9) over Site (R2 0.51, p 1e-22), because the highest raw R2 won and R2
+    rises with the number of levels."""
+    r = spb.pseudobulk_qc(_site_cohort(), sample_column="sample_id")
+    assert len(r["profiles"]) == 40 and r["split_by"] is None
+    site, stage, visit = (_assoc(r, n) for n in ("site", "stage_id", "visit_code"))
+    s1, g1, v1 = site["pcs"][0], stage["pcs"][0], visit["pcs"][0]
+    # Both finer columns contain the site, so their raw R2 is at least the site's, and both pass p < 0.05.
+    assert g1["r2"] >= v1["r2"] >= s1["r2"] > 0.9 and g1["p"] < 0.05 and v1["p"] < 0.05
+    # 20 levels over 40 profiles: an id. Shown with its numbers, never the driver.
+    assert stage["id_like"] and not site["id_like"] and not visit["id_like"]
+    # 10 levels: not an id, but its F-test p allows for the levels, and the site's is far smaller.
+    assert s1["p"] < v1["p"]
+    assert r["drivers"]["PC1"]["covariate"] == "site"
+    assert r["drivers"]["PC1"]["r2"] == s1["r2"] and r["drivers"]["PC1"]["r2_adj"] == s1["r2_adj"]
+    assert s1["r2_adj"] <= s1["r2"] and g1["r2_adj"] < g1["r2"]
+    # Nearly as good as the driver: named beside it, the id-like column never.
+    also = [a["covariate"] for a in r["drivers"]["PC1"]["also"]]
+    assert "stage_id" not in also and len(also) <= spb.MAX_ALSO
+    for d in r["drivers"].values():
+        assert d is None or d["covariate"] != "stage_id"
+
+
+def test_the_samples_of_paired_profiles_are_not_taken_for_an_id():
+    # Donor x condition profiles: the donor column has a level per two profiles by design.
+    r = spb.pseudobulk_qc(_adata(outlier=None, tiny=None))
+    assert len(r["profiles"]) == 12 and not _assoc(r, "donor")["id_like"]
+    assert r["drivers"]["PC1"]["covariate"] == "stim" and "also" in r["drivers"]["PC1"]
+
+
+def test_adjusted_r2_takes_off_what_the_levels_reach_by_chance():
+    assert spb._adjusted(0.6579, 143, 45) == pytest.approx(0.4992, abs=1e-3)  # the 46-level column of QA round 13
+    assert spb._adjusted(0.5125, 143, 2) == pytest.approx(0.5055, abs=1e-3)  # Site, 3 levels
+    assert spb._adjusted(0.9, 10, 9) is None  # no residual degrees of freedom
+
+
 def test_an_outlier_profile_is_flagged_alone():
     r = spb.pseudobulk_qc(_adata())
     assert [o["id"] for o in r["outliers"]] == ["D4 | CTRL"]

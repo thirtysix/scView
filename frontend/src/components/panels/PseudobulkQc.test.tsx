@@ -61,6 +61,33 @@ describe("PseudobulkQc", () => {
     expect(screen.getByLabelText(/One profile per Donor x stim/)).not.toBeChecked();
   });
 
+  it("names the covariates nearly as good as the driver, and marks an id-like column (QA round 13)", async () => {
+    const base = result();
+    getPseudobulkQc.mockResolvedValue(
+      result({
+        association: [
+          ...base.association,
+          { covariate: "stage_id", kind: "categorical", same_as: [], test: "ANOVA", id_like: true, pcs: [
+            { pc: 1, r2: 0.99, p: 0.01, p_rank: 0.02 }, { pc: 2, r2: 0.5, p: 0.4, p_rank: 0.4 }, { pc: 3, r2: 0.2, p: 0.8, p_rank: 0.8 }] },
+        ],
+        drivers: {
+          PC1: { covariate: "n_cells", r2: 0.56, r2_adj: 0.56, p: 3.4e-27,
+            also: [{ covariate: "Site", r2: 0.51, r2_adj: 0.51, p: 1.4e-22 }] },
+          PC2: null,
+        },
+      }),
+    );
+    render(<PseudobulkQc datasetId="ds" />);
+    fireEvent.click(screen.getByRole("button", { name: "Show" }));
+    const drivers = await screen.findByRole("list", { name: "PC drivers" });
+    expect(drivers).toHaveTextContent("PC1 (75%): n_cells (R² 0.56, p 3e-27); also Site (R² 0.51)");
+    const table = screen.getByRole("table", { name: "PC-covariate association" });
+    expect(within(table).getByText("stage_id")).toHaveAttribute("title", expect.stringContaining("never named as a PC's driver"));
+    // The id-like column's high R² is shown, not outlined as the driver.
+    expect(within(table).getByText("0.99*").className).not.toContain("ring-1");
+    expect(screen.getByText(/smallest p below 0.05/)).toBeInTheDocument();
+  });
+
   it("says why there is no PCA", async () => {
     getPseudobulkQc.mockResolvedValue(
       result({ sample_column: null, profiles: [], covariates: [], association: [], outliers: [], notes: [],

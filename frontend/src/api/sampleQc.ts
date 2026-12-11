@@ -145,6 +145,8 @@ export interface PseudobulkCovariate {
 export interface PcAssociation {
   pc: number;
   r2: number | null;
+  /** R² adjusted for the covariate's levels (absent from older servers). */
+  r2_adj?: number | null;
   p: number | null;
   /** Kruskal-Wallis p for a categorical covariate. */
   p_rank: number | null;
@@ -156,7 +158,19 @@ export interface PcAssociationRow {
   kind: string;
   same_as: string[];
   test: string;
+  /** A level for every second profile or more: shown, never a PC's driver (absent from older servers). */
+  id_like?: boolean;
   pcs: PcAssociation[];
+}
+
+/** What a PC follows: the covariate with the smallest p below 0.05 (core/sample_pseudobulk.py). */
+export interface PcDriver {
+  covariate: string;
+  r2: number;
+  r2_adj?: number | null;
+  p: number;
+  /** Up to two more covariates nearly as good (absent from older servers). */
+  also?: { covariate: string; r2: number; r2_adj?: number | null; p: number }[];
 }
 
 export interface PseudobulkQc {
@@ -176,7 +190,7 @@ export interface PseudobulkQc {
   explained_variance: number[];
   covariates: PseudobulkCovariate[];
   association: PcAssociationRow[];
-  drivers: Record<string, { covariate: string; r2: number; p: number } | null>;
+  drivers: Record<string, PcDriver | null>;
   loadings: Record<string, { positive: string[]; negative: string[] }>;
   outliers: { id: string; distance: number; cutoff: number; pc: number; few_cells: boolean; reason: string }[];
   outlier_rule: string | null;
