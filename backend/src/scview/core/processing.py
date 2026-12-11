@@ -48,7 +48,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any, TypeVar
 
 from fastapi import HTTPException
@@ -72,13 +72,19 @@ def _give_back_memory() -> None:
     memory_budget.release_memory()
 
 
-async def _claim(dm: DatasetManager, dataset_id: str) -> tuple[AnnDataAdaptor, Callable[[], None]]:
+async def _claim(dm: DatasetManager, dataset_id: str,
+                 admit: Callable[[AnnDataAdaptor], Awaitable[None]] | None = None,
+                 ) -> tuple[AnnDataAdaptor, Callable[[], None]]:
     """Take the dataset's lock, load it, and mark it busy. Returns the adaptor and
-    the function that undoes all three (and drops the cached copy)."""
+    the function that undoes all three (and drops the cached copy). ``admit``: awaited with
+    the dataset once the lock is held, before it is marked busy; when it raises (a memory
+    refusal) the lock is given back and the dataset stays open as it was."""
     lock = dataset_lock(dataset_id)
     await lock.acquire()
     try:
         adaptor = await dm.get_or_load_dataset(dataset_id)
+        if adaptor is not None and admit is not None:
+            await admit(adaptor)
     except BaseException:
         lock.release()
         raise
@@ -359,6 +365,7 @@ async def run_exclusive(
     *,
     light: bool = False,
     on_end: Callable[[], None] | None = None,
+    admit: Callable[[AnnDataAdaptor], Awaitable[None]] | None = None,
 ) -> T:
     """Run ``work(adaptor)`` in a worker thread with the dataset to itself, then
     reload the dataset from disk. ``control``: the pipeline run ``work`` makes
@@ -367,9 +374,15 @@ async def run_exclusive(
     (``large_run.read_light``), so a large one is not refused. ``on_end``: called once,
     on the event loop, when the work's thread has ended (a request that was cancelled
     included), or at once when the work never starts: the caller's reservation and its
-    place in ``activity_registry`` last exactly as long as the work."""
+    place in ``activity_registry`` last exactly as long as the work. ``admit``: awaited with
+    the dataset once this request has its lock, before anything is dropped or read for the
+    work: where the caller reserves the work's memory. Never before the lock: a request
+    that waits for a run on its dataset while holding a reservation is counted by that
+    run's pre-step check (``DatasetManager.outstanding``), which then waits for the request
+    that waits for it, ``QUEUE_WAIT_SECONDS`` long. A refusal raised by ``admit`` leaves the
+    dataset open as it was."""
     try:
-        adaptor, claimed = await _claim(dm, dataset_id)
+        adaptor, claimed = await _claim(dm, dataset_id, admit)
     except BaseException:
         if on_end is not None:
             on_end()

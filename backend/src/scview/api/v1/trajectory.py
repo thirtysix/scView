@@ -75,23 +75,32 @@ def _need(adaptor, need_of, root_checks: bool = False) -> int:
     return int(need_of(g, potency_read_bytes(adaptor.adata)) if root_checks else need_of(g))
 
 
-async def _run_held(dm: DatasetManager, dataset_id: str, kind: str, need: int, work):
-    """``work`` with the dataset to itself (``run_exclusive``), its ``need`` bytes reserved
-    first (all of them: a 507 before anything is done, and nothing is dropped for a request
-    that is refused), held and listed in ``/activity`` until its thread has ended, also when
-    the client has gone. QA round 13 (647,366 cells opened from disk): a pseudotime rose
-    1.7 GB over 100 s with nothing reserved and nothing said."""
-    what = working_copy.subject(dm, dataset_id, need, activity_registry.LABELS[kind])
-    await dm.reserve(dataset_id, need, what=what, strict=True)
-    release = dm.hold_read(dataset_id, need, what)
-    leave = activity_registry.enter(dataset_id, kind)
-    logger.info("%s reserves %.0f MiB", what, need / 1024**2)
+async def _run_held(dm: DatasetManager, dataset_id: str, kind: str, need_of, work):
+    """``work`` with the dataset to itself (``run_exclusive``), the bytes it adds
+    (``need_of(adaptor)``) reserved once the dataset is this request's: all of them, a 507
+    before anything is done or dropped for a request that is refused. Held and listed in
+    ``/activity`` until the work's thread has ended, also when the client has gone.
+    QA round 13 (647,366 cells opened from disk): a pseudotime rose 1.7 GB over 100 s with
+    nothing reserved and nothing said.
+
+    Reserved after the lock, never before: a request that waits for a run or an edit on
+    its dataset holds nothing and is not said to be running (a run's pre-step check
+    counted the waiting request's bytes and waited for it in turn)."""
+    held: list = []
+
+    async def admit(adaptor) -> None:
+        need = await asyncio.to_thread(need_of, adaptor)  # of the dataset as it is now
+        what = working_copy.subject(dm, dataset_id, need, activity_registry.LABELS[kind])
+        await dm.reserve(dataset_id, need, what=what, strict=True)
+        held.append(dm.hold_read(dataset_id, need, what))
+        held.append(activity_registry.enter(dataset_id, kind))
+        logger.info("%s reserves %.0f MiB", what, need / 1024**2)
 
     def end() -> None:
-        leave()
-        release()
+        while held:
+            held.pop()()
 
-    return await run_exclusive(dm, dataset_id, work, light=True, on_end=end)
+    return await run_exclusive(dm, dataset_id, work, light=True, on_end=end, admit=admit)
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +181,6 @@ async def compute_paga_graph(
         raise HTTPException(status_code=404, detail=f"Column '{body.groupby}' not found.")
     try:
         graph_source(adaptor.adata)
-        need = await asyncio.to_thread(_need, adaptor, paga_need)
     except TrajectoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     del adaptor  # no hold on the cached copy through run_exclusive's reload
@@ -189,7 +197,7 @@ async def compute_paga_graph(
 
     try:
         # In a worker thread with the dataset to itself; then served from disk.
-        record = await _run_held(dm, dataset_id, "paga", need, _run)
+        record = await _run_held(dm, dataset_id, "paga", lambda a: _need(a, paga_need), _run)
     except (HTTPException, DatasetMemoryError):  # a 507 from reading a backed dataset in
         raise
     except TrajectoryError as exc:
@@ -290,7 +298,6 @@ async def compute_pseudotime(
             raise HTTPException(status_code=400, detail=str(exc))
     try:
         graph_source(adata)
-        need = await asyncio.to_thread(_need, adaptor, dpt_need, True)
     except TrajectoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     del adaptor, adata  # no hold on the cached copy through run_exclusive's reload
@@ -320,7 +327,7 @@ async def compute_pseudotime(
     try:
         # In a worker thread with the dataset to itself (busy, locked until the
         # thread ends even if the client goes away); then served from disk.
-        params = await _run_held(dm, dataset_id, "pseudotime", need, _run)
+        params = await _run_held(dm, dataset_id, "pseudotime", lambda a: _need(a, dpt_need, True), _run)
     except (HTTPException, DatasetMemoryError):  # a 507 from reading a backed dataset in
         raise
     except TrajectoryError as exc:
