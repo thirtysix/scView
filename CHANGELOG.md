@@ -40,6 +40,11 @@ All notable changes to scView are documented here. The format is based on
   pigment epithelium" -> retinal pigment epithelial cell, "Spermatogonia"). Matching stays strict.
 - Pseudotime root warnings name the root you gave (another column's value or one cell) and give the cluster its
   cell falls in as a detail.
+- PAGA and pseudotime reserve the memory they use before they start (a refusal with the usual advice when it
+  does not fit) and are listed in the dataset's activity, so the header says "running: Pseudotime". Before, a
+  pseudotime on 647,366 cells ran for over 100 s unreserved and unnamed.
+- Pseudotime's root check on raw counts is left out, with the reason said, when the counts are stored by columns
+  on disk or sit in an on-disk `.raw` with other genes: reading those cells would read the whole matrix.
 
 ### Changed
 - Sub-clustering a group of a dataset opened from disk reads only that group's cells from the file and saves the
@@ -53,6 +58,8 @@ All notable changes to scView are documented here. The format is based on
   a few columns at a time, dense blocks are sized by the genes taken.
 - When memory is too short to count doublet detection's variable genes, the estimate says so in a note instead of
   reading anyway.
+- MCP `pseudotime` and `paga` answer with a job id when the computation takes longer than 20 s; `job_status`
+  returns the same reply, so a client timeout no longer loses the answer.
 - When groups sit off the root's lineage, the pseudotime warning and the MCP subset say which groups the lineage's
   dataset leaves out.
 
