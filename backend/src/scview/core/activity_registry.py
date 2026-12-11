@@ -65,6 +65,8 @@ LABELS: dict[str, str] = {
     "study_planner": "Study planner",
     "export": "Export",
     "store_by_rows": "Storing by rows",
+    "pseudotime": "Pseudotime",
+    "paga": "PAGA",
 }
 
 

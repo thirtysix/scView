@@ -4,7 +4,10 @@ routes the UI's Trajectory and Velocity tabs call (``api/v1/trajectory.py``, ``v
 
 A velocity run streams (SSE), so it is a job as the spatial runs are (``mcp/spatial.py``): the
 tool waits up to 20 s and answers with the result, else with the job id for ``job_status``.
-PAGA and pseudotime answer at once. Only the arguments given are sent, so the route's own
+PAGA and pseudotime are jobs too (v0.99; their routes answer in one piece, so the job makes the
+call itself): within 20 s the tool answers with the reply as before, past that with the job id.
+QA round 13: a pseudotime on 647,366 cells took over 100 s inside one call, and the client that
+gave up lost its answer, warnings included. Only the arguments given are sent, so the route's own
 defaults apply. Warnings come back as the routes word them (a wrong root, arrows that point
 backward), never reworded. The arrows, the PAGA graph and a pseudotime by group are drawn by
 ``plot`` (``overlay``, ``value_column``, ``kind='phase'``). The tools register on import
@@ -21,7 +24,7 @@ from pydantic import Field
 
 from scview.mcp import jobs
 from scview.mcp.compact import DEFAULT_LIMIT, clamp, dumps, pick, table
-from scview.mcp.spatial import _body, _result, _started
+from scview.mcp.spatial import NEXT, WAIT_SECONDS, _body, _result, _started
 from scview.mcp.tools import (
     P0_NOTE,
     READ,
@@ -43,6 +46,37 @@ TRENDS_SHOWN = 5  # ranked genes whose binned trend comes with the table
 ATTACH = ("velocity counts are not attached: upload_instructions has the curl recipe (POST "
           "/api/v1/datasets/<id>/velocity/attach with a velocyto .loom, an .h5ad with spliced and unspliced "
           "layers, or STARsolo Velocyto files). An .h5ad uploaded with those layers attaches them itself.")
+
+
+# --- a call that may take minutes: answered at once when it is quick, else a job ----------------
+
+async def _no_cancel(job: jobs.Job) -> None:
+    job.cancel_requested = False  # it runs to its end and saves: never reported as cancelled
+    raise ToolError(f"A {job.kind} computation cannot be stopped once it has started: it ends by itself and "
+                    "saves its result. job_status(job_id) has it.")
+
+
+async def _quick_or_job(kind: str, dataset_id: str, body: dict[str, Any], reply, limit: int) -> str:
+    """Run ``reply()`` (the route call and what the tool adds to it) as a job. Ended within
+    WAIT_SECONDS: its reply as the tool gave it before it was a job, its error as the tool's
+    error. Still working: the job id, and ``job_status`` gives the same reply as ``result``."""
+    for j in jobs.running(kind):
+        if j.dataset_id == dataset_id:
+            raise ToolError(f"Job {j.id} ({kind}) is still running on this dataset; wait for it with job_status.")
+
+    async def run(job: jobs.Job, on_event) -> None:
+        await on_event("result", await reply())
+
+    job = jobs.new(kind, dataset_id, "", body, progress_line=_line, finish=_result, runner=run,
+                   cancel_route=_no_cancel, max_chars=_max_chars(limit))
+    await jobs.wait(job, WAIT_SECONDS)
+    if job.status == "complete":
+        return dumps(job.result, _max_chars(limit))
+    if job.status != "running":
+        raise ToolError(job.error or f"The {kind} computation ended without a result.")
+    return dumps({**job.summary(), "note": (f"Still computing after {WAIT_SECONDS:.0f} s (a large dataset): it goes on "
+                                            "and saves its result whether or not you wait."), "next": NEXT},
+                 _max_chars(limit))
 
 
 # --- PAGA ----------------------------------------------------------------------------------------
@@ -101,11 +135,17 @@ async def paga(
     """PAGA (Wolf 2019, scanpy's model): how strongly the groups of a column connect on the
     neighbour graph, the maximum spanning tree, and the groups at its ends (candidate starts for
     pseudotime). Saved with the dataset as the UI's Trajectory tab does; stale says when the
-    grouping or the graph changed since. Without groupby: the saved graph."""
-    if groupby:
-        await _post(f"{_ds(dataset_id)}/trajectory/paga", {"groupby": groupby})
-    view = await _get(f"{_ds(dataset_id)}/trajectory/paga")
-    return dumps(_paga_reply(view, dataset_id, clamp(limit)), _max_chars(limit))
+    grouping or the graph changed since. Without groupby: the saved graph. Computing is a job:
+    answered at once when it ends within 20 s, else job_id for job_status (hundreds of thousands
+    of cells take minutes)."""
+    async def reply() -> dict[str, Any]:
+        if groupby:
+            await _post(f"{_ds(dataset_id)}/trajectory/paga", {"groupby": groupby})
+        return _paga_reply(await _get(f"{_ds(dataset_id)}/trajectory/paga"), dataset_id, clamp(limit))
+
+    if not groupby:
+        return dumps(await reply(), _max_chars(limit))
+    return await _quick_or_job("paga", dataset_id, {"groupby": groupby}, reply, limit)
 
 
 # --- diffusion pseudotime ----------------------------------------------------------------------
@@ -153,7 +193,9 @@ async def pseudotime(
     (root_column's groups, or PAGA's for a cell root). When groups sit off the root's lineage, subset
     names the subset_dataset call for the lineage and the groups it leaves out; give target_value
     (the state the process is followed to) to be told whether the root reaches it. Without a root:
-    the pseudotime columns the dataset holds and how each was made."""
+    the pseudotime columns the dataset holds and how each was made. Computing is a job: answered
+    at once when it ends within 20 s, else job_id for job_status (hundreds of thousands of cells
+    take minutes; a 507 says when its memory does not fit)."""
     n = clamp(limit)
     if root_column is None and root_value is None and root_cell is None:
         if target_value is not None or target_column is not None:
@@ -177,6 +219,12 @@ async def pseudotime(
         body = {"root_column": root_column, "root_value": root_value}
     if target_value is not None or target_column is not None:
         body |= {"target_column": target_column, "target_value": target_value}
+    return await _quick_or_job("pseudotime", dataset_id, body,
+                               lambda: _pseudotime_reply(dataset_id, body, root_column, n), limit)
+
+
+async def _pseudotime_reply(dataset_id: str, body: dict[str, Any], root_column: str | None, n: int) -> dict[str, Any]:
+    """Compute the pseudotime (the route) and add what the tool's reply has beside it."""
     r = await _post(f"{_ds(dataset_id)}/trajectory/dpt", body)
     out = {"dataset_id": dataset_id, "warnings": r.get("warnings") or [], **_run_record(r),
            **pick(r, "root_rule", "diffmap_n_comps", "n_dcs")}
@@ -223,7 +271,7 @@ async def pseudotime(
     if attached:
         out["next"] += (f"; velocity_direction(order_column='{column}') checks this root against the RNA "
                         "velocity (many backward transitions = the root is probably the wrong end)")
-    return dumps(out, _max_chars(limit))
+    return out
 
 
 # --- genes along pseudotime --------------------------------------------------------------------
