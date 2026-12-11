@@ -37,6 +37,29 @@ describe("RecipeViewer", () => {
     useViewStore.setState({ copilotOpen: false });
   });
 
+  it("says what scView did not read from the file's uns, also with no step recorded", async () => {
+    const note =
+      "scView does not read 1 entry of this file's uns (4.0 GB in memory) that it has no use for: " +
+      "neighbors/rp_forest (4.0 GB, group of 4 entries). The original upload still holds it; " +
+      "scView's working copy and the files it exports do not hold them.";
+    prov.getRecipe.mockResolvedValue({
+      source: {}, recipe: [],
+      left_out: { entries: [{ name: "neighbors/rp_forest", kind: "group of 4 entries", shape: null,
+                              memory_bytes: 4_323_000_000, stored_bytes: 2_135_000_000 }],
+                  memory_bytes: 4_323_000_000, note },
+    });
+    render(<RecipeViewer datasetId="abc" />);
+    expect(await screen.findByTestId("uns-left-out")).toHaveTextContent(note);
+    expect(screen.getByText(/No steps are recorded yet/)).toBeInTheDocument();
+  });
+
+  it("shows no such note for a dataset read whole", async () => {
+    prov.getRecipe.mockResolvedValue({ ...RECIPE, left_out: null });
+    render(<RecipeViewer datasetId="abc" />);
+    await screen.findByTestId("replay-counts");
+    expect(screen.queryByTestId("uns-left-out")).not.toBeInTheDocument();
+  });
+
   it("summarises how the steps replay and lists them with params, time and version", async () => {
     prov.getRecipe.mockResolvedValue(RECIPE);
     render(<RecipeViewer datasetId="abc" />);

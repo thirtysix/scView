@@ -50,8 +50,11 @@ export function DatasetDownloadMenu({ datasetId, compact = false, className }: D
       .catch(() => setInfoError(true));
   }, [datasetId]);
 
+  // Large uns entries scView does not read are not in its working copy: the download says so.
+  const nLeftOut = info?.left_out?.entries.length ?? 0;
   const h5adHint = info
-    ? `${info.source_label.charAt(0).toUpperCase()}${info.source_label.slice(1)} · ${info.large ? "about " : ""}${formatBytes(info.size_bytes)}`
+    ? `${info.source_label.charAt(0).toUpperCase()}${info.source_label.slice(1)} · ${info.large ? "about " : ""}${formatBytes(info.size_bytes)}` +
+      (nLeftOut ? ` · without ${nLeftOut} large uns entr${nLeftOut === 1 ? "y" : "ies"} scView does not read (History names ${nLeftOut === 1 ? "it" : "them"})` : "")
     : infoError
       ? "No .h5ad file available yet"
       : "Checking size…";

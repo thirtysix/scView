@@ -11,6 +11,8 @@ export interface H5adInfo {
   source_label: string;
   /** A large dataset: the download is put together from its files, so its size is close, not exact */
   large?: boolean;
+  /** Large uns entries of the original upload that this file no longer holds (scView does not read them) */
+  left_out?: { entries: { name: string }[]; note: string } | null;
 }
 
 export async function getH5adInfo(id: string): Promise<H5adInfo> {
