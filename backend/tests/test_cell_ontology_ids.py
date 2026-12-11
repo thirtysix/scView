@@ -120,6 +120,125 @@ def test_a_kidney_ic_label_is_not_the_inferior_cardiac_neuron():
     assert co.resolve(idx, "IC", "CL:4070012")["cl_id"] is None
 
 
+# Real stanzas cut from cl-basic.obo 2026-06-08 (names and synonyms only), for the noun forms.
+NOUNS = """format-version: 1.2
+
+[Term]
+id: CL:0000129
+name: microglial cell
+synonym: "brain-resident macrophage" EXACT []
+synonym: "microglia" RELATED OMO:0003004 [doi:10.1038/s41598-020-66092-9]
+
+[Term]
+id: CL:0000125
+name: glial cell
+synonym: "neuroglia" RELATED []
+
+[Term]
+id: CL:0000681
+name: radial glial cell
+
+[Term]
+id: CL:4040002
+name: enteroglial cell
+synonym: "enteric glial cell" EXACT [PMID:11169131, PMID:25170211]
+
+[Term]
+id: CL:0002586
+name: retinal pigment epithelial cell
+
+[Term]
+id: CL:0000499
+name: stromal cell
+
+[Term]
+id: CL:0000020
+name: spermatogonium
+synonym: "spermatogonial cell" EXACT []
+
+[Term]
+id: CL:0000127
+name: astrocyte
+
+[Term]
+id: CL:0000451
+name: dendritic cell
+
+[Term]
+id: CL:0000646
+name: basal cell
+
+[Term]
+id: CL:0000540
+name: neuron
+synonym: "neuronal" RELATED []
+"""
+
+
+@pytest.fixture(scope="module")
+def nouns() -> co.Index:
+    return co.Index(co.parse(NOUNS))
+
+
+@pytest.mark.parametrize("label, cid", [
+    ("Microglia", "CL:0000129"),  # QA round 12: unmatched, CL lists "microglia" only as RELATED
+    ("microglia cells", "CL:0000129"),
+    ("Glia", "CL:0000125"),
+    ("Radial glia", "CL:0000681"),
+    ("Enteric glia cells", "CL:4040002"),  # through the exact synonym "enteric glial cell"
+    ("Retinal pigment epithelium", "CL:0002586"),
+    ("Retinal pigment epithelia", "CL:0002586"),
+    ("Stroma", "CL:0000499"),
+    ("Spermatogonia", "CL:0000020"),  # the Latin plural of the name
+])
+def test_the_noun_for_a_terms_cells_matches_it(nouns, label, cid):
+    assert co.match_label(label, nouns) == (cid, nouns.name(cid), "collective")
+    r = co.resolve(nouns, label, cid)  # the annotator's id for such a label is kept
+    assert (r["cl_id"], r["how"], r["source"]) == (cid, "collective", "model")
+    assert r["how_text"] == co.HOW_STRICT_TEXT["collective"]
+
+
+@pytest.mark.parametrize("label", [
+    "Neurona",  # "neuronal" is no "... cell" name
+    "Dendrite", "Dendrites",  # no "-ic" form: a dendrite is not a dendritic cell
+    "Astroglia",  # no "astroglial cell" here: nothing nearer is tried
+    "Glia progenitors",  # only the last word takes a noun form
+    "Micro glia",
+    "Bas", "Basa",  # "+al" on a bare stem is not a form; "basa" is, and no label says it
+    "Gli",
+])
+def test_noun_forms_stay_strict(nouns, label):
+    expected = (None, None, "none") if label != "Basa" else ("CL:0000646", "basal cell", "collective")
+    assert co.match_label(label, nouns) == expected
+
+
+def test_a_noun_form_never_overrides_a_name_or_gives_another_terms_id(nouns):
+    # the adjective form itself, and the name, match as before
+    assert co.match_label("Microglial cells", nouns)[0::2] == ("CL:0000129", "normalised")
+    assert co.match_label("microglial cell", nouns)[0::2] == ("CL:0000129", "exact_name")
+    assert co.match_label("spermatogonium", nouns)[0::2] == ("CL:0000020", "exact_name")
+    # the model's id for another term is not kept; the label's own match is
+    r = co.resolve(nouns, "Microglia", "CL:0000127")
+    assert (r["cl_id"], r["how"], r["source"], r["model_cl_id"]) == ("CL:0000129", "collective", "label", "CL:0000127")
+    assert co.agrees(nouns, "Microglia", "CL:0000125") is None
+
+
+def test_a_noun_two_terms_share_gives_none():
+    obo = ("[Term]\nid: CL:0000001\nname: alpha stromal cell\nsynonym: \"shared stromal cell\" EXACT []\n\n"
+           "[Term]\nid: CL:0000002\nname: beta stromal cell\nsynonym: \"shared stromal cell\" EXACT []\n")
+    idx = co.Index(co.parse(obo))
+    assert co.match_label("Alpha stroma", idx)[0::2] == ("CL:0000001", "collective")
+    assert co.match_label("Shared stroma", idx) == (None, None, "none")
+    assert co.resolve(idx, "Shared stroma", "CL:0000002")["cl_id"] == "CL:0000002"  # the model picks one
+
+
+def test_noun_forms():
+    assert co.noun_forms(("microglia",)) == [(("microglium",), False), (("microglial",), True)]
+    assert co.noun_forms(("retinal", "pigment", "epithelium")) == [(("retinal", "pigment", "epithelial"), True)]
+    assert co.noun_forms(("ova",)) == co.noun_forms(("b",)) == co.noun_forms(()) == []  # under 4 letters
+    assert co.noun_forms(("monocyte",)) == []
+
+
 AMBIGUOUS = """format-version: 1.2
 
 [Term]

@@ -39,7 +39,7 @@ async def test_run_saves_the_profile_and_it_is_served(client, dataset_manager):
     assert start["n_cells"] == a.n_obs and start["reference_groups"] == ["T", "B"]
     assert start["n_reference_cells"] == 240 and start["source"] == "log-normalised .raw"
     result = events[-2][1]
-    assert result["available"] is True and any(c["high"] for c in result["clusters"])
+    assert result["available"] is True and any(c["rule"] == "ratio" for c in result["clusters"])
 
     # Saved: the dataset reopens with the result; X_cnv is not offered as an embedding.
     dataset_manager.evict(did)
@@ -123,7 +123,7 @@ async def test_the_call_needs_tumour_context_and_the_user_can_give_it(client, da
     result = _events(r.text)[-2][1]
     assert result["call"]["tumour"] is False and result["call"]["clusters"] == []
     assert result["tumour"]["why"] == "the dataset's metadata names no tumour"
-    assert any(c["candidate"] for c in result["clusters"]) and not any(c["called"] for c in result["clusters"])
+    assert {c["status"] for c in result["clusters"]} == {"candidate", "none"}
     adata = (await dataset_manager.get_or_load_dataset(did)).adata
     assert cnv.CALL_COL not in adata.obs.columns
 
@@ -132,7 +132,7 @@ async def test_the_call_needs_tumour_context_and_the_user_can_give_it(client, da
     assert r.status_code == 200, r.text
     s = r.json()
     assert s["tumour"] == {"tumour": True, "said": True, "why": "you said these cells come from a tumour"}
-    assert {c["cluster"] for c in s["clusters"] if c["called"]} == set(s["call"]["candidates"])
+    assert {c["cluster"] for c in s["clusters"] if c["status"] == "called"} == set(s["call"]["candidates"])
     dataset_manager.evict(did)
     adata = (await dataset_manager.get_or_load_dataset(did)).adata
     epi = (adata.obs["cell_type"] == "Epi").to_numpy()
@@ -172,3 +172,37 @@ async def test_the_card_shows_the_estimate_the_run_reserves(client, dataset_mana
     start = _events(r.text)[0][1]
     assert asked == [est["need_bytes"]]
     assert est["n_windows"] == start["n_windows"] and est["n_genes"] == start["n_genes"]
+
+
+async def test_a_long_clustering_part_keeps_reporting(client, dataset_manager, monkeypatch):
+    """QA round 12: the stream sent nothing for 400 s while the profiles were clustered. While a
+    part runs, its progress event is sent again with the time so far, and watchdog warnings are
+    sent when they are made, not when the part ends."""
+    import time
+
+    from scview.api.v1 import cnv as cnv_api
+    from scview.core import leiden
+
+    real = leiden.labels
+
+    def slow(*args, **kwargs):
+        time.sleep(0.6)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(leiden, "labels", slow)
+    monkeypatch.setattr(cnv_api, "TICK_SECONDS", 0.1)
+    did = _register(dataset_manager, _tumour(), "cnp")
+    r = await _run(client, did)
+    assert r.status_code == 200, r.text
+    events = _events(r.text)
+    assert [e for e, _ in events][-2:] == ["result", "complete"]
+    progress = [d for e, d in events if e == "progress"]
+    parts = [d.get("part") for d in progress if d["stage"] == "clusters"]
+    assert [p for i, p in enumerate(parts) if i == 0 or parts[i - 1] != p] == ["pca", "neighbours", "leiden"]
+    waiting = [d for d in progress if d.get("part") == "leiden"]
+    assert len(waiting) >= 3  # the part's own event, then one per tick while it ran
+    secs = [d["elapsed_s"] for d in waiting]
+    assert secs == sorted(secs) and secs[-1] - secs[0] >= 0.3
+    assert all((d["part_index"], d["parts"], d["done"]) == (3, 3, d["total"]) for d in waiting)
+    all_secs = [d["elapsed_s"] for d in progress]
+    assert all_secs == sorted(all_secs)  # a repeated event never runs behind the one after it

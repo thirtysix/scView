@@ -1,7 +1,34 @@
-"""Finding a dataset's donor / sample column.
+"""Finding a dataset's donor / sample column: the ONE rule.
 
-Used by the DE replicate guard and pseudobulk (api/v1/de.py) and the QC
-report's study design (core/qc_report.py), so both name the same column.
+``donor_candidates`` ranks the obs columns that can name the donors or samples and
+``pick_donor`` takes the first with replicates in every compared group. Every guess goes
+through them: DE and pseudobulk (api/v1/de.py), composition, Milo, the study planner,
+per-donor plots, the QC report (core/qc_report.py) and, through
+``qc_groups.sample_grouping``, cluster QC's one-donor flag, QC per sample, the sex
+check, the library check, the sample PCA and the doublet channels; selection facts and
+learned gates take the first candidate too. The frontend's lib/de.ts mirrors the ranking
+(``suggestReplicateColumn``), held to it by tests/fixtures/replicate_column_names.json.
+
+The ranking, in order:
+1. by name, most specific first (``DONOR_PATTERNS``: a donor column before a sample one),
+   and within a pattern the names that only say who (donor_id before donor_split);
+2. never an attribute of the person or sample (``is_attribute_column``: donor_age,
+   sample_preservation_method, and a re-sample flag such as Resample);
+3. never a column with about a value per cell (``PER_CELL_SHARE``: a barcode named
+   sample_barcode), whatever limit the reader has or has not;
+4. a column named for the person (``PERSON_PATTERNS``: donor, patient, individual,
+   subject, participant) keeps its place whatever its number of values: two donors are
+   the unit, and nothing sample-named goes before them (a paired comparison is keyed by
+   the donor, not by its donor x condition samples);
+5. among the columns named only for a sample, a replicate or orig.ident, those with
+   fewer than ``MIN_REPLICATE_VALUES`` values go last: there two values are a flag or a
+   condition far more often than two samples (sample = tumour / normal beside 12
+   orig.idents).
+A caller that can show or fit only so many groups passes its limit to
+``qc_groups.sample_grouping``; the limit never promotes a lesser column over the pick
+(QA round 13: a 50-group limit dropped donor_id (120) and sample_id (143), and the
+2-value Resample was taken as the donors). Under a limit a person-named column may
+stand in with two values; a sample-named one needs ``MIN_REPLICATE_VALUES``.
 """
 
 from __future__ import annotations
@@ -22,6 +49,13 @@ DONOR_PATTERNS = [
         r"participant", r"replicate", r"sample", r"orig[._]ident",
     )
 ]
+# Columns that name a person (not a sample, replicate or library): the level samples nest in.
+PERSON_PATTERNS = DONOR_PATTERNS[:6]
+
+
+def names_person(name: str) -> bool:
+    """The column is named for the person (donor, patient, individual, subject, participant)."""
+    return any(p.search(str(name)) for p in PERSON_PATTERNS)
 
 
 # A donor-named column that says something ABOUT the person or sample, not which one it is:
@@ -37,6 +71,9 @@ ATTRIBUTE_WORDS = frozenset((
     "therapy", "history", "collection", "method", "process", "derivation", "preservation", "source",
     "origin", "development", "genotype", "phenotype", "outcome", "survival", "response", "protocol",
     "assay", "chemistry", "interval", "handling", "batch",
+    # A re-sample flag (Stephenson 2021's Resample: Initial / Resample) says whether the
+    # sample is a second draw, not which sample it is (QA round 13).
+    "resample", "resampled", "resampling",
 ))
 # Words that name WHICH person or sample (donor_id, sample_uuid, PatientNumber, orig.ident).
 _WHO_WORDS = frozenset((
@@ -52,16 +89,22 @@ def _words(name: str) -> list[str]:
     return [w.lower() for w in _WORD_RE.findall(str(name))]
 
 
+def _resampled(words: list[str]) -> bool:
+    """"re" then "sample" as two words (re_sample, ReSample, re-sampled); as one word
+    (Resample) it is in ``ATTRIBUTE_WORDS``."""
+    return any(a == "re" and b.startswith("sampl") for a, b in zip(words, words[1:]))
+
+
 def is_attribute_column(name: str) -> bool:
     """A donor- or sample-named column that holds an attribute of the person or sample
-    (donor_age, donor_cause_of_death, sample_preservation_method), never the person: the
-    ONE rule for every donor/sample detector (here, selection facts, learned gates, the
-    CELLxGENE check, V(D)J sample choices; the frontend's lib/de.ts mirrors it). A name
-    that ends in an identifier word (donor_id, patient_group_id) is the person."""
+    (donor_age, donor_cause_of_death, sample_preservation_method, Resample), never the
+    person: the ONE rule for every donor/sample detector (here, selection facts, learned
+    gates, the CELLxGENE check, V(D)J sample choices; the frontend's lib/de.ts mirrors it).
+    A name that ends in an identifier word (donor_id, patient_group_id) is the person."""
     words = _words(name)
     if not words or words[-1] in _WHO_WORDS - {"donor", "patient", "sample", "subject"}:
         return False
-    return any(w in ATTRIBUTE_WORDS for w in words)
+    return any(w in ATTRIBUTE_WORDS for w in words) or _resampled(words)
 
 
 def _names_who(name: str) -> bool:
@@ -79,25 +122,50 @@ def _measured(s) -> bool:
     return bool(v.size) and not np.all(v == np.round(v))
 
 
+# Fewer values than this and a column named for a sample, a replicate or orig.ident is more
+# often a flag or a condition (orig_ident = CTRL / STIM, sample = tumour / normal) than the
+# samples: it ranks after the other sample-named columns. Never applied to a column named
+# for the person: two donors are two donors (review of v0.99: demoted, a 2-donor dataset
+# lost its donor column to 60 libraries, to a per-cell barcode, and to its own donor x
+# condition samples).
+MIN_REPLICATE_VALUES = 3
+# More distinct values than this share of the cells that have one (under 2 cells a value on
+# average) and the column is per cell: a barcode or an index, whatever its name.
+PER_CELL_SHARE = 0.5
+# The limit of the checks that draw nothing side by side (the one-donor flag, the one-sample
+# note): more groups than this are not samples to them (as the sex check, the QC report and
+# label import take it).
+MAX_SAMPLE_VALUES = 1000
+
+
+def per_cell(n_values: int, n_cells: int) -> bool:
+    """About a value per cell: more values than ``PER_CELL_SHARE`` of the cells that have one."""
+    return n_values > PER_CELL_SHARE * n_cells
+
+
 def donor_candidates(obs, exclude: Iterable[str] = ()) -> list[str]:
-    """Donor-like obs columns with more than one value, best-named first: per pattern, the
-    names that only say who (donor_id) before the rest; attributes of the person or sample
-    (``is_attribute_column``) and measured values never count."""
+    """Donor-like obs columns with more than one value, best first (the module's rule): by
+    name, per pattern the names that only say who (donor_id) before the rest; a column named
+    for the person keeps that place whatever its number of values, and the sample-named
+    ones with under ``MIN_REPLICATE_VALUES`` values go last. Attributes of the person or
+    sample (``is_attribute_column``), measured values and per-cell columns (``per_cell``)
+    never count."""
     skip = set(exclude)
     out: list[str] = []
+    few: list[str] = []
     for pattern in DONOR_PATTERNS:
+        person = pattern in PERSON_PATTERNS
         hits = [str(c) for c in obs.columns if pattern.search(str(c))]
         for name in sorted(hits, key=lambda n: not _names_who(n)):
-            if name in skip or name in out or is_attribute_column(name):
+            if name in skip or name in out or name in few or is_attribute_column(name):
                 continue
             col = obs[name]
-            if col.nunique(dropna=True) > 1 and not _measured(col):
-                out.append(name)
-    return out
+            n = col.nunique(dropna=True)
+            if n > 1 and not _measured(col) and not per_cell(n, int(col.notna().sum())):
+                (out if person or n >= MIN_REPLICATE_VALUES else few).append(name)
+    return out + few
 
 
-# Columns that name a person (not a sample, replicate or library): the level samples nest in.
-PERSON_PATTERNS = DONOR_PATTERNS[:6]
 FEW_DONORS = 3  # fewer on a side: the between-donor variance rests on one or two people
 MAX_NAMED = 8  # donors named in a warning
 
@@ -142,8 +210,7 @@ def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None
         candidates = [donor_key] if donor_key != sample_key and donor_key in obs.columns else []
     else:
         skip = set(exclude) | {sample_key}
-        candidates = [c for c in donor_candidates(obs, skip)
-                      if any(p.search(c) for p in PERSON_PATTERNS)]
+        candidates = [c for c in donor_candidates(obs, skip) if names_person(c)]
         candidates.sort(key=lambda c: c not in covs)  # a blocked person column first
     if not candidates:
         return None

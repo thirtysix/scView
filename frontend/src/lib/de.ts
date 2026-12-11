@@ -19,6 +19,8 @@ const REPLICATE_PATTERNS: RegExp[] = [
   /sample/i,
   /orig[._]ident/i,
 ];
+/** The first of them name a person (backend core/replicates.py PERSON_PATTERNS). */
+const N_PERSON_PATTERNS = 6;
 
 /** The backend caps pseudobulk samples at this (core/pseudobulk.py MAX_SAMPLES);
  *  a column with more levels is per-cell, not per-donor. */
@@ -51,6 +53,7 @@ export const ATTRIBUTE_WORDS: ReadonlySet<string> = new Set([
   "therapy", "history", "collection", "method", "process", "derivation", "preservation", "source",
   "origin", "development", "genotype", "phenotype", "outcome", "survival", "response", "protocol",
   "assay", "chemistry", "interval", "handling", "batch",
+  "resample", "resampled", "resampling",
 ]);
 /** Words that say WHICH person or sample (donor_id, sample_uuid, orig.ident). */
 const WHO_WORDS: ReadonlySet<string> = new Set([
@@ -71,7 +74,9 @@ export function isAttributeColumn(name: string): boolean {
   const words = nameWords(name);
   const last = words[words.length - 1];
   if (last === undefined || (WHO_WORDS.has(last) && !NOT_AN_ENDING.has(last))) return false;
-  return words.some((w) => ATTRIBUTE_WORDS.has(w));
+  // "re" then "sample" as two words (re_sample, ReSample): a second draw, not which sample.
+  const resampled = words.some((w, i) => w === "re" && (words[i + 1] ?? "").startsWith("sampl"));
+  return resampled || words.some((w) => ATTRIBUTE_WORDS.has(w));
 }
 
 /** Every word says who (donor_id, Donor): ranked before other matches of its pattern. */
@@ -79,16 +84,34 @@ function namesWho(name: string): boolean {
   return nameWords(name).every((w) => WHO_WORDS.has(w) || /^\d+$/.test(w));
 }
 
-/** Pre-select the most donor-like column by name, or "" when none looks like one:
- *  per pattern, an id-like name (donor_id) first; attributes (donor_age) never. */
-export function suggestReplicateColumn(cols: ObsColumnInfo[]): string {
-  const usable = cols.filter((c) => !isAttributeColumn(c.name));
-  for (const re of REPLICATE_PATTERNS) {
-    const hits = usable.filter((c) => re.test(c.name));
-    const hit = hits.find((c) => namesWho(c.name)) ?? hits[0];
-    if (hit) return hit.name;
-  }
-  return "";
+/** Fewer values than this and a column named for a sample, a replicate or orig.ident is more
+ *  often a flag or a condition than the samples (backend core/replicates.py
+ *  MIN_REPLICATE_VALUES). Never applied to a column named for the person: two donors are
+ *  two donors. */
+export const MIN_REPLICATE_VALUES = 3;
+/** More distinct values than this share of the cells: a per-cell column (a barcode), never
+ *  the samples (backend core/replicates.py PER_CELL_SHARE). */
+export const PER_CELL_SHARE = 0.5;
+
+/** Pre-select the most donor-like column, or "" when none looks like one: the backend's
+ *  ranking (core/replicates.py donor_candidates; the shared fixture's `picks` hold the two
+ *  together). By name, per pattern an id-like name (donor_id) first. A column named for the
+ *  person keeps that place whatever its number of values (two donors are the unit); the
+ *  sample-named ones with under MIN_REPLICATE_VALUES values go last. Attributes (donor_age,
+ *  Resample) never, nor a column with about a value per cell (`nCells`: the dataset's). */
+export function suggestReplicateColumn(cols: ObsColumnInfo[], nCells?: number | null): string {
+  const usable = cols.filter(
+    (c) => c.n_unique > 1 && !isAttributeColumn(c.name) && !(nCells && c.n_unique > PER_CELL_SHARE * nCells),
+  );
+  const ranked: ObsColumnInfo[] = [];
+  const few: ObsColumnInfo[] = [];
+  REPLICATE_PATTERNS.forEach((re, i) => {
+    const hits = usable.filter((c) => re.test(c.name) && !ranked.includes(c) && !few.includes(c));
+    for (const c of [...hits.filter((h) => namesWho(h.name)), ...hits.filter((h) => !namesWho(h.name))]) {
+      (i < N_PERSON_PATTERNS || c.n_unique >= MIN_REPLICATE_VALUES ? ranked : few).push(c);
+    }
+  });
+  return (ranked[0] ?? few[0])?.name ?? "";
 }
 
 /** What the DE table calls significant; the enrichment hand-off uses the same rule. */

@@ -57,8 +57,13 @@ async def test_cnv_is_a_job_and_get_cnv_reads_it_back(client, dataset_manager):
                                         "reference_groups": ["T", "B"], "window": WINDOW, "step": STEP}))
     cols = r["clusters"]["columns"]
     rows = [dict(zip(cols, row)) for row in r["clusters"]["rows"]]
-    high = [c for c in rows if c["high"]]
-    assert high and any("chr7" in c["gains"] for c in high) and any("chr10" in c["losses"] for c in high)
+    # QA round 12: the table read "high true" beside "called false". One status column, explained
+    assert {"high", "called", "candidate"}.isdisjoint(cols) and {"status", "rule"} <= set(cols)
+    high = [c for c in rows if c["status"] == "candidate"]  # no tumour in the metadata: nothing called
+    assert high and all(c["rule"] == "ratio" for c in high) and not any(c["status"] == "called" for c in rows)
+    assert "'candidate' = passes the CNV-high rule but is NOT called" in r["note"] and "tumour=true" in r["note"]
+    assert "cnv_leiden" in r["note"] and "cnv_cluster" not in r["note"]
+    assert any("chr7" in c["gains"] for c in high) and any("chr10" in c["losses"] for c in high)
     assert r["reference_groups"] == ["T", "B"] and r["n_reference_cells"] == 240 and "chromosomes" not in r
     groups = {row[0]: row for row in r["by_group"]["rows"]}
     assert set(groups) == {"T", "B", "Epi"} and r["by_group"]["column"] == "cell_type"

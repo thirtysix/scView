@@ -18,6 +18,17 @@ describe("what a page says while a run or an edit holds the dataset", () => {
     expect(waitText(run("pca", true))).toBe("Waiting for the run to stop");
   });
 
+  it("names work that has the dataset to itself and says itself (pseudotime, PAGA)", () => {
+    // QA round 13: a pseudotime on 647k cells ran for minutes; the chip said "running" and the
+    // banner "A pipeline run is working on this dataset (preparing or saving)".
+    const dpt = { ...run(null), compute: [{ kind: "pseudotime", label: "Pseudotime", started: "2026-12-11T10:00:00+00:00" }] };
+    expect(chipText(dpt)).toBe("running: Pseudotime");
+    expect(waitText(dpt)).toBe("Waiting for Pseudotime to finish");
+    expect(bannerText(dpt)).toMatch(/^Pseudotime is working on this dataset\. The cards here wait for it/);
+    // a pipeline run on a step still names its step
+    expect(chipText({ ...dpt, run: { step: "pca", cancelling: false } })).toBe("running: PCA");
+  });
+
   it("says another change being saved, and nothing when idle", () => {
     const edit = { ...idle, edit: true };
     expect(isHeld(edit) && chipText(edit) === "saving").toBe(true);

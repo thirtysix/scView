@@ -31,7 +31,14 @@ import { AddToGeneListMenu } from "@/components/common/AddToGeneListMenu";
 import { Help } from "@/components/common/Help";
 import { CapNote } from "@/components/common/Caption";
 import { downloadCsv } from "@/lib/csv";
-import { describeGeneFilter, describePrefilter, formatPct, genesPassing, minPctChoices } from "@/lib/deDetection";
+import {
+  describeGeneFilter,
+  describeNotableDropped,
+  describePrefilter,
+  formatPct,
+  genesPassing,
+  minPctChoices,
+} from "@/lib/deDetection";
 import { describeSize } from "@/lib/transcriptomeSize";
 import { compositionRule } from "@/lib/deComposition";
 import {
@@ -154,9 +161,9 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
   // Keep a valid donor column picked, pre-selecting the most donor-like name.
   useEffect(() => {
     if (!donorCols.some((c) => c.name === replicateKey)) {
-      setReplicateKey(suggestReplicateColumn(donorCols));
+      setReplicateKey(suggestReplicateColumn(donorCols, dataset?.n_cells));
     }
-  }, [donorCols, replicateKey, setReplicateKey]);
+  }, [donorCols, replicateKey, setReplicateKey, dataset?.n_cells]);
 
   // Pseudobulk covariates: per-sample columns (sex, batch) put in the design before the condition.
   const [covariates, setCovariates] = useState<string[]>([]);
@@ -779,6 +786,11 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                   </Help>
                 ) : (
                   <>{result.n_genes_tested?.toLocaleString()} genes tested.</>
+                )}
+                {describeNotableDropped(result.gene_filter) && (
+                  <span className="mt-0.5 block" data-testid="de-notable-dropped">
+                    {describeNotableDropped(result.gene_filter)}
+                  </span>
                 )}
                 {(result.dropped_samples?.length ?? 0) > 0 &&
                   ` Left out (under 10 cells): ${result.dropped_samples!.join(", ")}.`}

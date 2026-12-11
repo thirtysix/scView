@@ -312,11 +312,13 @@ def write_derived(
         import h5py
         from anndata.io import write_elem
 
-        from scview.core import h5_copy, h5_names
+        from scview.core import h5_copy, h5_names, uns_left_out
 
         # Everything the edit did not touch is copied into a new file and the rest written
         # beside it: deleting from a file copy left each old obs in it (``compact_copy``).
         gone = [k for k in uns_before if k not in adata.uns]
+        # Large uns entries scView never read stay out of the new file; its record says which.
+        unread = uns_left_out.dropped(source_path, adata)
         try:
             with h5py.File(source_path, "r") as f:
                 in_file = {g: set(h5_names.names(f[g])) if g in f else set() for g in ("uns", "obsm", "obsp")}
@@ -324,12 +326,14 @@ def write_derived(
                          # From another file (source_unchanged), also what the dataset gained in
                          # memory since it was read (as a full write would save it).
                          if uns_before.get(k) != id(v) or (source_unchanged and k not in in_file["uns"])]
+            if unread and uns_left_out.RECORD_KEY in adata.uns and uns_left_out.RECORD_KEY not in fresh_uns:
+                fresh_uns.append(uns_left_out.RECORD_KEY)
             if source_unchanged:
                 obsm_keys = [*(obsm_keys or ()), *(k for k in adata.obsm if k not in in_file["obsm"])]
             obsm_keys, obsp_keys = list(dict.fromkeys(obsm_keys or ())), list(dict.fromkeys(obsp_keys or ()))
             h5_copy.compact_copy(source_path, partial, [
                 "obs", *(["var"] if var else []), *(("uns", k) for k in (*gone, *fresh_uns)),
-                *(("obsm", k) for k in obsm_keys), *(("obsp", k) for k in obsp_keys)])
+                *(("obsm", k) for k in obsm_keys), *(("obsp", k) for k in obsp_keys), *unread])
             with h5py.File(partial, "a") as f:
                 write_elem(f, "obs", adata.obs)
                 if var:

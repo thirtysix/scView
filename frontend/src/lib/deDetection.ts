@@ -102,6 +102,35 @@ export interface PseudobulkGeneFilter {
   n_tested: number;
   rule: string;
   dropped: { low_counts: number; gene_cap: number; not_fit: number };
+  /** Genes left out for too few counts although one side detects them far more than the
+   *  other (largest difference first, capped), and how many there are (absent from older servers). */
+  n_notable?: number;
+  notable?: NotableDroppedGene[];
+}
+
+export interface NotableDroppedGene {
+  gene: string;
+  higher_in: string;
+  /** side -> [samples with 10+ counts, samples]. */
+  samples_with_counts: Record<string, [number, number]>;
+  reason: string;
+}
+
+/** How many notable dropped genes the line under a result names. */
+const NOTABLE_SHOWN = 5;
+
+/** The dropped genes that are on in one side and off in the other, by name ("" when none):
+ *  not tested is not the same as unchanged. */
+export function describeNotableDropped(f: PseudobulkGeneFilter | null | undefined): string {
+  const notable = f?.notable ?? [];
+  if (notable.length === 0) return "";
+  const total = f?.n_notable ?? notable.length;
+  const named = notable.slice(0, NOTABLE_SHOWN).map((g) => {
+    const sides = Object.entries(g.samples_with_counts).map(([side, [k, n]]) => `${side} ${k} of ${n}`);
+    return `${g.gene} (${sides.join(", ")})`;
+  });
+  const more = total > named.length ? ` and ${fmt(total - named.length)} more` : "";
+  return `Not tested, yet with 10+ counts in far more donor samples of one side: ${named.join("; ")}${more}.`;
 }
 
 /** The genes pseudobulk did not test, by filter, for the line under its result ("" when none or an older backend). */
@@ -109,7 +138,7 @@ export function describeGeneFilter(f: PseudobulkGeneFilter | null | undefined): 
   if (!f) return "";
   const { low_counts, gene_cap, not_fit } = f.dropped;
   const parts = [
-    low_counts > 0 ? `${fmt(low_counts)} with too few counts (${f.rule.replace(/^tested when it has /, "a gene needs ").replace(/ \(the smaller side's number\)$/, "")})` : "",
+    low_counts > 0 ? `${fmt(low_counts)} with too few counts (${f.rule.replace(/^tested when it has /, "a gene needs ").replace(/ \([^()]*\)$/, "")})` : "",
     gene_cap > 0 ? `${fmt(gene_cap)} past the ${fmt(f.n_tested + not_fit)}-gene cap (fewest counts)` : "",
     not_fit > 0 ? `${fmt(not_fit)} the model could not estimate` : "",
   ].filter(Boolean);

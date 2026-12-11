@@ -559,7 +559,7 @@ function DeleteConfirm({
 /** "Export counts (CSV)", with per-sample columns when a sample/donor column is picked. */
 function CountsExport({ dataset, gates, evals }: { dataset: DatasetInfo; gates: Gate[]; evals: Map<string, GateEval> }) {
   const options = useMemo(() => replicateColumns(dataset.obs_columns, []), [dataset.obs_columns]);
-  const [column, setColumn] = useState(() => suggestReplicateColumn(options));
+  const [column, setColumn] = useState(() => suggestReplicateColumn(options, dataset.n_cells));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nCells = dataset.n_cells ?? 0;

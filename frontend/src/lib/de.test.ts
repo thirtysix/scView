@@ -55,6 +55,32 @@ describe("suggestReplicateColumn", () => {
     expect(suggestReplicateColumn([col("kind", 3), col("index_group", 4)])).toBe("");
   });
 
+  it("never takes a re-sample flag, and ranks a 2-value sample column after one with 3 or more", () => {
+    // QA round 13: Resample (Initial / Resample) beside donor_id (120) and sample_id (143).
+    expect(suggestReplicateColumn([col("Resample", 2), col("sample_id", 143)])).toBe("sample_id");
+    expect(suggestReplicateColumn([col("Resample", 2), col("Site", 3)])).toBe("");
+    expect(suggestReplicateColumn([col("sample", 2), col("orig.ident", 12)])).toBe("orig.ident");
+    expect(suggestReplicateColumn([col("donor", 2), col("sample", 2)])).toBe("donor");
+    expect(suggestReplicateColumn([col("donor", 1), col("sample", 4)])).toBe("sample");
+  });
+
+  it("keeps two donors the unit beside any number of samples (review of v0.99)", () => {
+    // A paired comparison is keyed by the donor, not by its donor x condition samples.
+    expect(suggestReplicateColumn([col("sample", 4), col("donor", 2)])).toBe("donor");
+    expect(suggestReplicateColumn([col("library_sample", 60), col("donor", 2)])).toBe("donor");
+    expect(suggestReplicateColumn([col("sample_id", 8), col("patient", 2)])).toBe("patient");
+  });
+
+  it("never takes a column with about a value per cell", () => {
+    const barcode = col("sample_barcode", 5000, "object");
+    expect(suggestReplicateColumn([barcode, col("donor", 2)], 5000)).toBe("donor");
+    expect(suggestReplicateColumn([barcode], 5000)).toBe("");
+    expect(suggestReplicateColumn([col("sample_index", 3000), col("orig.ident", 6)], 4000)).toBe("orig.ident");
+    // Two cells a value is still a sample (plates, tiny pilots); unknown cell count: no check.
+    expect(suggestReplicateColumn([col("sample_well", 300)], 600)).toBe("sample_well");
+    expect(suggestReplicateColumn([col("sample_well", 300)])).toBe("sample_well");
+  });
+
   it("falls back to Seurat's orig.ident", () => {
     expect(suggestReplicateColumn([col("seurat_clusters", 10), col("orig.ident", 6)])).toBe(
       "orig.ident",
@@ -281,11 +307,22 @@ describe("isAttributeColumn", () => {
   const backend = resolve(__dirname, "../../../backend");
   const names = JSON.parse(
     readFileSync(resolve(backend, "tests/fixtures/replicate_column_names.json"), "utf8"),
-  ) as { attribute: string[]; person: string[] };
+  ) as {
+    attribute: string[];
+    person: string[];
+    picks: { case: string; columns: [string, number][]; n_cells?: number; ranked: string[]; pick: string }[];
+  };
 
   it("gives the backend's answer on the shared name list", () => {
     for (const n of names.attribute) expect(isAttributeColumn(n), n).toBe(true);
     for (const n of names.person) expect(isAttributeColumn(n), n).toBe(false);
+  });
+
+  it("pre-selects the column the backend ranks first (shared picks, QA round 13)", () => {
+    expect(names.picks.length).toBeGreaterThan(12);
+    for (const c of names.picks) {
+      expect(suggestReplicateColumn(c.columns.map(([n, k]) => col(n, k)), c.n_cells), c.case).toBe(c.pick);
+    }
   });
 
   it("holds the same attribute words as core/replicates.py", () => {

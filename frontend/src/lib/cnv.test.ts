@@ -58,6 +58,11 @@ describe("cnv helpers", () => {
     expect(progressText(null)).toMatch(/Placing/);
     expect(progressText({ stage: "windows", done: 1000, total: 2000, elapsed_s: 3 })).toBe("1,000 of 2,000 cells smoothed");
     expect(progressText({ stage: "clusters", done: 1, total: 1, elapsed_s: 1 })).toMatch(/Clustering/);
+    // QA round 12: one "clusters" line for 400 s. The long stage names its part
+    expect(progressText({ stage: "clusters", done: 9, total: 9, elapsed_s: 40, part: "neighbours", part_index: 2, parts: 3 }))
+      .toBe("Clustering the profiles: neighbour graph (part 2 of 3)…");
+    expect(progressText({ stage: "clusters", done: 9, total: 9, elapsed_s: 90, part: "leiden", part_index: 3, parts: 3 }))
+      .toBe("Clustering the profiles: Leiden (part 3 of 3)…");
     expect(patternText(["chr7"], ["chr10", "chr13"])).toBe("chr7 gain; chr10, chr13 loss");
     expect(patternText([], [])).toBe("");
   });

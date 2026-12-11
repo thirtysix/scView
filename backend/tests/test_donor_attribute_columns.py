@@ -91,3 +91,96 @@ def test_kang_names_keep_their_donor():
                         "Donor": [f"d{i}" for i in range(8) for _ in range(2)]})
     assert donor_candidates(obs) == ["Donor", "orig_ident"]
     assert replicates.PERSON_PATTERNS[0].search("Donor")
+
+
+# --- the one ranking (QA round 13): a 2-value Resample flag was taken as the donors ----------
+
+
+def _obs_of(columns: list[list], n_cells: int | None = None) -> pd.DataFrame:
+    """One categorical column per [name, distinct values], the values cycled over the rows
+    (``n_cells`` of them; unsaid, several cells for every value)."""
+    n = n_cells or 4 * max(k for _, k in columns) + 6
+    return pd.DataFrame({name: pd.Categorical([f"{name}_{i % k}" for i in range(n)]) for name, k in columns})
+
+
+@pytest.mark.parametrize("case", NAMES["picks"], ids=[c["case"][:60] for c in NAMES["picks"]])
+def test_shared_picks(case):
+    """The ranking on the shared cases (the frontend's suggestReplicateColumn takes the same pick)."""
+    ranked = donor_candidates(_obs_of(case["columns"], case.get("n_cells")))
+    assert ranked == case["ranked"]
+    assert (ranked[0] if ranked else "") == case["pick"]
+
+
+def test_a_resample_flag_is_never_the_sample_whatever_reads_it():
+    obs = _obs_of([["Resample", 2], ["sample_id", 48], ["donor_id", 40], ["Site", 3]])
+    assert is_attribute_column("Resample") and not is_attribute_column("resample_id")
+    assert donor_candidates(obs) == ["donor_id", "sample_id"]
+    # Selection facts and learned gates take the ranking's first, not their own regex.
+    assert pick_sample_column(obs) == "donor_id"
+    cols = composition_columns(obs)
+    assert "donor_id" in cols and "Resample" not in cols and "sample_id" not in cols
+
+
+def test_few_values_only_reorder_the_sample_named_columns():
+    """Two values under a sample-like name are a flag or a condition more often than two samples
+    (sample = tumour / normal beside 12 orig.idents). Under a person's name they are two donors,
+    and the donor is the unit: nothing sample-named goes before it."""
+    assert donor_candidates(_obs_of([["sample", 2], ["orig.ident", 12]])) == ["orig.ident", "sample"]
+    assert donor_candidates(_obs_of([["replicate", 2], ["sample", 8]])) == ["sample", "replicate"]
+    assert donor_candidates(_obs_of([["donor", 2], ["sample", 2]])) == ["donor", "sample"]
+    for person in ("donor", "patient", "individual", "ind", "subject_id", "participant"):
+        obs = _obs_of([["library_sample", 60], ["orig.ident", 12], [person, 2]])
+        assert donor_candidates(obs) == [person, "library_sample", "orig.ident"], person
+
+
+def _two_donor_design(paired: bool) -> tuple[pd.DataFrame, list[np.ndarray]]:
+    """Two donors, two conditions, a sample per donor x condition (``paired``), or a donor per
+    condition with two samples each."""
+    n = 80
+    cond = np.repeat(["ctrl", "treated"], n // 2)
+    donor = np.tile(["D1", "D2"], n // 2) if paired else np.where(cond == "ctrl", "D1", "D2")
+    rep = np.tile(np.repeat(["a", "b"], 2), n // 4)
+    sample = [f"{d}_{c}" for d, c in zip(donor, cond)] if paired else [f"{d}_{r}" for d, r in zip(donor, rep)]
+    obs = pd.DataFrame({"sample": sample, "condition": cond, "donor": donor})
+    return obs, [(cond == v) for v in ("treated", "ctrl")]
+
+
+def test_two_donors_with_a_sample_each_per_condition_are_keyed_by_the_donor():
+    """Review of v0.99: with `donor` (2) and `sample` (donor x condition, 4) the 2-value donor
+    column was ranked after the 4 samples, so DE, composition, Milo, the planner and the per-donor
+    plots keyed a paired comparison by the sample. The donor is the unit."""
+    from scview.api.v1.de import _detect_replicate_key
+
+    obs, sides = _two_donor_design(paired=True)
+    assert obs["donor"].nunique() == 2 and obs["sample"].nunique() == 4
+    assert donor_candidates(obs, {"condition"}) == ["donor", "sample"]
+    assert replicates.pick_donor(obs, donor_candidates(obs, {"condition"}), sides) == "donor"
+    assert _detect_replicate_key(obs, {"condition"}) == "donor"
+    assert _detect_replicate_key(obs, {"condition"}, *sides) == "donor"
+    # A donor per condition, two samples each: no replicates among the donors, so the samples are
+    # taken (as before), and the repeated-donor warning says they are not independent.
+    obs, sides = _two_donor_design(paired=False)
+    assert _detect_replicate_key(obs, {"condition"}, *sides) == "sample"
+    assert repeated_donors(obs, "sample", sides)["donor_key"] == "donor"
+
+
+def test_a_column_with_about_a_value_per_cell_is_never_a_candidate():
+    """A barcode named like a sample (sample_barcode, sample_index) is per cell. No reader may
+    take it for the samples, with or without a limit of its own."""
+    n = 600
+    obs = pd.DataFrame({"sample_barcode": [f"AAAC{i:05d}-1" for i in range(n)],
+                        "donor": np.tile(["D1", "D2"], n // 2),
+                        "condition": np.repeat(["ctrl", "treated"], n // 2)})
+    assert donor_candidates(obs) == ["donor"]
+    sides = [(obs["condition"] == v).to_numpy() for v in ("treated", "ctrl")]
+    assert replicates.pick_donor(obs, donor_candidates(obs), sides) == "donor"
+    assert pick_sample_column(obs) == "donor"
+    assert donor_candidates(obs.drop(columns="donor")) == []
+    assert pick_sample_column(obs.drop(columns="donor")) is None
+    # Nearly per cell counts too; a sample of two cells each does not (tiny pilots, plates).
+    obs["sample_index"] = [f"i{i * 3 // 4}" for i in range(n)]  # 450 values over 600 cells
+    obs["sample_well"] = [f"w{i // 2}" for i in range(n)]  # 300 values, 2 cells each
+    assert donor_candidates(obs) == ["donor", "sample_well"]
+    # Values on a few cells only, each its own: per cell among the cells that have one.
+    obs["sample_note"] = pd.Series([f"n{i}" if i < 20 else None for i in range(n)], dtype=object)
+    assert "sample_note" not in donor_candidates(obs)

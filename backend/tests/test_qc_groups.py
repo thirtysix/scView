@@ -78,6 +78,125 @@ def test_a_donor_column_with_too_many_groups_is_passed_over():
     assert qc_groups.default_grouping(a) == ("leiden", "clustering")
 
 
+def _cohort(n_donors: int = 60, per: int = 12) -> ad.AnnData:
+    """A cohort over the 50-violin limit: ``n_donors`` donors, a sample each plus a second
+    sample for every tenth donor, and the 2-value flag that says which (QA round 13)."""
+    donor = np.repeat([f"D{i}" for i in range(n_donors)], per)
+    again = np.array([(i // per) % 10 == 0 and i % per >= per // 2 for i in range(donor.size)])
+    return _obs_only(
+        Resample=np.where(again, "Resample", "Initial"),
+        sample_id=[f"{d}_{'b' if r else 'a'}" for d, r in zip(donor, again)],
+        donor_id=donor, leiden=np.tile(["0", "1", "2"], donor.size // 3))
+
+
+def test_a_group_limit_never_makes_a_two_value_flag_the_samples():
+    """QA round 13: donor_id (120) and sample_id (143) were over the 50 violins, so `Resample`
+    (Initial / Resample) came back as the donor column for cluster QC, the sex check and QC per
+    sample."""
+    a = _cohort()
+    assert a.obs["donor_id"].nunique() == 60 and a.obs["sample_id"].nunique() == 66
+    for limit in (None, 1000, 300, 200):
+        assert qc_groups.sample_grouping(a, max_groups=limit) == ("donor_id", "donor")
+    # Too many to draw side by side: the violins fall back to the clustering, not to the flag.
+    assert qc_groups.sample_grouping(a) == (None, None)
+    assert qc_groups.default_grouping(a) == ("leiden", "clustering")
+    # With no better column a flag still cannot be the samples.
+    del a.obs["donor_id"], a.obs["sample_id"]
+    assert qc_groups.sample_grouping(a, max_groups=None) == (None, None)
+
+
+def test_over_the_limit_a_coarser_sample_column_stands_in_but_not_one_of_two_values():
+    donor = np.repeat([f"D{i}" for i in range(60)], 6)
+    a = _obs_only(donor_id=donor, sample=np.repeat([f"lane{i}" for i in range(6)], 60),
+                  replicate=np.tile(["rep1", "rep2"], 180))
+    assert qc_groups.sample_grouping(a, max_groups=None) == ("donor_id", "donor")
+    assert qc_groups.sample_grouping(a) == ("sample", "donor")  # 6 lanes of pooled donors
+    del a.obs["sample"]
+    assert qc_groups.sample_grouping(a) == (None, None)  # rep1 / rep2 are not the samples
+
+
+def _two_donors(n: int = 1200, crossed: bool = True) -> dict:
+    """Two donors over two conditions (``crossed``: both donors in both; else one each)."""
+    cond = np.repeat(["ctrl", "treated"], n // 2)
+    donor = np.tile(["D1", "D2"], n // 2) if crossed else np.where(cond == "ctrl", "D1", "D2")
+    return {"donor": donor, "condition": cond, "leiden": np.tile(["0", "1", "2"], n // 3)}
+
+
+@pytest.mark.parametrize("crossed", [True, False])
+def test_two_donors_stay_the_samples_beside_sixty_library_samples(crossed):
+    """Review of v0.99, case (a): `donor` (D1 / D2), `condition` and `library_sample` (60 values).
+    The 2-value donor column was ranked after the 60 libraries, the libraries were over the 50
+    violins, and nothing with 3+ values was left: QC per sample, the sex check, QC states, V(D)J
+    and the doublet views had no sample column at all."""
+    cols = _two_donors(crossed=crossed)
+    a = _obs_only(**cols, library_sample=[f"L{i % 60:02d}" for i in range(1200)])
+    assert a.obs["library_sample"].nunique() == 60
+    assert qc_groups.sample_grouping(a) == ("donor", "donor")  # the default 50-group limit
+    assert qc_groups.sample_grouping(a, max_groups=50) == ("donor", "donor")
+    assert qc_groups.default_grouping(a) == ("donor", "donor")
+    if crossed:  # two donors in every condition: the donors at any limit
+        for limit in (200, 1000, None):
+            assert qc_groups.sample_grouping(a, max_groups=limit) == ("donor", "donor")
+
+
+def test_a_per_cell_column_is_never_the_samples_at_any_limit():
+    """Review of v0.99, case (b): `donor` (2 values) beside a per-cell `sample_barcode`. The
+    barcode was ranked first (it has 3+ values): no column at limits 50 and 1,000 (cluster QC's
+    one-donor flag, region confounding), and the barcode itself with no limit (the doublet
+    step's channels, the library check)."""
+    from scview.core import confounding, deconvolution, qc_filter, sample_pseudobulk
+
+    cols = _two_donors()
+    a = _obs_only(**cols)
+    a.obs["sample_barcode"] = [f"AAAC{i:05d}-1" for i in range(a.n_obs)]  # one cell per value
+    for limit in (50, 1000, None):
+        assert qc_groups.sample_grouping(a, max_groups=limit) == ("donor", "donor"), limit
+    assert qc_filter.samples_of(a).column == "donor"
+    assert sample_pseudobulk.default_sample_column(a) == ("donor", "donor")
+    assert deconvolution.default_donor_column(a) == ("donor", "donor")
+    assert confounding.single_sample_for(a, "leiden") is None  # read from the donors: every cluster has both
+    # Alone, the per-cell column is still not the samples: no column, whatever the limit.
+    del a.obs["donor"]
+    for limit in (50, 1000, None):
+        assert qc_groups.sample_grouping(a, max_groups=limit) == (None, None), limit
+
+
+def test_the_doublet_channels_fall_back_to_the_two_donors_not_to_one_channel():
+    """Case (b) in the doublet step: offered the per-cell column, it rejected it and ran all cells
+    as one channel instead of per donor."""
+    from scview.core import doublets
+
+    a = _obs_only(**_two_donors())
+    a.obs["sample_barcode"] = [f"cell{i:05d}" for i in range(a.n_obs)]
+    assert qc_groups.sample_grouping(a, max_groups=None) == ("donor", "donor")
+    ch = doublets.channels(a)
+    assert ch.column == "donor" and sorted(ch.names) == ["D1", "D2"]
+
+
+def test_under_a_limit_two_donors_may_stand_in_but_a_two_value_sample_flag_may_not():
+    # 60 samples over the 50 violins. The 2-value column named for the person stands in ...
+    n = 1200
+    sample = [f"S{i % 60:02d}" for i in range(n)]
+    a = _obs_only(sample_id=sample, patient=np.where(np.arange(n) % 60 < 30, "P1", "P2"))
+    assert qc_groups.sample_grouping(a, max_groups=None) == ("patient", "donor")
+    assert qc_groups.sample_grouping(a) == ("patient", "donor")
+    # ... a 2-value column named for a sample or replicate does not (a flag, more often).
+    b = _obs_only(sample_id=sample, replicate=np.where(np.arange(n) % 60 < 30, "rep1", "rep2"))
+    assert qc_groups.sample_grouping(b, max_groups=None) == ("sample_id", "donor")
+    assert qc_groups.sample_grouping(b) == (None, None)
+
+
+def test_every_reader_of_the_samples_names_the_same_column():
+    from scview.core import confounding, deconvolution, qc_filter, sample_pseudobulk
+
+    a = _cohort()
+    assert qc_filter.samples_of(a).column == "donor_id"  # what the UI sends to the sex and library checks
+    assert sample_pseudobulk.default_sample_column(a) == ("donor_id", "donor")
+    assert deconvolution.default_donor_column(a) == ("donor_id", "donor")
+    # The one-sample note reads the donors too (none here: every cluster holds every donor).
+    assert confounding.single_sample_for(a, "leiden") is None
+
+
 # --- the summaries -------------------------------------------------------------
 
 

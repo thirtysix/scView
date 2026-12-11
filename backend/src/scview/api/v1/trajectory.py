@@ -17,22 +17,29 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from scview.core import large_run
+from scview.core import large_run, preflight
 from scview.core import pseudotime_genes as ptg
-from scview.core import activity, large_mode, uns_history, working_copy
+from scview.core import activity, activity_registry, large_mode, uns_history, working_copy
 from scview.core.dataset_manager import DatasetManager, DatasetMemoryError
 from scview.core.obs_writes import uns_snapshot, write_derived
 from scview.core.processing import run_exclusive
 from scview.core.trajectory import (
     ROOT_CHOICE,
+    TARGET_CHOICE,
     TrajectoryError,
     compute_dpt,
     compute_paga,
+    dpt_need,
+    graph_size,
+    graph_size_of_file,
     graph_source,
+    paga_need,
+    potency_read_bytes,
     paga_view,
     public_params,
     read_params,
     read_runs,
+    target_cells,
 )
 from scview.dependencies import get_dataset_manager
 
@@ -53,6 +60,47 @@ def _light_or_memory(adaptor):
     if large_run.large_info(adaptor.h5ad_path) is not None:
         return large_run.read_light(adaptor.h5ad_path)
     return adaptor.adata
+
+
+def _need(adaptor, need_of, root_checks: bool = False) -> int:
+    """Bytes the work adds at its peak (``need_of``: ``trajectory.paga_need`` or ``dpt_need``
+    of the graph's size). A large dataset is read without its matrices first, into a copy of
+    its own: that read is part of the need. A pseudotime's root checks also read count rows
+    of the tree's end groups when a PAGA graph is saved."""
+    path = adaptor.h5ad_path
+    if large_run.large_info(path) is not None:
+        light = preflight.ChunkedShape.from_header(preflight.read_header(path, "h5ad")).other
+        return int(light + need_of(graph_size_of_file(path)))
+    g = graph_size(adaptor.adata)
+    return int(need_of(g, potency_read_bytes(adaptor.adata)) if root_checks else need_of(g))
+
+
+async def _run_held(dm: DatasetManager, dataset_id: str, kind: str, need_of, work):
+    """``work`` with the dataset to itself (``run_exclusive``), the bytes it adds
+    (``need_of(adaptor)``) reserved once the dataset is this request's: all of them, a 507
+    before anything is done or dropped for a request that is refused. Held and listed in
+    ``/activity`` until the work's thread has ended, also when the client has gone.
+    QA round 13 (647,366 cells opened from disk): a pseudotime rose 1.7 GB over 100 s with
+    nothing reserved and nothing said.
+
+    Reserved after the lock, never before: a request that waits for a run or an edit on
+    its dataset holds nothing and is not said to be running (a run's pre-step check
+    counted the waiting request's bytes and waited for it in turn)."""
+    held: list = []
+
+    async def admit(adaptor) -> None:
+        need = await asyncio.to_thread(need_of, adaptor)  # of the dataset as it is now
+        what = working_copy.subject(dm, dataset_id, need, activity_registry.LABELS[kind])
+        await dm.reserve(dataset_id, need, what=what, strict=True)
+        held.append(dm.hold_read(dataset_id, need, what))
+        held.append(activity_registry.enter(dataset_id, kind))
+        logger.info("%s reserves %.0f MiB", what, need / 1024**2)
+
+    def end() -> None:
+        while held:
+            held.pop()()
+
+    return await run_exclusive(dm, dataset_id, work, light=True, on_end=end, admit=admit)
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +197,7 @@ async def compute_paga_graph(
 
     try:
         # In a worker thread with the dataset to itself; then served from disk.
-        record = await run_exclusive(dm, dataset_id, _run, light=True)
+        record = await _run_held(dm, dataset_id, "paga", lambda a: _need(a, paga_need), _run)
     except (HTTPException, DatasetMemoryError):  # a 507 from reading a backed dataset in
         raise
     except TrajectoryError as exc:
@@ -166,6 +214,12 @@ class DPTRequest(BaseModel):
     root_value: str | None = Field(default=None, description="The start group's value in root_column")
     root_cell: str | None = Field(default=None, max_length=512,
                                   description="One cell's name (obs name) to start from, instead of a group")
+    # The state the process is followed to (optional; changes no value): the reply then says
+    # whether the root reaches it, and advises no lineage subset that would be without it.
+    target_column: str | None = Field(default=None, max_length=256, description=(
+        "Obs column holding the target; root_column when left out"))
+    target_value: str | None = Field(default=None, max_length=256, description=(
+        "The state the process is followed to, a value of target_column: checked against the root's lineage"))
 
 
 def _velocity_check(adaptor, data_dir, dataset_id: str):
@@ -232,11 +286,23 @@ async def compute_pseudotime(
                 detail=f"No cells have {body.root_column} = '{body.root_value}'.",
             )
         del col
+    if body.target_column is not None or body.target_value is not None:
+        column = body.target_column or (None if by_cell else body.root_column)
+        if body.target_value is None or column is None:
+            raise HTTPException(status_code=422, detail=TARGET_CHOICE)
+        if column not in adata.obs.columns:
+            raise HTTPException(status_code=404, detail=f"Column '{column}' not found.")
+        try:
+            target_cells(adata, column, body.target_value, None)
+        except TrajectoryError as exc:  # no cell has the value: said with the closest values
+            raise HTTPException(status_code=400, detail=str(exc))
     try:
         graph_source(adata)
     except TrajectoryError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     del adaptor, adata  # no hold on the cached copy through run_exclusive's reload
+
+    target = {"target_column": body.target_column, "target_value": body.target_value}
 
     def _run(adaptor):
         work = _light_or_memory(adaptor)  # as for PAGA: DPT reads the graph and obs alone
@@ -246,11 +312,11 @@ async def compute_pseudotime(
             # No matrix in hand: the file keeps its own, obs and uns are rewritten.
             before = uns_snapshot(work)
             params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
-                                 velocity_check=check)
+                                 velocity_check=check, **target)
             write_derived(work, output_path, adaptor.h5ad_path, before)
             return params
         params = compute_dpt(work, body.root_column, body.root_value, root_cell=body.root_cell,
-                             velocity_check=check)
+                             velocity_check=check, **target)
         # Write beside, then swap in: a backed dataset may be reading this path.
         partial = output_path + ".partial"
         uns_history.before_save(output_path, work)
@@ -261,7 +327,7 @@ async def compute_pseudotime(
     try:
         # In a worker thread with the dataset to itself (busy, locked until the
         # thread ends even if the client goes away); then served from disk.
-        params = await run_exclusive(dm, dataset_id, _run, light=True)
+        params = await _run_held(dm, dataset_id, "pseudotime", lambda a: _need(a, dpt_need, True), _run)
     except (HTTPException, DatasetMemoryError):  # a 507 from reading a backed dataset in
         raise
     except TrajectoryError as exc:

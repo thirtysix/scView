@@ -145,7 +145,8 @@ async def get_dataset(dataset_id: DatasetId) -> str:
     velocity counts (spliced and unspliced) are attached. storage says how the matrices are
     held (in memory, backed: read from the file, or large-dataset mode) and what that allows:
     the memory a whole-matrix tool needs to read a backed dataset in, and what large-dataset
-    mode turns off (for good, once a run converts the dataset)."""
+    mode turns off (for good, once a run converts the dataset). not_read names the large uns
+    entries of the file that scView has no use for and does not read, with their sizes."""
     d = await _get(_ds(dataset_id))
     cols, values = [], {}
     for c in d.get("obs_columns") or []:
@@ -175,6 +176,8 @@ async def get_dataset(dataset_id: DatasetId) -> str:
     else:
         out["velocity"] = "no spliced/unspliced counts: upload_instructions shows how to attach them"
     out.update(_spatial_summary(d))
+    if isinstance(d.get("uns_left_out"), dict):  # core/uns_left_out.py
+        out["not_read"] = d["uns_left_out"].get("note")
     if d.get("status") == "ready":
         try:
             recipe = await api.get(f"{_ds(dataset_id)}/recipe")
@@ -1193,7 +1196,8 @@ async def cell_ontology_ids(
 ) -> str:
     """Each label of a column with its Cell Ontology (CL) id by strict name matching only: the
     same name or exact synonym, or the same once case, plurals, '+'/'positive', hyphens and a
-    trailing 'cells' are set aside. Abbreviations ('CD14 Mono', 'Mk') get no id. For a column the
+    trailing 'cells' are set aside, or the noun for the term's cells (how 'collective': 'Microglia'
+    = microglial cell, 'Retinal pigment epithelium'). Abbreviations ('CD14 Mono', 'Mk') get no id. For a column the
     LLM annotator wrote, the id the model gave is kept when it agrees with the label (source
     'model'). The ontology (a pinned CL release) is downloaded on first use."""
     d = await _get(f"{_ds(dataset_id)}/annotation/ontology", column=column)
@@ -1544,7 +1548,8 @@ async def differential_expression(
     (layer='protein'). Returns the result_id (for enrichment and
     get_result), counts significant at padj_max and |log2FC| >= lfc_min, the top up and down
     genes, and the route's warnings (confounding with batch, cell-type composition shift,
-    too few donors, transcriptome size); pseudobulk adds gene_filter (genes each filter dropped)
+    too few donors, transcriptome size); pseudobulk adds gene_filter (genes each filter dropped;
+    notable = dropped genes detected in one side far more than the other, each with its reason)
     and numeric_readings (each text value of a numeric covariate and the number used).
     genes=[...] reports named genes whatever their result, or why untested. Across conditions
     prefer method='pseudobulk'."""
@@ -1641,8 +1646,11 @@ async def differential_expression(
     if comp.get("groups") and comp.get("warn"):
         out["composition_shift"] = [pick(g, "group", "share_a", "share_b", "diff_points", "p")
                                     for g in comp["groups"][:5] if g.get("flagged")]
-    if r.get("gene_filter"):  # pseudobulk: what each filter left out
-        out["gene_filter"] = r["gene_filter"]
+    if r.get("gene_filter"):  # pseudobulk: what each filter left out, and the on/off genes among them by name
+        f = dict(r["gene_filter"])
+        if f.get("notable"):
+            f["notable"] = [pick(g, "gene", "reason") for g in f["notable"]]
+        out["gene_filter"] = f
     if not asked:
         return dumps(out, _max_chars(limit))
     # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each

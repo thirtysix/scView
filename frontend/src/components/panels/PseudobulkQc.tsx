@@ -39,7 +39,12 @@ export function AssociationTable({ data }: { data: Result }) {
       <tbody className="text-slate-700">
         {data.association.map((row) => (
           <tr key={row.covariate} className="border-t border-white">
-            <td className="max-w-[10rem] truncate pr-2" title={`${row.covariate}: ${row.test}`}>
+            <td
+              className="max-w-[10rem] truncate pr-2"
+              title={`${row.covariate}: ${row.test}${
+                row.id_like ? "; nearly one value per profile, so any PC fits it: never named as a PC's driver" : ""
+              }`}
+            >
               {row.covariate}
               {row.same_as.length > 0 && <span className="text-slate-400"> (= {row.same_as.join(", ")})</span>}
             </td>
@@ -71,7 +76,8 @@ function driverText(data: Result, pc: number): string {
   const d = data.drivers[`PC${pc}`];
   const label = pcLabel(pc, data.explained_variance);
   if (!d) return `${label}: no covariate tracks it (p < 0.05)`;
-  return `${label}: ${d.covariate} (R² ${d.r2.toFixed(2)}, p ${fmtP(d.p)})`;
+  const also = (d.also ?? []).map((a) => `${a.covariate} (R² ${a.r2.toFixed(2)})`);
+  return `${label}: ${d.covariate} (R² ${d.r2.toFixed(2)}, p ${fmtP(d.p)})${also.length ? `; also ${also.join(", ")}` : ""}`;
 }
 
 /**
@@ -275,7 +281,8 @@ export function PseudobulkQc({ datasetId, refreshKey = 0 }: { datasetId: string;
               )}
               <p className="text-[10px] text-slate-400">
                 R² of each covariate against each PC's scores (ANOVA for categories, Spearman for numbers); * p &lt;
-                0.05; outlined: the PC&apos;s driver (highest R² at p &lt; 0.05). Hover a cell for p-values.
+                0.05; outlined: the PC&apos;s driver (smallest p below 0.05: R² alone rises with a covariate&apos;s number of
+                values). Hover a cell for p-values.
               </p>
               {data.outliers.length > 0 ? (
                 <ul className="space-y-1" aria-label="Outlier profiles">

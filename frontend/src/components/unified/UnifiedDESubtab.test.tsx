@@ -383,7 +383,10 @@ describe("UnifiedDESubtab cell-level method", () => {
       significance: { n_tested: 100, n_significant: 0, min_padj: 0.69, min_padj_gene: "PCK1", n_nominal: 4,
                       n_nominal_expected: 5, note: "No gene reaches adjusted p < 0.05: the smallest adjusted p is 0.69 (PCK1)." },
       gene_filter: { n_genes: 32354, n_tested: 100, dropped: { low_counts: 32254, gene_cap: 0, not_fit: 0 },
-                     rule: "tested when it has at least 10 counts in at least 5 of the 11 donor samples (the smaller side's number)" },
+                     rule: "tested when it has at least 10 counts in at least 5 of the 11 donor samples (the smaller side's number)",
+                     n_notable: 1,
+                     notable: [{ gene: "IFI27", higher_in: "DKD", samples_with_counts: { DKD: [4, 5], CTRL: [0, 6] },
+                                 reason: "10+ counts in 4 donor samples (DKD 4 of 5, CTRL 0 of 6); the filter needs 5" }] },
     });
     useDESettingsStore.getState().update({ mode: "groups", test: "pseudobulk", replicateKey: "ind", splitBy: "stim",
       groupA: "STIM", groupB: "CTRL" });
@@ -394,6 +397,10 @@ describe("UnifiedDESubtab cell-level method", () => {
     expect(screen.getByTestId("de-gene-filter").textContent).toBe(
       "100 of 32,354 genes tested; not tested: 32,254 with too few counts (a gene needs at least 10 counts in at " +
         "least 5 of the 11 donor samples).",
+    );
+    // QA round 13: a left-out gene that is on in one side and off in the other is named, not only counted.
+    expect(screen.getByTestId("de-notable-dropped").textContent).toBe(
+      "Not tested, yet with 10+ counts in far more donor samples of one side: IFI27 (DKD 4 of 5, CTRL 0 of 6).",
     );
     computeDECompare.mockResolvedValue({
       n_selected: 100, n_rest: 100, label: "DKD", genes: [], method: "wilcoxon", replicate_key: "donor_id",

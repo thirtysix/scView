@@ -1593,7 +1593,8 @@ def _de_assumptions(model: DEModel, grid: DEGrid, points: list[DEPoint]) -> list
     out.append(
         f"Genes: {model.n_tested:,} pass the app's pseudobulk filter on the pilot "
         f"({pseudobulk.MIN_GENE_COUNT}+ counts in as many samples as the smaller condition "
-        f"has); {len(model.q):,} of them, drawn at random, are simulated.")
+        f"has, and above {pseudobulk.FILTER_LARGE_N} samples in {pseudobulk.FILTER_LARGE_N} plus "
+        f"{pseudobulk.FILTER_MIN_PROP:.0%} of the rest); {len(model.q):,} of them, drawn at random, are simulated.")
     within = " within donor" if pilot.design == "paired" else ""
     donor = (f"; a donor effect (median SD {math.sqrt(med(model.tau2)):.2f} on the log scale) "
              "comes on top in an unpaired study" if pilot.design == "paired" else "")

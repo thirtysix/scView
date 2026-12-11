@@ -75,29 +75,34 @@ def repoint(src: h5py.Group | h5py.Dataset, dst: h5py.Group | h5py.Dataset) -> i
 
 def compact_copy(src_path, dst_path, leave_out=(), create: dict | None = None) -> None:
     """A new file ``dst_path`` with everything of ``src_path`` but the paths in
-    ``leave_out`` (a top-level name, "obs", or one level down: "uns/markers", or a pair
-    ``("uns", name)`` for a name as typed, which may hold "/": ``h5_names``), for the caller
-    to write anew. Unlike a file copy followed by ``del``, nothing of the left-out elements
-    stays in the file: HDF5 does not give a deleted element's space back, so a label edit
-    saved that way grew the file by the size of obs each time (0.545 -> 0.563 -> 0.575 GB
-    over two edits). Stored chunks are copied as they are (no decompression). ``create``:
+    ``leave_out`` (a top-level name, "obs", or a path below it: "uns/markers", or a tuple
+    ``("uns", name)``, ``("uns", "neighbors", "rp_forest")`` of names as typed, which may
+    hold "/": ``h5_names``), for the caller to write anew, or to leave out for good
+    (``core/uns_left_out.py``). Unlike a file copy followed by ``del``, nothing of the
+    left-out elements stays in the file: HDF5 does not give a deleted element's space back,
+    so a label edit saved that way grew the file by the size of obs each time (0.545 ->
+    0.563 -> 0.575 GB over two edits). Stored chunks are copied as they are (no decompression). ``create``:
     ``h5py.File`` keywords for the new file (a large dataset's free-space settings)."""
     from scview.core import h5_names
 
     skip = {h5_names.path(*p) if isinstance(p, tuple) else str(p).strip("/") for p in leave_out}
-    partly = {p.split("/", 1)[0] for p in skip if "/" in p}
+
+    def put(src, parent, name: str, at: str) -> None:
+        """``src`` (at path ``at``) into ``parent``: whole, or, when something below it is
+        left out, as a new group with the children that are not."""
+        if not isinstance(src, h5py.Group) or not any(p.startswith(at + "/") for p in skip):
+            copy(src, parent, name)
+            return
+        group = parent.create_group(name)
+        for k, v in src.attrs.items():
+            group.attrs[k] = v
+        for child in src.keys():
+            if f"{at}/{child}" not in skip:
+                put(src[child], group, child, f"{at}/{child}")
+
     with h5py.File(src_path, "r") as fi, h5py.File(dst_path, "w", **(create or {})) as fo:
         for k, v in fi.attrs.items():
             fo.attrs[k] = v
         for key in fi.keys():
-            if key in skip:
-                continue
-            if key in partly and isinstance(fi[key], h5py.Group):
-                group = fo.create_group(key)
-                for k, v in fi[key].attrs.items():
-                    group.attrs[k] = v
-                for name in fi[key].keys():
-                    if f"{key}/{name}" not in skip:
-                        copy(fi[key][name], group, name)
-            else:
-                copy(fi[key], fo, key)
+            if key not in skip:
+                put(fi[key], fo, key, key)

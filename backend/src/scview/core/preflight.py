@@ -84,6 +84,7 @@ from __future__ import annotations
 import contextvars
 import gzip
 import json
+import logging
 import os
 import time
 import zlib
@@ -95,6 +96,8 @@ import numpy as np
 
 from scview.core import memory_budget
 from scview.core import scaling as _scaling
+
+logger = logging.getLogger(__name__)
 
 GiB = 1 << 30
 MiB = 1 << 20
@@ -325,7 +328,11 @@ def _read_h5ad(path: Path) -> Header:
         for key in f.get("varm", {}):
             h.varm_bytes += _h5_bytes(f["varm"][key])
         if "uns" in f:
-            h.uns_bytes = _h5_bytes(f["uns"])
+            from scview.core import uns_left_out
+
+            # Not the large entries scView does not read (no size on disk asked: a remote header).
+            h.uns_bytes = max(0, _h5_bytes(f["uns"]) - sum(
+                e["memory_bytes"] for e in uns_left_out.plan(f, stored=False)))
             from scview.core.large_layout import KEY as LARGE_KEY
 
             h.large = LARGE_KEY in f["uns"]
@@ -1315,6 +1322,9 @@ class DoubletPlan:
     # them, not always the largest's (pilot 38b64997: 9,400 cells with 4,219 variable genes
     # peaked 8% over 10,858 with 3,418; measured 5.44 vs 5.03 GB, model 5.71 vs 5.34).
     costed: list[tuple[int, int]] | None = None
+    # The variable genes were not counted (or, with every cell as one channel, the cell table
+    # not read) for want of free memory: the estimate says so (``NO_ROOM_NOTE``).
+    no_room: bool = False
 
 
 def _step_doublet(s: _State, params, plan: DoubletPlan | None = None, *,
@@ -1411,11 +1421,14 @@ DBL_PLAN_BYTES_PER_VALUE = 64
 _plans: dict[int, tuple] = {}  # id(counts) -> (weakref to counts, key, plan)
 
 
-def plan_sample_bytes(counts, largest: int) -> int:
+def plan_sample_bytes(counts, largest: int, nnz: int | None = None) -> int:
     """Memory counting the variable genes of a channel of ``largest`` cells of ``counts``
-    takes at its peak (its first, largest sample: ``DBL_HVG_SAMPLE`` cells)."""
+    takes at its peak (its first, largest sample: ``DBL_HVG_SAMPLE`` cells). ``nnz``: the
+    stored values of a sparse matrix on disk (anndata's backed matrix does not say; without
+    it every gene of every cell is counted: on QA round 13's atlas 24,245 a cell against
+    the 1,322 stored, 7.2 GiB asked for a count that took 0.4)."""
     n = max(1, int(counts.shape[0]))
-    nnz = getattr(counts, "nnz", None)
+    nnz = getattr(counts, "nnz", None) if nnz is None else nnz
     per_cell = (int(nnz) / n) if nnz is not None else int(counts.shape[1])
     return int(min(largest, DBL_HVG_SAMPLE) * per_cell * DBL_PLAN_BYTES_PER_VALUE)
 
@@ -1453,6 +1466,7 @@ def doublet_plan(adata, params=None, room=None) -> DoubletPlan | None:
                                None if kept[2].costed is None else list(kept[2].costed))
         release = (room or _PLAN_ROOM.get() or _budget_room)(plan_sample_bytes(counts, max(sizes)))
         if release is None:
+            plan.no_room = True
             return plan
         try:
             cost_channels(plan, counts, codes)
@@ -1489,13 +1503,21 @@ def _budget_room(need: int):
 _PLAN_ROOM: contextvars.ContextVar = contextvars.ContextVar("scview_plan_room", default=None)
 
 
+PLAN_LOG_BYTES = 64 * MiB  # a hold this large is said in the log, as the page's other reads are
+
+
 def plan_room(dm, dataset_id: str):
     """``doublet_plan``'s ``room`` for a preflight: the count is held as a read on the
     dataset (``DatasetManager.hold_read``) when it fits beside what other work still needs
     and the working reserve, else None (not counted: the header rule)."""
     def room(need: int):
         if not _fits_beside(need, dm.outstanding):
+            logger.info("Estimating doublet detection (%s): no room for %.2f GB now, the plan is "
+                        "left rough", dataset_id, need / 1024**3)
             return None
+        if need >= PLAN_LOG_BYTES:
+            logger.info("Estimating doublet detection (%s): holding %.2f GB while it runs",
+                        dataset_id, need / 1024**3)
         return dm.hold_read(dataset_id, need, "Estimating doublet detection")
 
     return room
@@ -3017,9 +3039,21 @@ def run_step_needs(adata, steps: list[str], params=None) -> dict[str, int]:
     return {e.step: max(0, int(e.peak_bytes - est.start_bytes)) for e in est.steps}
 
 
-def _file_doublet_plan(path, params=None) -> DoubletPlan | None:
+def recorded_doublet_skip(f) -> bool:
+    """Whether the open h5ad ``f`` records observations the doublet step is skipped on:
+    spots, bins, or anything of Visium HD (two scalars of ``uns/scview_spatial``, as an
+    import writes them). A plan asks this before it costs anything: the header rule
+    (``_step_doublet``) does not know a spot from a cell."""
+    unit = f.get("uns/scview_spatial/unit")
+    tech = f.get("uns/scview_spatial/technology")
+    return unit is not None and (_s(unit[()]) in ("spot", "bin")
+                                 or (tech is not None and _s(tech[()]) == "visium_hd"))
+
+
+def _file_doublet_plan(path, params=None, obs=None) -> DoubletPlan | None:
     """The doublet step's channels from a file's obs alone (its matrix is not read, so
-    Scrublet's variable genes are not counted). None when obs can't be read."""
+    Scrublet's variable genes are not counted). None when obs can't be read. ``obs``: the
+    file's obs when the caller holds it already (not read again)."""
     try:
         import anndata as ad
         import h5py
@@ -3029,13 +3063,13 @@ def _file_doublet_plan(path, params=None) -> DoubletPlan | None:
         with h5py.File(path, "r") as f:
             # anndata < 0.7 wrote obs as one compound dataset (Kang 2018): anndata reads it
             legacy = isinstance(f["obs"], h5py.Dataset)
-            obs = None if legacy else ad.io.read_elem(f["obs"])
-            unit = f.get("uns/scview_spatial/unit")
-            tech = f.get("uns/scview_spatial/technology")
-            if unit is not None and (_s(unit[()]) in ("spot", "bin") or (tech is not None and _s(tech[()]) == "visium_hd")):
+            if obs is None and not legacy:
+                obs = ad.io.read_elem(f["obs"])
+            if recorded_doublet_skip(f):
                 return DoubletPlan([])  # the step is skipped
-        if legacy:
-            backed = ad.read_h5ad(path, backed="r")
+        if obs is None:
+            from scview.core import uns_left_out  # large unused uns entries are not read
+            backed = uns_left_out.read_h5ad(path, backed="r")
             obs = backed.obs.copy()
             backed.file.close()
         ch = doublets.channels(ad.AnnData(obs=obs), _p(params, "doublet_channel_key", "") or None)
@@ -3044,12 +3078,28 @@ def _file_doublet_plan(path, params=None) -> DoubletPlan | None:
         return None
 
 
-def _disk_doublet_plan(path, params=None) -> DoubletPlan | None:
+def _disk_doublet_plan(path, params=None, light=None) -> DoubletPlan | None:
     """The doublet step's channels and Scrublet's variable genes in the largest of them, read
-    from the file (``large_run.doublet_plan_on_disk``); the channels alone when that fails."""
+    from the file (``large_run.doublet_plan_on_disk``); the channels alone when that fails.
+    ``light``: the dataset open from this file, whose cell table is then not read again."""
     from scview.core import large_run
 
-    return large_run.doublet_plan_on_disk(path, params)
+    return large_run.doublet_plan_on_disk(path, params, light=light)
+
+
+# Said in the verdict when the doublet step's plan could not be counted for want of memory.
+NO_ROOM_NOTE = ("Doublet detection is estimated roughly here: scView has too little free memory now "
+                "to count the variable genes that step works on (it reads a sample of the counts "
+                "to do so). Ask again when other work has finished.")
+NO_ROOM_ONE_CHANNEL = " Every cell is taken as one capture channel, the most the step can need."
+
+
+def _no_room_note(plan: DoubletPlan | None, n_cells: int | None) -> str | None:
+    """``NO_ROOM_NOTE`` for a plan left uncounted for want of memory, else None."""
+    if plan is None or not plan.no_room:
+        return None
+    whole = len(plan.channels) == 1 and plan.channels[0] == (n_cells or 0) and plan.costed is None
+    return NO_ROOM_NOTE + (NO_ROOM_ONE_CHANNEL if whole else "")
 
 
 def _panel_size(adaptor, files: list) -> int | None:
@@ -3072,6 +3122,23 @@ def _panel_size(adaptor, files: list) -> int | None:
     except (OSError, KeyError, ValueError, RuntimeError):
         return None
     return None
+
+
+def _open_light(dm, dataset_id: str, adaptor, path):
+    """The open dataset's AnnData when it is opened backed from ``path`` and no run is
+    changing it: its cell table and ``uns`` are in memory already, so the doublet plan
+    reads neither again (``large_run.doublet_plan_on_disk``). None otherwise."""
+    if adaptor is None or dm.is_busy(dataset_id):
+        return None
+    a = getattr(adaptor, "adata", None)
+    held = getattr(adaptor, "h5ad_path", None)
+    try:
+        if a is None or not getattr(a, "isbacked", False) or not held \
+                or not Path(held).samefile(path):
+            return None
+    except OSError:
+        return None
+    return a
 
 
 def dataset_preflight(dm, dataset_id: str, steps: list[str], overrides: dict | None = None) -> dict:
@@ -3144,7 +3211,8 @@ def _dataset_preflight(dm, dataset_id: str, steps: list[str], overrides: dict | 
         if not files:
             raise FileNotFoundError(dataset_id)
         h = read_header(files[0], "h5ad")
-        plan = _disk_doublet_plan(files[0], params) if dbl else None
+        plan = _disk_doublet_plan(files[0], params, _open_light(dm, dataset_id, adaptor, files[0])) \
+            if dbl else None
     # As the run tells (``large_run.choose_mode``): the file it opens is in that layout.
     large = h.large or large_run.large_info(getattr(adaptor, "h5ad_path", None) or files[0]) is not None
     warm = process_warm()
@@ -3197,6 +3265,8 @@ def _dataset_preflight(dm, dataset_id: str, steps: list[str], overrides: dict | 
     if not warm:
         notes.append("Includes about 0.5 GB the first run in a fresh scView keeps for the "
                      "libraries it loads.")
+    if dbl and (rough := _no_room_note(plan, h.n_cells)):
+        notes.append(rough)
     v = make_verdict(need=need, peak=est.peak_bytes, stage=stage, seconds=est.seconds,
                      avail=avail, cached=cached, lead=lead, breakdown=breakdown, notes=notes,
                      alternatives=alternatives)
@@ -3392,6 +3462,8 @@ def _chunked_preflight(h: Header, steps: list[str], params, held: int, avail: Av
     if unmeasured:
         notes.append("Not measured, estimated from what the step allocates: "
                      + ", ".join(unmeasured) + ".")
+    if "doublet_detection" in steps and (rough := _no_room_note(plan, h.n_cells)):
+        notes.append(rough)
     v = make_verdict(need=need, peak=est.peak_bytes, stage=stage, seconds=est.seconds,
                      avail=avail, cached=cached, lead=lead,
                      breakdown=[("This dataset without its matrices", est.start_bytes),

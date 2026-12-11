@@ -106,6 +106,47 @@ def test_csc_rows_are_never_read_and_nothing_is_read_whole(tmp_path, monkeypatch
     assert genesets._score_genes_backed(backed, found, SET) is not None
 
 
+@pytest.mark.parametrize("csc", [False, True])
+def test_a_small_block_size_gives_many_blocks(tmp_path, monkeypatch, csc):
+    """The block size was a default argument of ``_OnDisk``, fixed at import: the tests here
+    that set a small one ran a single block."""
+    from scview.core.activity import lognorm_source
+
+    _, backed = _pair(tmp_path, monkeypatch, "x_log", csc)
+    monkeypatch.setattr(sg, "DISK_BLOCK_VALUES", 500)
+    disk = sg._OnDisk(lognorm_source(backed))
+    assert sum(1 for _ in (disk._column_spans() if csc else disk.row_blocks())) > 3
+
+
+def test_log_values_stored_by_genes_are_added_up_a_few_columns_at_a_time(tmp_path, monkeypatch):
+    """The set's columns and its control genes' were read whole and handed to scanpy (the read
+    and two copies: 16 B per stored value of them, 246 MiB for 500 genes of 89,637 cells)."""
+    from anndata._core.sparse_dataset import _CSCDataset
+
+    from scview.core.activity import lognorm_source
+
+    mem, backed = _pair(tmp_path, monkeypatch, "raw_log", True)
+    genes = [str(g) for g in backed.raw.var_names[5:65]]
+    expected = genesets._score_genes(mem, genes, genes, "s")
+    choice = lognorm_source(backed)
+    sg.disk_means(backed, choice)  # the genes' means pass reads spans of columns: not counted
+    monkeypatch.setattr(sg, "DISK_BLOCK_VALUES", 900)
+    read: list[int] = []
+    real = _CSCDataset.__getitem__
+
+    def spy(self, index):
+        out = real(self, index)
+        if isinstance(index, tuple) and not isinstance(index[1], slice):
+            read.append(int(out.nnz))
+        return out
+
+    monkeypatch.setattr(_CSCDataset, "__getitem__", spy)
+    got = genesets._score_genes_backed(backed, genes, genes)
+    np.testing.assert_array_equal(got[0], expected[0])
+    largest = int(np.diff(sp.csc_matrix(mem.raw.X).indptr).max())
+    assert len(read) > 4 and max(read) <= max(900, largest)
+
+
 def test_gene_means_are_kept_for_the_next_set(tmp_path, monkeypatch):
     _, backed = _pair(tmp_path, monkeypatch, "x_log", False)
     calls = []
@@ -155,6 +196,76 @@ async def test_the_endpoint_scores_a_backed_dataset_without_reading_it_in(client
                                                                     if k != "scores"}
     assert (await dataset_manager.get_or_load_dataset(did)).adata.isbacked  # never read in
     assert held and copy > 0
+
+
+async def _open_backed(dataset_manager, monkeypatch, a: ad.AnnData):
+    did = _register(dataset_manager, a, "big")
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    assert adaptor.adata.isbacked
+    return did, adaptor.adata
+
+
+def _held(monkeypatch, dataset_manager) -> list[int]:
+    held: list[int] = []
+    real = dataset_manager.hold_read
+
+    def spy(ids, need, *x, **k):
+        if need:
+            held.append(need)
+        return real(ids, need, *x, **k)
+
+    monkeypatch.setattr(dataset_manager, "hold_read", spy)
+    return held
+
+
+async def test_a_backed_request_judges_its_matrices_once(client, dataset_manager, monkeypatch):
+    """Telling counts from log values reads the first 2,000 cells of each matrix (53-55 MiB a call
+    on a 89,637-cell file): the route did it for its estimate and again to score."""
+    from scview.core import activity
+
+    did, _ = await _open_backed(dataset_manager, monkeypatch, _layout("raw_log"))
+    calls = []
+    real = activity.lognorm_source
+    monkeypatch.setattr(activity, "lognorm_source", lambda adata: (calls.append(1), real(adata))[1])
+    r = await client.post(f"{API}/datasets/{did}/genesets/score", json={"gene_set": SET, "score_name": "s"})
+    assert r.status_code == 200, r.text
+    assert calls == [1]
+
+
+async def test_counts_stored_by_genes_take_the_genes_means_first(client, dataset_manager, monkeypatch):
+    """Their set's and control genes' columns are read whole, and which genes the controls are
+    is known once the genes' means are: the means pass is held by itself, then the score at
+    what those columns hold (305 MiB was said for 362-409 on 185M values, whatever the set)."""
+    from scview.core.activity import lognorm_source
+
+    a = _as_csc(_layout("x_counts"))
+    mem = genesets._score_genes(a, *genesets._match(a.var_names, SET)[:1], SET, "s")
+    did, backed = await _open_backed(dataset_manager, monkeypatch, a)
+    choice = lognorm_source(backed)
+    assert choice.counts and sg.means_first(backed, choice)
+    first = sg.on_disk_bytes(backed, choice, mem[1])
+    held = _held(monkeypatch, dataset_manager)
+    body = {"gene_set": SET, "score_name": "s"}
+    r = await client.post(f"{API}/datasets/{did}/genesets/score", json=body)
+    assert r.status_code == 200, r.text
+    np.testing.assert_array_equal(np.asarray(r.json()["scores"]), mem[0])
+    assert not sg.means_first(backed, choice)
+    assert held == [first, sg.on_disk_bytes(backed, choice, mem[1])]
+    r = await client.post(f"{API}/datasets/{did}/genesets/score", json=body)
+    assert r.status_code == 200 and len(held) == 3  # the means are kept: one hold
+    assert dataset_manager._reads == {}
+
+    # the columns' term: the stored values of the set's columns or of its controls', the larger
+    _, genes, control = sg.score_on_disk(backed, choice, mem[1])
+    per_gene = dict(zip(a.var_names, np.diff(sp.csc_matrix(a.X).indptr)))
+    most = max(sum(per_gene[g] for g in genes), sum(per_gene[g] for g in control))
+    assert sg._column_values(backed, choice, mem[1], 50, 25) == most > 0
+    sizes = []
+    for values in (10_000_000, 11_000_000):  # as read (4 + 4), their float64 log (8 + 4), the cells' scales (8)
+        monkeypatch.setattr(sg, "_column_values", lambda *_a, v=values: v)
+        sizes.append(sg.on_disk_bytes(backed, choice, mem[1]))
+    assert sizes[1] - sizes[0] == pytest.approx(sg.MARGIN * 1_000_000 * (8 + 12 + 8), abs=2)
 
 
 @pytest.mark.parametrize("csc", [False, True])

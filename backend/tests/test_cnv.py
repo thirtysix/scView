@@ -261,6 +261,42 @@ def test_mouse_genome_is_picked_from_the_symbols():
 # ---------------------------------------------------------------------------
 
 
+def test_the_clustering_reports_each_of_its_parts(tumour_run):
+    """QA round 12: a 68,297-cell run said "clusters: 68297 of 68297 cells, 8.8 s" for 400 s: the
+    one event before PCA + neighbour graph + Leiden. Each part now reports before it runs."""
+    a, p, r = tumour_run
+    events = list(cnv.iter_cnv(p))
+    progress = [e for e in events if e["type"] == "progress"]
+    stages = [e["stage"] for e in progress]
+    assert stages[0] == "reference" and "windows" in stages
+    parts = [e for e in progress if e["stage"] == "clusters"]
+    assert [(e["part"], e["part_index"], e["parts"]) for e in parts] == [
+        ("pca", 1, 3), ("neighbours", 2, 3), ("leiden", 3, 3)]
+    assert all(e["done"] == e["total"] == p.n_cells for e in parts)
+    assert [e["elapsed_s"] for e in progress] == sorted(e["elapsed_s"] for e in progress)
+    assert not any("part" in e for e in progress if e["stage"] != "clusters")
+    # the parts are the same clustering: the labels of the one-call run
+    assert list(events[-1]["result"].labels) == list(r.labels)
+    X = events[-1]["result"].X
+    steps = list(cnv.iter_cluster(X))
+    assert steps[:-1] == list(cnv.CLUSTER_PARTS) and list(steps[-1]) == list(cnv.cluster(X)) == list(r.labels)
+    # nothing to cluster: no part runs, one cluster
+    assert [list(x) for x in cnv.iter_cluster(np.zeros((5, 4), dtype=np.float32))] == [["0"] * 5]
+
+
+def test_a_stop_between_the_clustering_parts_ends_the_run(tumour_run):
+    _, p, _ = tumour_run
+    seen = []
+
+    def stop():
+        return bool(seen) and seen[-1].get("part") == "neighbours"
+
+    with pytest.raises(cnv.CnvCancelled):
+        for e in cnv.iter_cnv(p, stop=stop):
+            seen.append(e)
+    assert seen[-1]["part"] == "neighbours" and not any(e["type"] == "result" for e in seen)
+
+
 @pytest.fixture(scope="module")
 def saved(tumour_run):
     a0, p, r = tumour_run
@@ -290,7 +326,7 @@ def test_summary_marks_high_groups_and_clusters(saved):
     rows = {g["group"]: g for g in s["by_group"]["groups"]}
     assert rows["T"]["reference"] and not rows["Epi"]["reference"]
     assert rows["Epi"]["ratio"] > 4 and rows["Epi"]["q1"] <= rows["Epi"]["median"] <= rows["Epi"]["q3"]
-    high = [c for c in s["clusters"] if c["high"]]
+    high = [c for c in s["clusters"] if c["rule"] == "ratio"]
     assert high and all("chr7" in c["gains"] and "chr10" in c["losses"] for c in high)
     assert all(c["reference_share"] == 0 for c in high)
     assert cnv.summary(a, "nope")["by_group"] is None
@@ -332,7 +368,7 @@ def test_save_writes_the_call_and_old_results_read_with_the_strict_cut(saved):
     assert (col[epi] == cnv.CALL_HIGH).all() and (col[~epi] == cnv.CALL_REFLIKE).all()
     assert call["n_cells"] == int(epi.sum())
     s = cnv.summary(a)
-    assert {c["cluster"] for c in s["clusters"] if c["called"]} == set(call["clusters"])
+    assert {c["cluster"] for c in s["clusters"] if c["status"] == "called"} == set(call["clusters"])
     assert s["call"] == call and "reference cells" in s["call_rule"]
     assert np.array_equal(cnv.called_cells(a), epi)
     groups = cnv.high_groups(a, "cell_type")
@@ -352,8 +388,8 @@ def test_save_writes_the_call_and_old_results_read_with_the_strict_cut(saved):
     old.uns[cnv.UNS_KEY] = entry
     del old.obs[cnv.CALL_COL]
     s_old = cnv.summary(old)
-    assert s_old["call"] is None and all(c["called"] == c["high"] for c in s_old["clusters"])
-    assert cnv.called_clusters(old) == {c["cluster"] for c in s_old["clusters"] if c["high"]}
+    assert s_old["call"] is None and all((c["status"] == "called") == (c["rule"] == "ratio") for c in s_old["clusters"])
+    assert cnv.called_clusters(old) == {c["cluster"] for c in s_old["clusters"] if c["rule"] == "ratio"}
     assert np.array_equal(cnv.called_cells(old), epi)
     assert cnv.called_cells(ad.AnnData(X=np.zeros((3, 3)))) is None
     assert cnv.high_groups(ad.AnnData(X=np.zeros((3, 3)), obs=pd.DataFrame({"g": list("abc")},
@@ -384,8 +420,8 @@ def test_without_tumour_context_nothing_is_called(tumour_run):
     assert cnv.high_groups(a, "cell_type") == {}
     s = cnv.summary(a)
     assert s["tumour"] == {"tumour": False, "said": None, "why": "the dataset's metadata names no tumour"}
-    assert not any(c["called"] for c in s["clusters"])
-    assert {c["cluster"] for c in s["clusters"] if c["candidate"]} == set(call["candidates"])
+    assert not any(c["status"] == "called" for c in s["clusters"])
+    assert {c["cluster"] for c in s["clusters"] if c["status"] == "candidate"} == set(call["candidates"])
     lines, detail = cnv.grounding_lines(a)
     assert "Not called: the dataset's metadata names no tumour" in lines[1] and "0 CNV cluster(s)" in detail
     step = provenance.read_provenance(a)["history"][-1]["params"]
@@ -404,6 +440,34 @@ def test_without_tumour_context_nothing_is_called(tumour_run):
     assert not cnv.called_cells(d).any()
 
 
+def test_a_cluster_row_says_one_thing_called_candidate_or_none(tumour_run):
+    """QA round 12: on normal brain (no tumour context) the cluster table read ``high true``
+    beside ``called false`` for a cluster at 2.2x. A row now carries one ``status`` (called |
+    candidate | none) and the part of the rule it passes (``rule``: ratio | floor), no booleans."""
+    a = _saved_with(tumour_run)  # no tumour context: candidates only
+    rows = cnv.summary(a)["clusters"]
+    assert all({"high", "called", "candidate"}.isdisjoint(r) for r in rows)
+    assert {r["status"] for r in rows} == {"candidate", "none"}
+    cand = [r for r in rows if r["status"] == "candidate"]
+    assert {r["cluster"] for r in cand} == set(cnv.stored(a)["call"]["candidates"])
+    assert all(r["rule"] == ("ratio" if cnv.is_high(r) else "floor") for r in cand)
+    assert all(r["rule"] is None for r in rows if r["status"] == "none")
+    # the user's word: the same clusters are called, by the same part of the rule
+    b = _saved_with(tumour_run, tumour=True)
+    called = [r for r in cnv.summary(b)["clusters"] if r["status"] == "called"]
+    assert {(r["cluster"], r["rule"]) for r in called} == {(r["cluster"], r["rule"]) for r in cand}
+    assert {r["status"] for r in cnv.summary(b)["clusters"]} == {"called", "none"}
+
+
+def test_cluster_status():
+    strict, floor, flat = _row("1", 2.2, 0.0), _row("2", 1.7, 0.01, gains=["chr8"]), _row("3", 1.1, 0.9)
+    assert cnv.cluster_status(strict, {"1"}, {"1", "2"}) == ("called", "ratio")
+    assert cnv.cluster_status(floor, {"1"}, {"1", "2"}) == ("candidate", "floor")
+    assert cnv.cluster_status(strict, set(), {"1", "2"}) == ("candidate", "ratio")  # QA 12: was high + not called
+    assert cnv.cluster_status(flat, {"1"}, {"1", "2"}) == ("none", None)
+    assert cnv.cluster_status(strict, set(), set()) == ("none", None)  # an older call that left it out
+
+
 def test_the_call_is_decided_again_without_a_rerun(tumour_run):
     a = _saved_with(tumour_run)
     epi = (a.obs["cell_type"] == "Epi").to_numpy()
@@ -411,7 +475,7 @@ def test_the_call_is_decided_again_without_a_rerun(tumour_run):
     before = id(a.uns[cnv.UNS_KEY])
     s = cnv.recall(a, True)
     assert id(a.uns[cnv.UNS_KEY]) != before  # replaced, so write_derived saves it
-    assert s["tumour"]["said"] is True and {c["cluster"] for c in s["clusters"] if c["called"]} == set(
+    assert s["tumour"]["said"] is True and {c["cluster"] for c in s["clusters"] if c["status"] == "called"} == set(
         s["call"]["candidates"])
     assert np.array_equal(cnv.called_cells(a), epi) and (a.obsm[cnv.OBSM_KEY] == profile).all()
     assert list(a.obs[cnv.CALL_COL].cat.categories) == [cnv.CALL_HIGH, cnv.CALL_REFLIKE]
@@ -436,7 +500,8 @@ def test_a_call_saved_before_v094_follows_the_metadata(saved):
     entry["info"] = json.dumps(info)
     old.uns[cnv.UNS_KEY] = entry
     assert cnv.called_clusters(old) == set() and cnv.summary(old)["tumour"]["tumour"] is False
-    assert {c["cluster"] for c in cnv.summary(old)["clusters"] if c["candidate"]} == set(info["call"]["clusters"])
+    assert {c["cluster"] for c in cnv.summary(old)["clusters"] if c["status"] == "candidate"} == set(
+        info["call"]["clusters"])
     # The card says what the earlier version called; on open the stale column goes (user, 2026-12-06)
     earlier = cnv.summary(old)["earlier_call"]
     assert earlier == {"clusters": [str(c) for c in info["call"]["clusters"]], "n_cells": info["call"]["n_cells"]}

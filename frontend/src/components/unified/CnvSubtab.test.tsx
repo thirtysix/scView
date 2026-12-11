@@ -58,8 +58,8 @@ const SAVED: CnvSummary = {
     ],
   },
   clusters: [
-    { cluster: "2", n: 90, mean: 0.06, ratio: 6, reference_share: 0, gains: ["chr7"], losses: ["chr10"], high: true },
-    { cluster: "0", n: 210, mean: 0.01, ratio: 1, reference_share: 0.95, gains: [], losses: [], high: false },
+    { cluster: "2", n: 90, mean: 0.06, ratio: 6, reference_share: 0, gains: ["chr7"], losses: ["chr10"], status: "called", rule: "ratio" },
+    { cluster: "0", n: 210, mean: 0.01, ratio: 1, reference_share: 0.95, gains: [], losses: [], status: "none", rule: null },
   ],
   method: "Copy number inferred from expression...",
 };
@@ -152,10 +152,10 @@ describe("CnvSubtab", () => {
     api.getCnv.mockResolvedValue({
       ...SAVED,
       clusters: [
-        { ...SAVED.clusters![0]!, called: true },
-        { cluster: "3", n: 40, mean: 0.017, ratio: 1.7, reference_share: 0.01, gains: ["chr8"], losses: [], high: false, called: true },
-        { cluster: "4", n: 30, mean: 0.014, ratio: 1.4, reference_share: 0.02, gains: [], losses: [], high: false, called: false },
-        { ...SAVED.clusters![1]!, called: false },
+        SAVED.clusters![0]!,
+        { cluster: "3", n: 40, mean: 0.017, ratio: 1.7, reference_share: 0.01, gains: ["chr8"], losses: [], status: "called", rule: "floor" },
+        { cluster: "4", n: 30, mean: 0.014, ratio: 1.4, reference_share: 0.02, gains: [], losses: [], status: "none", rule: null },
+        SAVED.clusters![1]!,
       ],
       call: { version: 1, floor: 1.33, min_floor: 1.2, high_ratio: 2, clusters: ["2", "3"], n_cells: 130 },
     });
@@ -163,6 +163,8 @@ describe("CnvSubtab", () => {
     await waitFor(() => screen.getByTestId("cnv-call-note"));
     expect(screen.getByText(/2 clusters called CNV-high \(130 cells\): likely malignant cells/)).toBeTruthy();
     expect(screen.getAllByText("CNV-high")).toHaveLength(2);
+    expect(screen.getAllByText("CNV-high").map((b) => b.getAttribute("title"))).toEqual([
+      "At least 2x the reference", "Above the reference's own clusters (1.33x) with a chromosome change, under 2x"]);
     expect(screen.getByTestId("cnv-call-note").textContent).toMatch(/not a diagnosis/);
     fireEvent.click(screen.getByText("CNV call"));
     expect(useSettingsStore.getState().colorBy).toBe("cnv_call");
@@ -173,7 +175,7 @@ describe("CnvSubtab", () => {
   it("says when a call saved by an earlier version no longer applies", async () => {
     api.getCnv.mockResolvedValue({
       ...SAVED,
-      clusters: [{ ...SAVED.clusters![0]!, called: false, candidate: true }],
+      clusters: [{ ...SAVED.clusters![0]!, status: "candidate" }],
       call: { version: 1, floor: 1.33, min_floor: 1.2, high_ratio: 2, clusters: ["2"], n_cells: 1234 },
       tumour: { tumour: false, said: null, why: "the dataset's metadata names no tumour" },
       earlier_call: { clusters: ["2"], n_cells: 1234 },
@@ -183,6 +185,7 @@ describe("CnvSubtab", () => {
     expect(screen.getByTestId("cnv-earlier-call").textContent).toMatch(
       /An earlier version called 1,234 cells CNV-high here without tumour context; that call no longer applies/);
     expect(screen.queryByText("CNV call")).toBeNull();
+    expect(await hoverTip(screen.getByText("CNV clusters"))).toMatch(/A cluster that passes is a candidate here/);
   });
 
   it("calls nothing without tumour context and lets the user say the cells come from a tumour", async () => {
@@ -190,8 +193,8 @@ describe("CnvSubtab", () => {
     const notCalled: CnvSummary = {
       ...SAVED,
       clusters: [
-        { ...SAVED.clusters![0]!, called: false, candidate: true },
-        { ...SAVED.clusters![1]!, called: false, candidate: false },
+        { ...SAVED.clusters![0]!, status: "candidate" },
+        SAVED.clusters![1]!,
       ],
       call: { version: 1, floor: 1.33, min_floor: 1.2, high_ratio: 2, clusters: [], n_cells: 0, tumour: false,
         said: null, why: "the dataset's metadata names no tumour", candidates: ["2"], n_candidate_cells: 90 },
@@ -202,8 +205,12 @@ describe("CnvSubtab", () => {
     await waitFor(() => screen.getByTestId("cnv-tumour-context"));
     expect(screen.getByTestId("cnv-tumour-context").textContent).toMatch(
       /No CNV-high call: the dataset's metadata names no tumour\. No cell is marked CNV-high/);
-    expect(screen.getByText(/1 cluster \(90 cells\) pass the CNV-high rule, but nothing is called/)).toBeTruthy();
-    expect(screen.getByText("not called")).toBeTruthy();
+    // QA round 12: a cluster at 2.2x read "high" beside "not called". One word per cluster: candidate
+    expect(screen.getByText(/1 candidate cluster \(90 cells\) passes the CNV-high rule; none is called without a tumour/)).toBeTruthy();
+    expect(screen.getByText("candidate").getAttribute("title")).toBe(
+      "A candidate, not a call: nothing is called without a tumour. At least 2x the reference");
+    expect(screen.queryByText("not called")).toBeNull();
+    expect(screen.queryByText("high")).toBeNull();
     expect(screen.queryByText("CNV-high")).toBeNull();
     expect(screen.queryByText("CNV call")).toBeNull(); // no call column to colour by
     expect(screen.queryByText(/Follow the dataset/)).toBeNull();
@@ -211,7 +218,7 @@ describe("CnvSubtab", () => {
 
     const said: CnvSummary = {
       ...notCalled,
-      clusters: [{ ...notCalled.clusters![0]!, called: true }, notCalled.clusters![1]!],
+      clusters: [{ ...notCalled.clusters![0]!, status: "called" }, notCalled.clusters![1]!],
       call: { ...notCalled.call!, clusters: ["2"], n_cells: 90, tumour: true, said: true,
         why: "you said these cells come from a tumour" },
       tumour: { tumour: true, said: true, why: "you said these cells come from a tumour" },

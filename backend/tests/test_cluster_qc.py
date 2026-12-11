@@ -274,6 +274,27 @@ def test_a_cluster_mostly_from_one_donor_is_flagged():
     assert "3" not in decided
 
 
+def test_one_donor_flag_reads_the_donors_of_a_large_cohort_not_a_two_value_flag():
+    """QA round 13 (a B-cell subset of a 120-donor atlas): cluster 5 was 82.6% one donor and got
+    no flag, because donor_id (120 values) was over the 50-violin limit and the 2-value `Resample`
+    was read as the donor column."""
+    a = _planted()
+    n = a.n_obs
+    donors = np.array([f"d{i % 60}" for i in range(n)], dtype=object)  # 60 donors: over the limit
+    idx = np.flatnonzero(a.obs["leiden"].to_numpy() == "3")
+    k = int(round(0.85 * len(idx)))
+    donors[idx[:k]] = "d1"
+    a.obs["donor_id"] = pd.Categorical(donors)
+    a.obs["Resample"] = pd.Categorical(np.where(np.arange(n) % 9 == 0, "Resample", "Initial"))
+    a.obs["sample_id"] = pd.Categorical([f"{d}_{r}" for d, r in zip(donors, a.obs["Resample"])])
+    report = cluster_qc(a)
+    rows = _by_group(report)
+    assert report.donor_column == "donor_id"
+    assert "one_donor" in rows["3"].flags and rows["3"].top_donor == "d1"
+    assert rows["3"].top_donor_share >= 0.8 and rows["3"].top_donor_share_of_data < 0.5
+    assert all("one_donor" not in r.flags for g, r in rows.items() if g != "3")
+
+
 def test_no_donor_column_no_donor_flag():
     a = _planted()
     a.obs["batch"] = pd.Categorical(["b1" if i % 2 else "b2" for i in range(a.n_obs)])

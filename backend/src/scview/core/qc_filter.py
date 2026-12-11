@@ -495,14 +495,15 @@ class Samples:
 
 def samples_of(adata, sample_column: str | None = None) -> Samples:
     """The sample column named, else the donor / sample (or batch) column
-    ``qc_groups.sample_grouping`` picks, else none. Raises ValueError for a named
+    ``qc_groups.sample_grouping`` picks among those per-sample thresholds can take
+    (``MAX_SAMPLES``, as for a named column), else none. Raises ValueError for a named
     column that does not exist."""
     if sample_column:
         if sample_column not in adata.obs.columns:
             raise ValueError(f"Column '{sample_column}' not found.")
         column, reason = sample_column, "requested"
     else:
-        column, reason = qc_groups.sample_grouping(adata)
+        column, reason = qc_groups.sample_grouping(adata, max_groups=MAX_SAMPLES)
     if not column:
         return Samples(None, None, [], np.full(int(adata.n_obs), -1))
     names, codes = qc_groups.group_codes(adata.obs[column])

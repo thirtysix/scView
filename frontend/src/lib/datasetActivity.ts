@@ -50,7 +50,10 @@ export function waitText(a: DatasetActivity | null | undefined): string | null {
   if (!a) return null;
   if (a.run) {
     if (a.run.cancelling) return "Waiting for the run to stop";
-    return a.run.step ? `Waiting for the run to finish (now: ${stepLabel(a.run.step)})` : "Waiting for the run to finish";
+    if (a.run.step) return `Waiting for the run to finish (now: ${stepLabel(a.run.step)})`;
+    // Work that has the dataset to itself and names itself (pseudotime, PAGA): no pipeline run.
+    const names = computeNames(a);
+    return names ? `Waiting for ${names} to finish` : "Waiting for the run to finish";
   }
   if (a.edit) return "Waiting for another change to this dataset to be saved";
   return null;
@@ -60,8 +63,8 @@ export function waitText(a: DatasetActivity | null | undefined): string | null {
  * number"), else null. A computation is named before an edit: its own save holds the lock. */
 export function chipText(a: DatasetActivity | null | undefined): string | null {
   if (!a) return null;
-  if (a.run) return a.run.step ? `running: ${stepLabel(a.run.step)}` : "running";
   const names = computeNames(a);
+  if (a.run) return a.run.step ? `running: ${stepLabel(a.run.step)}` : names ? `running: ${names}` : "running";
   if (names) return `running: ${names}`;
   if (a.edit) return "saving";
   return null;
@@ -76,6 +79,12 @@ export function chipTitle(a: DatasetActivity | null | undefined, now: number = D
 export function bannerText(a: DatasetActivity | null | undefined): string | null {
   if (!a) return null;
   if (a.run) {
+    const names = a.run.step ? null : computeNames(a);
+    if (names)
+      return (
+        `${names} is working on this dataset. The cards here wait for it and fill in once it has ` +
+        "finished; nothing needs reloading."
+      );
     const now = a.run.step ? ` (now: ${stepLabel(a.run.step)})` : " (preparing or saving)";
     return (
       `A pipeline run is working on this dataset${now}. The cards here wait for it and fill in ` +

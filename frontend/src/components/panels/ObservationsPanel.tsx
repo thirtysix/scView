@@ -164,11 +164,11 @@ export function ObservationsPanel() {
 
   // One bar per donor / sample, split by condition, when the dataset has both.
   const perSample = useMemo(() => {
-    const donor = suggestReplicateColumn(allCategoricalCols);
+    const donor = suggestReplicateColumn(allCategoricalCols, dataset?.n_cells);
     if (!donor) return null;
     const condition = suggestConditionColumn(conditionColumns(allCategoricalCols, [donor]));
     return { donor, condition };
-  }, [allCategoricalCols]);
+  }, [allCategoricalCols, dataset?.n_cells]);
   const showPerSample = useCallback(() => {
     if (!perSample) return;
     // The stack keeps the cell types (or whatever the bars were before).

@@ -42,7 +42,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import large_layout, large_mode, uns_keys
-from scview.core.replicates import is_attribute_column
+from scview.core.replicates import donor_candidates
 
 # CELLxGENE Discover dataset schema the readiness report follows:
 # https://github.com/chanzuckerberg/single-cell-curation/blob/main/schema/5.3.0/schema.md
@@ -602,7 +602,6 @@ _VAR_ADDED_BY_DISCOVER = ("feature_name", "feature_reference", "feature_biotype"
 _DEPRECATED_OBS = ("ethnicity", "ethnicity_ontology_term_id", "organism", "organism_ontology_term_id")
 # OBO CURIE (EFO:0009922), or Cellosaurus's underscore form (CVCL_1P02).
 _TERM = re.compile(r"^(?:([A-Za-z]+):\d+|(CVCL)_[A-Z0-9]+)$")
-_DONOR_HINTS = re.compile(r"donor|patient|individual|subject|^ind$|replicate|sample", re.I)
 
 
 def _item(key: str, label: str, status: str, detail: str) -> dict[str, str]:
@@ -684,7 +683,7 @@ def readiness(p: Plan, species: str | None = None, title: str | None = None,
     if "donor_id" in obs.columns:
         items.append(_item("donor_id", "donor id", "ok", f"{obs['donor_id'].nunique():,} donors."))
     else:
-        hints = [c for c in obs.columns if _DONOR_HINTS.search(str(c)) and not is_attribute_column(str(c))]
+        hints = donor_candidates(obs)  # the one donor/sample ranking (core/replicates.py)
         hint = f" Column(s) {', '.join(repr(c) for c in hints[:3])} may hold it." if hints else ""
         items.append(_item("donor_id", "donor id", "missing", "Not in the cell metadata." + hint))
     if "is_primary_data" in obs.columns:

@@ -78,12 +78,29 @@ export function scoreBoxTraces(groups: CnvGroupScore[]): Data[] {
   );
 }
 
+const CLUSTER_PARTS: Record<NonNullable<CnvProgress["part"]>, string> = {
+  pca: "PCA",
+  neighbours: "neighbour graph",
+  leiden: "Leiden",
+};
+
 /** The progress line of a run. */
 export function progressText(p: CnvProgress | null): string {
   if (!p) return "Placing the genes on the genome…";
   if (p.stage === "reference") return "Averaging the reference cells…";
-  if (p.stage === "clusters") return "Clustering the profiles…";
+  if (p.stage === "clusters") {
+    const part = p.part ? CLUSTER_PARTS[p.part] : null;
+    return part ? `Clustering the profiles: ${part} (part ${p.part_index} of ${p.parts})…` : "Clustering the profiles…";
+  }
   return `${p.done.toLocaleString()} of ${p.total.toLocaleString()} cells smoothed`;
+}
+
+/** The part of the CNV-high rule a cluster passes, in words (a badge's title). */
+export function ruleText(rule: "ratio" | "floor" | null, highRatio: number, floor?: number | null): string {
+  if (rule === "ratio") return `At least ${highRatio}x the reference`;
+  if (rule === "floor")
+    return `Above the reference's own clusters (${floor ?? ""}x) with a chromosome change, under ${highRatio}x`;
+  return "";
 }
 
 /** "chr7, chr8 gain; chr10 loss", or "" when none was called. */

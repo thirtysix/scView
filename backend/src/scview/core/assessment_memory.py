@@ -213,11 +213,11 @@ def pseudobulk_need(adaptor, celltype_column: str | None, celltype: str | None) 
         share = float((adata.obs[celltype_column].astype(str) == str(celltype)).mean())
         values, per = _values(M)
         need += int(share * values * per * 2)
-    from scview.core import qc_groups
+    from scview.core import sample_pseudobulk
 
     k = 1
     try:
-        col = qc_groups.sample_grouping(adata)[0]
+        col = sample_pseudobulk.default_sample_column(adata)[0]
         if col:
             k = max(1, int(adata.obs[col].nunique()))
     except Exception:  # noqa: BLE001 - one sample

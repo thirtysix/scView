@@ -459,17 +459,12 @@ def _usable(obs: pd.DataFrame, col: str, max_unique: int = 200) -> bool:
 
 
 def pick_sample_column(obs: pd.DataFrame) -> str | None:
-    """The column that names samples (donor, patient, sample ...): of those matching,
-    the one with most values, so "Donor" (8) wins over "orig_ident" (CTRL/STIM)."""
-    from scview.core.selection_facts import _SAMPLE_RE
+    """The column that names samples (donor, patient, sample ...): the first usable one
+    as every donor/sample detector ranks them (``replicates.donor_candidates``), so
+    "Donor" (8) wins over "orig_ident" (CTRL/STIM) and donor_id over a 2-value Resample."""
+    from scview.core.replicates import donor_candidates
 
-    from scview.core.replicates import is_attribute_column
-
-    cands = [str(c) for c in obs.columns if not str(c).startswith("_") and _SAMPLE_RE.search(str(c))
-             and not is_attribute_column(str(c)) and _usable(obs, str(c))]
-    if not cands:
-        return None
-    return max(cands, key=lambda c: (obs[c].nunique(dropna=True), -cands.index(c)))
+    return next((c for c in donor_candidates(obs) if not c.startswith("_") and _usable(obs, c)), None)
 
 
 def pick_condition_column(obs: pd.DataFrame, sample_column: str | None) -> str | None:

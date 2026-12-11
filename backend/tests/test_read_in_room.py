@@ -239,7 +239,13 @@ async def test_close_gives_back_the_dataset_it_closed(dataset_manager, monkeypat
     seen = []
 
     def release():
-        gc.collect()
+        # a thread that handed the dataset over (the load's executor work item) lets go of it a
+        # moment after its result is read; a reference close itself holds lasts the whole call
+        for _ in range(100):
+            gc.collect()
+            if ref() is None:
+                break
+            time.sleep(0.01)
         seen.append(ref() is None)
 
     monkeypatch.setattr(memory_budget, "release_memory", release)

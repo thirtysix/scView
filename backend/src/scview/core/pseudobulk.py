@@ -58,9 +58,20 @@ logger = logging.getLogger(__name__)
 MIN_CELLS_PER_SAMPLE = 10
 # Pseudobulk samples (donors) required in each condition.
 MIN_REPLICATES = 2
-# A gene is tested when it has at least this many counts in as many samples as
-# the smaller condition has (the edgeR filterByExpr idea, simplified).
+# A gene is tested when it has at least this many counts in enough samples: as many as
+# the smaller condition has, and above FILTER_LARGE_N of them only that many plus
+# FILTER_MIN_PROP of the rest (``samples_needed``). The sample-count rule is edgeR
+# filterByExpr's (large.n = 10, min.prop = 0.7); a sample passes on its counts (10+), where
+# edgeR takes the CPM of 10 counts in a library of median size.
 MIN_GENE_COUNT = 10
+FILTER_LARGE_N = 10
+FILTER_MIN_PROP = 0.7
+# A gene the filter leaves out is named (``gene_filter["notable"]``) when its detection
+# differs this much between the sides (share of samples with MIN_GENE_COUNT+ counts) and the
+# higher side has at least NOTABLE_MIN_SAMPLES such samples: an on/off gene, not a quiet one.
+NOTABLE_GAP = 0.5
+NOTABLE_MIN_SAMPLES = 3
+MAX_NOTABLE = 15
 # Compute bounds: the count models fit every gene, so cost is samples x genes.
 MAX_SAMPLES = 300
 MAX_GENES = 20_000
@@ -378,9 +389,26 @@ def sum_rows(M, rows: np.ndarray, codes: np.ndarray, n_samples: int) -> sp.csr_m
     return sp.csr_matrix(total)
 
 
-def _filter_genes(P: sp.csr_matrix, min_samples: int) -> np.ndarray:
-    """Column indices of the genes worth testing, capped at ``MAX_GENES`` by total count."""
-    expressed = _samples_with_counts(P) >= min_samples
+def min_sample_size(n_smaller: int) -> float:
+    """edgeR filterByExpr's MinSampleSize for two groups: the smaller side's samples
+    (``n_smaller``), and above ``FILTER_LARGE_N`` of them ``FILTER_LARGE_N`` plus
+    ``FILTER_MIN_PROP`` of the rest: 22 samples -> 10 + 0.7 x 12 = 18.4. Without it a gene
+    off in one side of a large cohort (IFI27, absent from 17 of 23 healthy donors in QA
+    round 13) had to pass in nearly every sample of the other side."""
+    n = float(n_smaller)
+    return n if n <= FILTER_LARGE_N else FILTER_LARGE_N + (n - FILTER_LARGE_N) * FILTER_MIN_PROP
+
+
+def samples_needed(n_smaller: int) -> int:
+    """The samples with ``MIN_GENE_COUNT``+ counts a gene needs: the whole number edgeR's
+    ``rowSums(...) >= MinSampleSize - tol`` asks for (18.4 -> 19; tol as edgeR's, 1e-14)."""
+    return int(np.ceil(min_sample_size(n_smaller) - 1e-14))
+
+
+def _filter_genes(P: sp.csr_matrix, n_smaller: int) -> np.ndarray:
+    """Column indices of the genes worth testing (``samples_needed`` of the smaller side's
+    ``n_smaller`` samples), capped at ``MAX_GENES`` by total count."""
+    expressed = _samples_with_counts(P) >= samples_needed(n_smaller)
     idx = np.flatnonzero(expressed)
     if len(idx) > MAX_GENES:
         totals = np.asarray(P[:, idx].sum(axis=0)).ravel()
@@ -396,22 +424,80 @@ def _samples_with_counts(P: sp.csr_matrix) -> np.ndarray:
 MAX_ASKED_GENES = 50
 
 
-def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict[str, tuple], min_samples: int,
+def filter_rule(n_smaller: int, n_samples: int) -> str:
+    """The gene filter in words, for ``gene_filter["rule"]``."""
+    need = samples_needed(n_smaller)
+    if n_smaller <= FILTER_LARGE_N:
+        why = "the smaller side's number"
+    else:
+        why = (f"the smaller side has {n_smaller}; above {FILTER_LARGE_N} the rule is {FILTER_LARGE_N} + "
+               f"{FILTER_MIN_PROP:g} x the rest = {min_sample_size(n_smaller):g}, as edgeR's filterByExpr")
+    return (f"tested when it has at least {MIN_GENE_COUNT} counts in at least {need} of the "
+            f"{n_samples} donor samples ({why})")
+
+
+def _low_counts_reason(n_with: int, per_side: dict[str, tuple[int, int]], need: int) -> str:
+    per = ", ".join(f"{name} {k} of {n}" for name, (k, n) in per_side.items())
+    return (f"{MIN_GENE_COUNT}+ counts in {n_with} donor sample{'' if n_with == 1 else 's'} ({per}); the "
+            f"filter needs {need}: too few counts to test at donor level")
+
+
+def _notable_dropped(P: sp.csr_matrix, names_arr: np.ndarray, expressed: np.ndarray, side: dict[str, np.ndarray],
+                     names: dict[str, str], need: int) -> tuple[list[dict], int]:
+    """The genes the count filter left out although their detection differs between the
+    sides by ``NOTABLE_GAP`` or more (10+ counts in 15 of 22 samples of one side and 0 of
+    23 of the other): each with its reason, the largest difference first, at most
+    ``MAX_NOTABLE``; and how many there are in all."""
+    n_side = {k: int(side[k].sum()) for k in ("a", "b")}
+    if min(n_side.values()) == 0:
+        return [], 0
+    with_counts = {k: _samples_with_counts(P[np.flatnonzero(side[k])]) for k in ("a", "b")}
+    share = {k: with_counts[k] / n_side[k] for k in ("a", "b")}
+    gap = np.abs(share["a"] - share["b"])
+    top = np.maximum(with_counts["a"], with_counts["b"])
+    idx = np.flatnonzero(~expressed & (gap >= NOTABLE_GAP - 1e-12) & (top >= NOTABLE_MIN_SAMPLES))
+    if idx.size == 0:
+        return [], 0
+    totals = np.asarray(P[:, idx].sum(axis=0)).ravel()
+    order = np.lexsort((idx, -totals, -np.round(gap[idx], 6)))
+    out = []
+    for i in idx[order][:MAX_NOTABLE]:
+        per_side = {names[k]: (int(with_counts[k][i]), n_side[k]) for k in ("a", "b")}
+        higher = "a" if share["a"][i] >= share["b"][i] else "b"
+        out.append({"gene": str(names_arr[i]), "higher_in": names[higher],
+                    "samples_with_counts": {n: list(v) for n, v in per_side.items()},
+                    "reason": _low_counts_reason(int(with_counts["a"][i] + with_counts["b"][i]), per_side, need)})
+    return out, int(idx.size)
+
+
+def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict[str, tuple], n_smaller: int,
                sample_cond: np.ndarray, sample_donor: np.ndarray, names: dict[str, str], asked: list[str] | None
                ) -> tuple[dict, list[dict]]:
     """How many genes each filter left out (``gene_filter``), and for each asked gene
     whether it was tested and, if not, why: NRG1 untestable IDA vs M2 in QA round 7
-    (its M2 donor sums near 0) was only visible as a missing row."""
+    (its M2 donor sums near 0) was only visible as a missing row. ``n_smaller``: the
+    smaller side's samples (``samples_needed`` of them are needed). ``gene_filter["notable"]``
+    names the left-out genes that are on in one side and off in the other
+    (``_notable_dropped``), asked about or not."""
     names_arr = np.asarray(gene_names).astype(str)
+    need = samples_needed(n_smaller)
     n_with = _samples_with_counts(P)
-    expressed = n_with >= min_samples
+    expressed = n_with >= need
     n_expr = int(expressed.sum())
     n_fit = len(fitted)
-    rule = (f"tested when it has at least {MIN_GENE_COUNT} counts in at least {min_samples} of the "
-            f"{P.shape[0]} donor samples (the smaller side's number)")
-    summary = {"n_genes": int(P.shape[1]), "n_tested": n_fit, "rule": rule,
+    side = {k: sample_cond == k for k in ("a", "b")}
+    notable, n_notable = _notable_dropped(P, names_arr, expressed, side, names, need)
+    summary = {"n_genes": int(P.shape[1]), "n_tested": n_fit, "rule": filter_rule(n_smaller, int(P.shape[0])),
                "dropped": {"low_counts": int(P.shape[1] - n_expr), "gene_cap": int(n_expr - len(genes_idx)),
-                           "not_fit": int(len(genes_idx) - n_fit)}}
+                           "not_fit": int(len(genes_idx) - n_fit)},
+               "n_notable": n_notable, "notable": notable}
+    if n_notable:
+        summary["notable_note"] = (
+            f"{n_notable} gene{'s' if n_notable != 1 else ''} left out for too few counts "
+            f"{'are' if n_notable != 1 else 'is'} detected in one side far more than the other (a difference "
+            f"of {NOTABLE_GAP:.0%} of the samples or more): not tested is not the same as unchanged"
+            + (f"; the {MAX_NOTABLE} with the largest difference are listed" if n_notable > MAX_NOTABLE else "")
+            + ".")
     out: list[dict] = []
     if not asked:
         return summary, out
@@ -420,7 +506,6 @@ def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict
     for i, g in enumerate(names_arr):
         lower.setdefault(g.lower(), i)
     in_idx = set(int(i) for i in genes_idx)
-    side = {k: sample_cond == k for k in ("a", "b")}
     seen: set[str] = set()
     for gene in list(dict.fromkeys(str(g).strip() for g in asked if str(g).strip()))[:MAX_ASKED_GENES]:
         i = where.get(gene, lower.get(gene.lower()))
@@ -432,7 +517,7 @@ def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict
             continue
         seen.add(name)
         col = np.asarray(P[:, i].toarray()).ravel()
-        rec: dict[str, Any] = {"gene": name, "n_samples_with_counts": int(n_with[i]), "needs": int(min_samples),
+        rec: dict[str, Any] = {"gene": name, "n_samples_with_counts": int(n_with[i]), "needs": need,
                                "counts": {names[k]: {str(d): int(round(v)) for d, v in zip(sample_donor[side[k]],
                                                                                             col[side[k]])}
                                           for k in ("a", "b")}}
@@ -440,12 +525,9 @@ def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict
             lfc, p, padj = fitted[name][:3]
             rec.update(status="tested", log2fc=lfc, pval=p, pval_adj=padj)
         elif not expressed[i]:
-            per = ", ".join(f"{names[k]} {int((col[side[k]] >= MIN_GENE_COUNT).sum())} of {int(side[k].sum())}"
-                            for k in ("a", "b"))
-            rec.update(status="low_counts", reason=(
-                f"{MIN_GENE_COUNT}+ counts in {int(n_with[i])} donor sample{'' if n_with[i] == 1 else 's'} "
-                f"({per}); the filter needs "
-                f"{min_samples}: too few counts to test at donor level"))
+            per_side = {names[k]: (int((col[side[k]] >= MIN_GENE_COUNT).sum()), int(side[k].sum()))
+                        for k in ("a", "b")}
+            rec.update(status="low_counts", reason=_low_counts_reason(int(n_with[i]), per_side, need))
         elif i not in in_idx:
             rec.update(status="gene_cap", reason=(
                 f"expressed, but outside the {MAX_GENES:,} genes with the most counts that are tested"))
@@ -543,7 +625,7 @@ def pseudobulk_de(
     genes_idx = _filter_genes(P, min(n_a, n_b))
     if len(genes_idx) == 0:
         raise PseudobulkError(
-            f"No gene has at least {MIN_GENE_COUNT} counts in {min(n_a, n_b)} or more "
+            f"No gene has at least {MIN_GENE_COUNT} counts in {samples_needed(min(n_a, n_b))} or more "
             "pseudobulk samples; there is too little signal to test."
         )
 

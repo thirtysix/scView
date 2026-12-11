@@ -140,3 +140,22 @@ def test_int64_indices_same_bits_no_copy(fmt):
     sg.score_genes(b, GENES, score_name="s")
     np.testing.assert_array_equal(a.obs["s"].to_numpy(), b.obs["s"].to_numpy())
     assert means.dtype == np.float64
+
+
+@pytest.mark.parametrize("fmt", ["csc", "dense"])
+def test_the_cells_means_hold_no_subset(fmt, monkeypatch):
+    """Stored by genes, the set's and its control genes' columns went to scanpy whole (the
+    subset and two copies of it: 17 B per stored value of those columns, 190 MiB for 500 genes
+    of 89,637 cells). A dense X was cut into blocks sized by genes / cells, so one block held
+    every cell. Now a gene, or a block of rows of the genes taken, at a time."""
+    monkeypatch.setattr(sg, "ROW_BLOCK_VALUES", 100_000)
+    a = _adata(fmt, n_cells=3_000, n_genes=6_000, seed=2)
+    genes = [f"G{i}" for i in range(0, 6_000, 10)]  # 600 genes: up to 1,250 control genes
+    nbytes = a.X.data.nbytes + a.X.indices.nbytes if sp.issparse(a.X) else a.X.nbytes
+    tracemalloc.start()
+    sg.score_genes(a, genes, score_name="ours")
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 0.1 * nbytes  # main: 0.4 and more
+    sc.tl.score_genes(a, genes, score_name="theirs")
+    np.testing.assert_array_equal(a.obs["ours"].to_numpy(), a.obs["theirs"].to_numpy())

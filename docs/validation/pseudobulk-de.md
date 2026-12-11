@@ -61,7 +61,9 @@ ID = the first 8 characters of the CELLxGENE dataset version id.
   approach of seqgendiff, Gerard 2020): 5% of expressed genes, |log2 fold change| uniform on 0.5-2.5, half
   up and half down. The effects ride on real donor-to-donor variation, which simulated counts lack.
 - **Gene filter**, applied after spiking and identical for every method: scView's own, at least 10 counts in
-  at least as many samples as the smaller side has.
+  at least as many samples as the smaller side has. Since v0.99 the filter follows edgeR filterByExpr's sample
+  count above 10 samples in the smaller side (10 + 0.7 x the rest): the benchmark's arms with at most 12 donors
+  per side are filtered identically, its half-the-donors arms with 14 or more were run with the older rule.
 - **Scores per fit.** Null: share of genes at p < 0.05 and < 0.01, and whether any gene passes BH FDR 0.05.
   Truth: true false discovery proportion (FDP) and true positive rate (TPR) at BH 0.05 and 0.10, AUC of
   spiked vs unspiked genes, and log2 fold change error. Seconds per fit, on one CPU.

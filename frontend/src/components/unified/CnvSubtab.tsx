@@ -15,6 +15,7 @@ import {
   heatmapShapes,
   patternText,
   referenceColumns,
+  ruleText,
   scoreBoxTraces,
 } from "@/lib/cnv";
 import { plotConfig } from "@/lib/plotConfig";
@@ -101,13 +102,13 @@ export function CnvSubtab() {
   if (!dataset || !datasetId) return <div className="text-xs text-slate-400">No dataset loaded.</div>;
 
   const refs = summary?.reference_groups ?? [];
-  const called = (summary?.clusters ?? []).filter((c) => c.called ?? c.high);
+  const called = (summary?.clusters ?? []).filter((c) => c.status === "called");
   const call = summary?.call ?? null;
   const calledCells = called.reduce((n, c) => n + c.n, 0);
   // v0.94: no CNV-high call without tumour context (the user's word, else the metadata)
   const tumour = summary?.tumour ?? null;
   const notCalled = tumour?.tumour === false;
-  const candidates = (summary?.clusters ?? []).filter((c) => c.candidate && !(c.called ?? c.high));
+  const candidates = (summary?.clusters ?? []).filter((c) => c.status === "candidate");
   const candidateCells = candidates.reduce((n, c) => n + c.n, 0);
   const sayTumour = (value: boolean | null) => {
     setSaying(true);
@@ -302,6 +303,7 @@ export function CnvSubtab() {
                         reference cells.
                       </>
                     )}{" "}
+                    {notCalled && <>A cluster that passes is a candidate here: nothing is called without a tumour.{" "}</>}
                     A chromosome is called gained or lost when its mean value in the cluster is clearly away from 0.
                   </>}
                 >
@@ -327,23 +329,23 @@ export function CnvSubtab() {
                   </thead>
                   <tbody>
                     {summary.clusters.map((c) => (
-                      <tr key={c.cluster} className={`border-b border-slate-50 ${(c.called ?? c.high) ? "bg-red-50" : ""}`}>
+                      <tr key={c.cluster} className={`border-b border-slate-50 ${c.status === "called" ? "bg-red-50" : ""}`}>
                         <td className="whitespace-nowrap px-2 py-1 font-medium text-slate-800">
                           {c.cluster}
-                          {(c.called ?? c.high) && (
+                          {c.status === "called" && (
                             <span
                               className="ml-1 rounded bg-red-100 px-1 text-[10px] text-red-700"
-                              title={c.high ? `At least ${summary.defaults.high_ratio}x the reference` : `Above the reference's own clusters (${call?.floor ?? ""}x) with a chromosome change, under ${summary.defaults.high_ratio}x`}
+                              title={ruleText(c.rule, summary.defaults.high_ratio, call?.floor)}
                             >
                               {call ? "CNV-high" : "high"}
                             </span>
                           )}
-                          {notCalled && c.candidate && !(c.called ?? c.high) && (
+                          {c.status === "candidate" && (
                             <span
                               className="ml-1 rounded bg-slate-100 px-1 text-[10px] text-slate-600"
-                              title="Passes the CNV-high rule, but nothing is called without a tumour"
+                              title={`A candidate, not a call: nothing is called without a tumour. ${ruleText(c.rule, summary.defaults.high_ratio, call?.floor)}`}
                             >
-                              not called
+                              candidate
                             </span>
                           )}
                         </td>
@@ -361,7 +363,7 @@ export function CnvSubtab() {
               <Caption n={{ value: summary.clusters.length, unit: "CNV clusters" }}>
                 {notCalled
                   ? candidates.length > 0
-                    ? `${candidates.length} cluster${candidates.length === 1 ? "" : "s"} (${candidateCells.toLocaleString()} cells) pass the CNV-high rule, but nothing is called: see below.`
+                    ? `${candidates.length} candidate cluster${candidates.length === 1 ? "" : "s"} (${candidateCells.toLocaleString()} cells) pass${candidates.length === 1 ? "es" : ""} the CNV-high rule; none is called without a tumour: see below.`
                     : "No cluster passes the CNV-high rule, and nothing is called without a tumour."
                   : called.length === 0
                   ? "No cluster scores well above the reference: no clear sign of malignant cells."

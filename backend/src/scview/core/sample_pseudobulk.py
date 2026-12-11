@@ -19,7 +19,13 @@ Both show when each sample is one profile, as bulk RNA-seq QC looks at them:
    sex inferred from expression) against each of the first PCs: one-way ANOVA
    for a categorical one (R^2 = eta squared; Kruskal-Wallis p alongside) and
    Spearman for a numeric one (R^2 = rho^2). A PC's driver is its covariate
-   with the highest R^2 at p < 0.05.
+   with the smallest p below 0.05, not the highest R^2: eta squared rises with
+   the number of levels whatever the column holds (46 levels over 143 profiles
+   reach 0.32 by chance), and the F-test's p allows for them (``r2_adj`` is the
+   R^2 adjusted the same way, and breaks ties). A categorical covariate with a
+   level for every second profile or more is an id (``ID_LIKE_SHARE``): tested
+   and shown, never the driver. ``also`` lists up to two more covariates nearly
+   as good as the driver.
 4. **Outliers.** A distance on the first ``OUTLIER_PCS`` PCs: each score minus
    the median of its condition's profiles (so the condition difference itself is
    not "outlying"), then in SDs of the *other* profiles (leave one out, so an
@@ -54,6 +60,13 @@ OUTLIER_QUANTILE = 0.999
 P_DRIVER = 0.05
 MIN_RESIDUAL_DF = 2  # profiles minus levels: fewer and a categorical covariate is not tested
 MAX_LEVELS = 50  # a categorical covariate with more values is an id, not a covariate
+# A categorical covariate with this many levels per profile or more (one for every second
+# profile) is nearly an id: any PC "follows" it. Never a driver (QA round 13: a 46-level
+# ontology id named as what PC1 follows, over the 3 sites). The sample column of
+# sample x condition profiles is the pairing, not an id: it stays.
+ID_LIKE_SHARE = 0.5
+ALSO_SHARE = 0.8  # a covariate with this share of the driver's adjusted R^2 is named beside it
+MAX_ALSO = 2
 SHARE_CONSTANT = 0.9  # a profile's cells must agree this much on a column's value
 N_LOADINGS = 6  # top genes each way for PC1 / PC2
 
@@ -73,6 +86,12 @@ def default_celltype_column(obs: pd.DataFrame) -> str | None:
                 and 2 <= obs[col].nunique(dropna=True) <= 100):
             return name
     return None
+
+
+def default_sample_column(adata) -> tuple[str | None, str | None]:
+    """(column, why) for the samples when none is named: ``qc_groups.sample_grouping``
+    with as many samples as there can be profiles, not the 50 of the QC violins."""
+    return qc_groups.sample_grouping(adata, max_groups=MAX_PROFILES)
 
 
 def _crossed(obs: pd.DataFrame, sample: str, cond: str) -> bool:
@@ -160,8 +179,17 @@ def _merge_duplicates(covs: dict[str, dict], prefer: str | None) -> dict[str, di
     return {n: out[n] for n in covs if n in out}  # back in the columns' own order
 
 
+def _adjusted(r2: float, n: int, df_model: int) -> float | None:
+    """R^2 adjusted for the model's degrees of freedom (levels - 1, or 1 for a number):
+    what is left once the share any column of that many levels reaches by chance is taken
+    off. None without residual degrees of freedom."""
+    resid = n - df_model - 1
+    return round(1.0 - (1.0 - r2) * (n - 1) / resid, 4) if resid > 0 else None
+
+
 def _association(scores: np.ndarray, cov: dict) -> list[dict]:
-    """R^2 and p of one covariate against each PC's scores."""
+    """R^2 (and R^2 adjusted for the levels, ``r2_adj``) and p of one covariate against
+    each PC's scores."""
     out = []
     values = cov["values"]
     for j in range(scores.shape[1]):
@@ -174,6 +202,7 @@ def _association(scores: np.ndarray, cov: dict) -> list[dict]:
                 continue
             rho, p = stats.spearmanr(x[ok], y[ok])
             out.append({"pc": j + 1, "r2": round(float(rho) ** 2, 4), "p": float(p),
+                        "r2_adj": _adjusted(float(rho) ** 2, int(ok.sum()), 1),
                         "rho": round(float(rho), 4), "p_rank": None})
             continue
         lab = np.asarray(values, dtype=object)
@@ -191,8 +220,35 @@ def _association(scores: np.ndarray, cov: dict) -> list[dict]:
         except ValueError:  # all values identical
             p_rank = None
         out.append({"pc": j + 1, "r2": round(r2, 4), "p": p if np.isfinite(p) else None,
-                    "p_rank": p_rank})
+                    "r2_adj": _adjusted(r2, len(y), len(groups) - 1), "p_rank": p_rank})
     return out
+
+
+def _id_like(cov: dict, k: int) -> bool:
+    """A categorical covariate with a level for every second profile or more."""
+    return cov["kind"] == "categorical" and len(set(cov["values"])) >= ID_LIKE_SHARE * k
+
+
+def _driver(association: list[dict], j: int) -> dict | None:
+    """PC ``j``'s driver: of the covariates with p < ``P_DRIVER`` that are not id-like, the
+    one with the smallest p (ties: the higher adjusted R^2). ``also``: up to ``MAX_ALSO``
+    more, in that order, whose adjusted R^2 is at least ``ALSO_SHARE`` of the driver's."""
+    ranked = []
+    for a in association:
+        t = a["pcs"][j]
+        if a.get("id_like") or t["r2"] is None or t["p"] is None or not t["p"] < P_DRIVER:
+            continue
+        adj = t["r2_adj"] if t.get("r2_adj") is not None else t["r2"]
+        ranked.append((t["p"], -adj, a["covariate"], t))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda r: r[:3])
+    _p, neg_adj, name, t = ranked[0]
+    best = {"covariate": name, "r2": t["r2"], "r2_adj": t.get("r2_adj"), "p": t["p"], "also": []}
+    for _p2, neg2, name2, t2 in ranked[1:]:
+        if len(best["also"]) < MAX_ALSO and -neg2 >= ALSO_SHARE * -neg_adj:
+            best["also"].append({"covariate": name2, "r2": t2["r2"], "r2_adj": t2.get("r2_adj"), "p": t2["p"]})
+    return best
 
 
 def _outliers(scores: np.ndarray, split: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, str]:
@@ -230,7 +286,7 @@ def pseudobulk_qc(adata, sample_column: str | None = None, split_by: str | None 
                   sex_calls: dict[str, str] | None = None) -> dict:
     """PCA of the samples' pseudobulk profiles, PC-covariate association and outliers.
 
-    ``sample_column`` None detects the samples (``qc_groups.sample_grouping``);
+    ``sample_column`` None detects the samples (``default_sample_column``);
     ``split_by`` None picks a condition the samples cross ("" = none);
     ``celltype`` limits the profiles to that value of ``celltype_column``;
     ``sex_calls`` maps sample -> inferred sex (core/sex_check.py), a covariate.
@@ -241,7 +297,7 @@ def pseudobulk_qc(adata, sample_column: str | None = None, split_by: str | None 
             raise SampleQcError(f"Column '{col}' not found.")
     reason = "requested" if sample_column else None
     if not sample_column:
-        sample_column, reason = qc_groups.sample_grouping(adata)
+        sample_column, reason = default_sample_column(adata)
     ct_col = celltype_column or default_celltype_column(obs) or cluster_qc.default_grouping(adata)
     out: dict = {
         "sample_column": sample_column, "reason": reason, "split_by": None,
@@ -387,17 +443,13 @@ def pseudobulk_qc(adata, sample_column: str | None = None, split_by: str | None 
         association.append({
             "covariate": name, "kind": cov["kind"], "same_as": cov.get("same_as", []),
             "test": "Spearman" if cov["kind"] == "numeric" else "ANOVA (Kruskal-Wallis p_rank)",
+            # Nearly a value per profile (not the samples of sample x condition profiles, the pairing).
+            "id_like": _id_like(cov, k) and name != sample_column,
             "pcs": tests,
         })
     out["covariates"], out["association"] = covariates, association
     for j in range(min(2, n_pcs)):
-        best = None
-        for a in association:
-            t = a["pcs"][j]
-            if t["r2"] is not None and t["p"] is not None and t["p"] < P_DRIVER:
-                if best is None or t["r2"] > best["r2"]:
-                    best = {"covariate": a["covariate"], "r2": t["r2"], "p": t["p"]}
-        out["drivers"][f"PC{j + 1}"] = best
+        out["drivers"][f"PC{j + 1}"] = _driver(association, j)
 
     out["profiles"] = [
         {"id": str(labels[i]), "sample": lab_s[n], "split": lab_c[n], "n_cells": int(n_cells[i]),

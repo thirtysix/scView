@@ -133,7 +133,8 @@ def _rows_at(M, pos: np.ndarray) -> sp.csr_matrix:
 def _open_lazily(path: str) -> ad.AnnData:
     """``path`` with X and .raw's X left on disk: reading counts for a joint embedding or
     a mapping needs one matrix, not all of them. ``.file.close()`` it when done."""
-    return ad.read_h5ad(path, backed="r")
+    from scview.core import uns_left_out  # large unused uns entries are not read
+    return uns_left_out.read_h5ad(path, backed="r")
 
 
 @dataclass

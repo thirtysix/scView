@@ -22,7 +22,7 @@ from scview.core import (
     protein, request_pins, scaling, spatial,
 )
 from scview.core import gene_store as gene_store_mod
-from scview.core import uns_history
+from scview.core import uns_history, uns_left_out
 from scview.core.ora_background import resolve_markers_key
 from scview.core.species import detect_species
 from scview.core.uns_keys import markers_column, plain_params, repair_slash_keys
@@ -489,14 +489,15 @@ class AnnDataAdaptor:
             large = large_mode.file_is_large(self.h5ad_path)
             # Backed mode for very large files (BACKED_MIN_BYTES, 2 GiB by default)
             if large or self.force_backed or opens_backed(file_size):
-                adata = ad.read_h5ad(self.h5ad_path, backed="r")
+                # Large uns entries scView has no use for are not read (core/uns_left_out.py).
+                adata = uns_left_out.read_h5ad(self.h5ad_path, backed="r")
                 if large:
                     large_mode.guard_backed(adata, self._large.lock)
                     self._large.serve(adata, weakref.ref(self))
                 logger.info("Loaded in backed mode (%d bytes%s)", file_size,
                             ", large dataset" if large else "")
             else:
-                adata = ad.read_h5ad(self.h5ad_path)
+                adata = uns_left_out.read_h5ad(self.h5ad_path)
                 logger.info("Loaded in memory (%d bytes)", file_size)
             if repair_slash_keys(adata.uns):
                 logger.info("Re-keyed cached results saved under '/' keys")
@@ -947,6 +948,12 @@ class AnnDataAdaptor:
                 "mode": rec["mode"], "isotypes": rec["isotypes"], "n_droplets": rec["n_droplets"],
                 "denoise": rec["denoise"], "method": rec["method"]},
         }
+
+    def uns_left_out(self) -> dict | None:
+        """The large uns entries of the file that scView does not read, with their sizes
+        and the sentence that says so (``core/uns_left_out.py``); None when there are none.
+        A large dataset is edited in place: its file keeps them on disk, and the note says so."""
+        return uns_left_out.summary(self.adata, in_place=self.is_large)
 
     def _raw_holds_counts(self) -> bool:
         from scview.core.pipeline import looks_like_counts

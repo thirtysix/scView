@@ -21,6 +21,7 @@ function fmtTime(iso?: string | null): string {
  */
 export function RecipeViewer({ datasetId }: { datasetId: string }) {
   const [steps, setSteps] = useState<RecipeStep[] | null>(null);
+  const [leftOut, setLeftOut] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<RecipeFile | null>(null);
@@ -30,9 +31,14 @@ export function RecipeViewer({ datasetId }: { datasetId: string }) {
   useEffect(() => {
     let live = true;
     setSteps(null);
+    setLeftOut(null);
     setError(null);
     getRecipe(datasetId)
-      .then((r) => live && setSteps(r.recipe))
+      .then((r) => {
+        if (!live) return;
+        setSteps(r.recipe);
+        setLeftOut(r.left_out?.note ?? null);
+      })
       .catch((e) => live && setError(e instanceof Error ? e.message : "Could not load the recipe."));
     return () => {
       live = false;
@@ -108,6 +114,13 @@ export function RecipeViewer({ datasetId }: { datasetId: string }) {
         <div role="alert" className="mt-2 rounded-lg bg-red-50 p-2 text-xs text-red-700">
           {downloadError}
         </div>
+      )}
+
+      {leftOut && (
+        // Not a step: large uns entries of the file that scView does not read (core/uns_left_out.py)
+        <p className="mt-3 rounded-lg bg-slate-50 p-2 text-xs text-slate-600" data-testid="uns-left-out">
+          {leftOut}
+        </p>
       )}
 
       {steps.length === 0 ? (

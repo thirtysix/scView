@@ -207,9 +207,12 @@ async def test_pseudotime_off_lineage_names_the_subset_call(client, dataset_mana
     did = _register(dataset_manager, _two_lineages(), "mlin")
     r = await _call("pseudotime", {"dataset_id": did, "root_column": "grp", "root_value": "P1"})
     assert any("not on a path" in w for w in r["warnings"])
-    assert r["subset"] == {"call": "subset_dataset", "dataset_id": did, "column": "grp",
-                           "values": ["P1", "P2", "P3"],
-                           "then": "run_pipeline on the new id, then pseudotime there from the same root"}
+    subset = r["subset"]
+    assert {k: subset[k] for k in ("call", "dataset_id", "column", "values", "then")} == {
+        "call": "subset_dataset", "dataset_id": did, "column": "grp", "values": ["P1", "P2", "P3"],
+        "then": "run_pipeline on the new id, then pseudotime there from the same root"}
+    # The subset says what it is without: the user may be following the process to one of those
+    assert subset["leaves_out"] == ["Q"] and "not linked to the root" in subset["note"]
     chk = r["lineage_check"]
     assert chk["column"] == "grp" and chk["n_on_lineage"] == 3 and chk["min_share"] == 0.01
     assert chk["off_lineage"][0]["group"] == "Q" and chk["off_lineage"][0]["widest_share"] < 0.01
@@ -217,6 +220,23 @@ async def test_pseudotime_off_lineage_names_the_subset_call(client, dataset_mana
     # From inside the lineage the block says how close it came, with nothing off
     r = await _call("pseudotime", {"dataset_id": did, "root_column": "grp", "root_value": "P2"})
     assert r["lineage_check"]["weakest_on_lineage"]["group"] in {"P1", "P3"}
+
+
+async def test_pseudotime_told_its_target_says_when_the_root_does_not_reach_it(client, dataset_manager):
+    from tests.test_trajectory_paga import _two_lineages
+
+    did = _register(dataset_manager, _two_lineages(), "mtar")
+    root = {"dataset_id": did, "root_column": "grp", "root_value": "P1"}
+    r = await _call("pseudotime", {**root, "target_value": "Q"})
+    assert r["target"]["reachable"] == "no" and r["target"]["off_groups"] == [{"group": "Q", "n_cells": 120}]
+    assert "subset" not in r  # no dataset of the lineage is offered: it would be without the target
+    assert any(w.startswith("The target (grp = 'Q', 120 cells) is not on a path from the root") for w in r["warnings"])
+    r = await _call("pseudotime", {**root, "target_column": "grp", "target_value": "P3"})
+    assert r["target"]["reachable"] == "yes" and r["subset"]["leaves_out"] == ["Q"]
+    text = await _call("pseudotime", {**root, "target_value": "Qq"}, error=True)
+    assert "'Qq' is not a value of 'grp'" in text
+    text = await _call("pseudotime", {"dataset_id": did, "target_value": "Q"}, error=True)
+    assert "root" in text
 
 
 def test_every_paga_node_gets_a_name_clear_of_the_others():
