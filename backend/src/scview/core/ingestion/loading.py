@@ -138,7 +138,8 @@ def _load_tenx_h5(unit: IngestUnit, options: dict) -> ad.AnnData:
 
 
 def _load_anndata(unit: IngestUnit, options: dict) -> ad.AnnData:
-    return sc.read_h5ad(_single(unit))
+    from scview.core import uns_left_out  # large unused uns entries are not read
+    return uns_left_out.read_h5ad(_single(unit))
 
 
 def _load_h5mu(unit: IngestUnit, options: dict) -> ad.AnnData:

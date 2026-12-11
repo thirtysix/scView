@@ -343,7 +343,8 @@ def _preparer(dm: DatasetManager, dataset_id: str, reference_id: str, paths: lis
         if cached is not None and not getattr(cached.adata, "isbacked", False):
             ref = cached.adata
         else:
-            ref = ad.read_h5ad(paths[0])  # read directly: opening it in the cache could close this one
+            from scview.core import uns_left_out  # large unused uns entries are not read
+            ref = uns_left_out.read_h5ad(paths[0])  # read directly: opening it in the cache could close this one
         return sd.prepare(ref, spots, **kw)
     return prepare
 

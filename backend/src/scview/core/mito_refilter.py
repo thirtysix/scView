@@ -477,7 +477,8 @@ def prepare(dm, dataset_id: str, adaptor, column: str | None, mito_mode: str = "
     cur = adaptor.adata
     steps, params, skipped = plan_params(cur)
     reset = "reset_to_counts" in {h.get("step") for h in provenance.read_provenance(cur).get("history", [])}
-    orig = ad.read_h5ad(src)
+    from scview.core import uns_left_out  # large unused uns entries are not read
+    orig = uns_left_out.read_h5ad(src)
     orig.obs_names = orig.obs_names.astype(str)
     if not cur.obs_names.isin(orig.obs_names).all():
         raise RefilterError("Some of this dataset's cells are not in its original upload, so it can't be "

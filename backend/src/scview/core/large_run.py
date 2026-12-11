@@ -621,7 +621,8 @@ def _legacy_doublet_plan(path: Path, params):
     from scview.core import preflight
 
     try:
-        a = ad.read_h5ad(str(path), backed="r")
+        from scview.core import uns_left_out  # large unused uns entries are not read
+        a = uns_left_out.read_h5ad(str(path), backed="r")
     except Exception as e:  # noqa: BLE001 — an estimate never fails a request
         logger.debug("doublet plan of %s: %s", path.name, e)
         return None
@@ -761,7 +762,8 @@ class LargeRun:
         reads (``X``, ``raw/X``, ``obs`` as a group) do not exist in the old one. Such files
         date from before 2020 and are small, so it is read whole."""
         target = self.stage() / "input.h5ad"
-        ad.read_h5ad(str(self.path)).write_h5ad(target)
+        from scview.core import uns_left_out  # large unused uns entries are not read
+        uns_left_out.read_h5ad(str(self.path)).write_h5ad(target)
         logger.info("%s is in the anndata < 0.7 layout: rewrote it for the run", self.path.name)
         return target
 

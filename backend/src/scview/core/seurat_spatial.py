@@ -211,7 +211,6 @@ def complete_converted(path: str | Path) -> bool:
     array grid (VisiumV2): the grid recovered (``visium_grid``) and written back, so it
     opens as Visium spots. A file that is not one is never read whole. Returns whether
     it was changed."""
-    import anndata as ad
     import h5py
 
     path = Path(path)
@@ -225,7 +224,8 @@ def complete_converted(path: str | Path) -> bool:
                 return False
     except OSError:
         return False
-    adata = ad.read_h5ad(path)
+    from scview.core import uns_left_out  # large unused uns entries are not read
+    adata = uns_left_out.read_h5ad(path)
     lib_col = adata.obs.get(spatial.LIBRARY_COLUMN)
     if lib_col is None:
         return False

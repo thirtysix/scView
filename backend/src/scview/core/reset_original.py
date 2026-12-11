@@ -104,7 +104,8 @@ def load(dm, dataset_id: str, adaptor) -> ad.AnnData:
     ``reset_to_counts`` step records (cells before and as uploaded)."""
     src = source(dm, dataset_id)
     cur = adaptor.adata
-    orig = ad.read_h5ad(src)
+    from scview.core import uns_left_out  # large unused uns entries are not read
+    orig = uns_left_out.read_h5ad(src)
     orig.obs_names = orig.obs_names.astype(str)
     carried = carry_columns(cur, orig)
     hit = cur.obs_names.astype(str).get_indexer(orig.obs_names) >= 0

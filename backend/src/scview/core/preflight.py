@@ -325,7 +325,11 @@ def _read_h5ad(path: Path) -> Header:
         for key in f.get("varm", {}):
             h.varm_bytes += _h5_bytes(f["varm"][key])
         if "uns" in f:
-            h.uns_bytes = _h5_bytes(f["uns"])
+            from scview.core import uns_left_out
+
+            # Not the large entries scView does not read (no size on disk asked: a remote header).
+            h.uns_bytes = max(0, _h5_bytes(f["uns"]) - sum(
+                e["memory_bytes"] for e in uns_left_out.plan(f, stored=False)))
             from scview.core.large_layout import KEY as LARGE_KEY
 
             h.large = LARGE_KEY in f["uns"]
@@ -3035,7 +3039,8 @@ def _file_doublet_plan(path, params=None) -> DoubletPlan | None:
             if unit is not None and (_s(unit[()]) in ("spot", "bin") or (tech is not None and _s(tech[()]) == "visium_hd")):
                 return DoubletPlan([])  # the step is skipped
         if legacy:
-            backed = ad.read_h5ad(path, backed="r")
+            from scview.core import uns_left_out  # large unused uns entries are not read
+            backed = uns_left_out.read_h5ad(path, backed="r")
             obs = backed.obs.copy()
             backed.file.close()
         ch = doublets.channels(ad.AnnData(obs=obs), _p(params, "doublet_channel_key", "") or None)
