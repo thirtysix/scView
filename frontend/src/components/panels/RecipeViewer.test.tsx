@@ -41,7 +41,7 @@ describe("RecipeViewer", () => {
     const note =
       "scView does not read 1 entry of this file's uns (4.0 GB in memory) that it has no use for: " +
       "neighbors/rp_forest (4.0 GB, group of 4 entries). The original upload still holds it; " +
-      "scView's working copy and the files it exports do not hold them.";
+      "the working copy scView saves, and an .h5ad exported from that copy, do not.";
     prov.getRecipe.mockResolvedValue({
       source: {}, recipe: [],
       left_out: { entries: [{ name: "neighbors/rp_forest", kind: "group of 4 entries", shape: null,

@@ -216,6 +216,35 @@ def test_a_read_without_the_matrices_reads_none_of_them_either(source):
         assert set(uns_left_out.read_uns(f)) == KEPT | {uns_left_out.RECORD_KEY}
 
 
+def test_a_path_spelled_another_way_is_the_same_file(source, tmp_path, monkeypatch):
+    """anndata opens the path its own way: "./x.h5ad" and a link must skip the same entries."""
+    monkeypatch.chdir(source.parent)
+    assert set(uns_left_out.read_h5ad(f"./{source.name}", backed="r").uns) == KEPT | {uns_left_out.RECORD_KEY}
+    link = tmp_path / "link.h5ad"
+    link.symlink_to(source)
+    adata = uns_left_out.read_h5ad(link)
+    assert set(adata.uns) == KEPT | {uns_left_out.RECORD_KEY}
+
+
+def test_the_record_names_only_what_was_not_read(source, monkeypatch):
+    """Were anndata to read an entry after all, the record (what the user is told, what a
+    save drops) must not name it."""
+    monkeypatch.setattr(uns_left_out, "_wrap", lambda func: func)
+    monkeypatch.setattr(uns_left_out, "_installed", True)
+    monkeypatch.setattr(uns_left_out, "_install", lambda: None)
+    import anndata as ad
+    from anndata._io.specs.registry import _REGISTRY
+
+    plain = {k: getattr(f, "__wrapped__", f) for k, f in _REGISTRY.read.items()
+             if getattr(f, "_scview_uns_left_out", False)}
+    for key, func in plain.items():
+        monkeypatch.setitem(_REGISTRY.read, key, func)
+    adata = uns_left_out.read_h5ad(source)
+    assert "antibody_X" in adata.uns and uns_left_out.RECORD_KEY not in adata.uns
+    assert uns_left_out.summary(adata) is None and uns_left_out.dropped(source, adata) == []
+    assert set(adata.uns) == set(ad.read_h5ad(source).uns)
+
+
 def test_with_the_rule_off_everything_is_read(source, monkeypatch):
     monkeypatch.setattr(uns_left_out, "MIN_BYTES", 0)
     a = uns_left_out.read_h5ad(source, backed="r")
@@ -392,7 +421,7 @@ def test_kept_in_the_working_copy_when_the_drop_is_off(source, tmp_path, monkeyp
     out = tmp_path / "derived.h5ad"
     obs_writes.write_derived(a, str(out), source_path=str(source), uns_before=before)
     assert _uns_names(out) == _uns_names(source)
-    assert "they stay in scView's copy of the file" in uns_left_out.summary(a)["note"]
+    assert "scView's working copy keeps them on disk" in uns_left_out.summary(a)["note"]
 
 
 def test_an_entry_held_in_memory_is_not_dropped_by_a_save(source):

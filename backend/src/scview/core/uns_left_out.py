@@ -33,6 +33,7 @@ when it makes the object, and that is the dataset's graph.
 from __future__ import annotations
 
 import contextvars
+import functools
 import json
 import logging
 import os
@@ -246,12 +247,18 @@ class _Without(dict):
         self.file = group.file
 
 
+@functools.lru_cache(maxsize=64)
+def _same_file(name: str) -> str:
+    """One spelling per file ("./a.h5ad", a link): anndata opens the path its own way."""
+    return os.path.realpath(name)
+
+
 def _wrap(func):
     def read(elem, *args, **kwargs):
         active = _skip.get()
         if active is not None:
             name = getattr(elem, "name", None)
-            if isinstance(name, str) and hasattr(elem, "keys") and elem.file.filename == active[0]:
+            if isinstance(name, str) and hasattr(elem, "keys") and _same_file(elem.file.filename) == active[0]:
                 prefix = name.rstrip("/") + "/"
                 if any(p.startswith(prefix) and "/" not in p[len(prefix):] for p in active[1]):
                     elem = _Without(elem, active[1])
@@ -303,7 +310,7 @@ def read_h5ad(path, backed=None, **kwargs):
     if not entries:
         return ad.read_h5ad(path, backed=backed, **kwargs)
     _install()
-    token = _skip.set((str(path), frozenset(e["h5"] for e in entries)))
+    token = _skip.set((_same_file(str(path)), frozenset(e["h5"] for e in entries)))
     try:
         adata = ad.read_h5ad(path, backed=backed, **kwargs)
     finally:
@@ -329,7 +336,7 @@ def read_uns(f) -> dict[str, Any]:
     if not entries:
         return read_elem(f["uns"])
     _install()
-    token = _skip.set((f.filename, frozenset(e["h5"] for e in entries)))
+    token = _skip.set((_same_file(f.filename), frozenset(e["h5"] for e in entries)))
     try:
         uns = read_elem(f["uns"])
     finally:
@@ -358,11 +365,14 @@ def _load(raw: Any) -> list[dict[str, Any]]:
 
 def _record(uns, new: list[dict[str, Any]]) -> None:
     """Set ``uns[RECORD_KEY]``: what an earlier save recorded (the file's own record), and
-    what this read left out."""
+    what this read left out (only what ``uns`` truly does not hold: the record is what the
+    user is told and what a save drops)."""
     kept = {tuple(e["path"]): e for e in _load(uns.get(RECORD_KEY))}
     for e in new:
-        kept[tuple(e["path"])] = {k: v for k, v in e.items() if k != "h5"}
-    uns[RECORD_KEY] = json.dumps({"version": 1, "min_bytes": MIN_BYTES, "entries": list(kept.values())})
+        if not _held(uns, e["path"]):
+            kept[tuple(e["path"])] = {k: v for k, v in e.items() if k != "h5"}
+    if kept:
+        uns[RECORD_KEY] = json.dumps({"version": 1, "min_bytes": MIN_BYTES, "entries": list(kept.values())})
 
 
 def entries(adata) -> list[dict[str, Any]]:
@@ -408,12 +418,12 @@ def note(found: list[Mapping[str, Any]]) -> str | None:
         return None
     n = len(found)
     total = sum(int(e.get("memory_bytes") or 0) for e in found)
-    kept = ("scView's working copy and the files it exports do not hold them" if DROP_FROM_WORKING_COPY
-            else "they stay in scView's copy of the file")
+    them = "it" if n == 1 else "them"
+    kept = ("the working copy scView saves, and an .h5ad exported from that copy, do not"
+            if DROP_FROM_WORKING_COPY else f"scView's working copy keeps {them} on disk")
     return (f"scView does not read {n} entr{'y' if n == 1 else 'ies'} of this file's uns "
             f"({size_text(total)} in memory) that it has no use for: "
-            f"{'; '.join(describe(e) for e in found)}. The original upload still holds "
-            f"{'it' if n == 1 else 'them'}; {kept}.")
+            f"{'; '.join(describe(e) for e in found)}. The original upload still holds {them}; {kept}.")
 
 
 def summary(adata) -> dict[str, Any] | None:
