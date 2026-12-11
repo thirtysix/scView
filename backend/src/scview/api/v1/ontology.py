@@ -141,7 +141,8 @@ async def label_ontology_matches(
 ):
     """Each label of ``column`` with its strict Cell Ontology match (``cell_ontology.
     map_column``: same name, exact synonym or the same once case, plurals, '+' and
-    hyphens are set aside; else none). For a column the LLM annotator wrote, the id the
+    hyphens are set aside, or the noun for the term's cells ("Microglia" = microglial cell);
+    else none). For a column the LLM annotator wrote, the id the
     model gave is used when it agrees with the label. Nothing is stored; the terms the
     user confirms are ``/ontology/terms``."""
     adaptor = await _adaptor(dm, dataset_id)

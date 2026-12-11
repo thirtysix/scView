@@ -16,7 +16,8 @@ labelling brings its term back; only present labels are reported.
 
 ``match_label`` is the strict matcher: the same name, the same exact synonym, or the
 same once case, plurals, "+"/"positive", hyphens and a trailing "cell(s)" are set
-aside. Nothing nearer than that: a wrong id is worse than none. A few names mean
+aside, or the noun for the term's cells ("Microglia" = "microglial cell", ``noun_forms``).
+Nothing nearer than that: a wrong id is worse than none. A few names mean
 another term in single-cell work than the CL synonym they match ("DC2" is cDC2, not
 CL's legacy pDC synonym): ``_MISREAD`` match nothing, ``_SINGLE_CELL`` their meant
 term only. The LLM annotator keeps the id the model gave each label in
@@ -366,6 +367,7 @@ HOW_STRICT_TEXT = {
     "exact_name": "same name",
     "exact_synonym": "same exact synonym",
     "normalised": "same name or exact synonym, case, plurals, '+' and hyphens aside",
+    "collective": "the noun for the term's cells: a Latin plural, or the noun its '... cell' adjective comes from",
     "single_cell": "what single-cell references mean by this name (CL lists it under another term)",
     "none": "no term",
 }
@@ -399,12 +401,43 @@ def strict_key(text: str) -> tuple[str, ...]:
     return tuple(words)
 
 
+# The noun for a term's cells (v0.99, how "collective"). CL names many types "<adjective> cell"
+# and labels use the noun: "Microglia" (microglial cell; CL lists "microglia" only as a RELATED
+# synonym), "Radial glia", "Retinal pigment epithelium", "Spermatogonia". Two regular forms, on
+# the label's last word only, tried when the four tables above give nothing:
+# - a Latin plural, -a for -um: "spermatogonia" = "spermatogonium", "ova" = "ovum";
+# - the noun of the adjective, -a or -um for -al, and only before a final "cell": "glia" /
+#   "glial cell", "stroma" / "stromal cell", "epithelium" or "epithelia" / "epithelial cell".
+# CL writes its own exact synonyms this way (blastema, decidua, syncytium). Checked on the pinned
+# release and the label sets of PanglaoDB, CellMarker 3.0, ACT and the annotation benchmark
+# (research/v099/low/notes.md): 14 labels gain a term, every one the right term; none changes.
+# Left out: "+al" on a bare stem ("Notochord"; it would also read "Gli" as glial cell) and every
+# "-ic" form (no label gains a term, and "dendrite" is not a dendritic cell).
+NOUN_MIN_LETTERS = 4
+_CELL_END = re.compile(r"\bcells?\s*$", re.I)
+
+
+def noun_forms(key: tuple[str, ...]) -> list[tuple[tuple[str, ...], bool]]:
+    """The keys a label's ``strict_key`` may also stand for, each with whether the term's own
+    words must end in "cell" (the adjective forms): see the note above."""
+    if not key or len(key[-1]) < NOUN_MIN_LETTERS:
+        return []
+    head, w = key[:-1], key[-1]
+    if w.endswith("a"):
+        return [((*head, w[:-1] + "um"), False), ((*head, w + "l"), True)]
+    if w.endswith("um"):
+        return [((*head, w[:-2] + "al"), True)]
+    return []
+
+
 @dataclass
 class _Strict:
     name: dict[str, set[str]]
     synonym: dict[str, set[str]]
     name_key: dict[tuple, set[str]]
     synonym_key: dict[tuple, set[str]]
+    cell_name_key: dict[tuple, set[str]] = field(default_factory=dict)  # names ending in "cell" only
+    cell_synonym_key: dict[tuple, set[str]] = field(default_factory=dict)
 
 
 _strict_lock = threading.Lock()
@@ -421,10 +454,14 @@ def _strict(index: Index) -> _Strict:
                 for cid, t in index.terms.items():
                     st.name.setdefault(t.name, set()).add(cid)
                     st.name_key.setdefault(strict_key(t.name), set()).add(cid)
+                    if _CELL_END.search(t.name):
+                        st.cell_name_key.setdefault(strict_key(t.name), set()).add(cid)
                     for s, scope in t.synonyms:
                         if scope == "EXACT":
                             st.synonym.setdefault(s, set()).add(cid)
                             st.synonym_key.setdefault(strict_key(s), set()).add(cid)
+                            if _CELL_END.search(s):
+                                st.cell_synonym_key.setdefault(strict_key(s), set()).add(cid)
                 index._strict_tables = st
     return st
 
@@ -449,13 +486,20 @@ def _strict_match(index: Index, label: str) -> tuple[str | None, str]:
             return next(iter(ids)), how
         if ids:  # two terms share it: none rather than a guess
             return None, "none"
+    for key, cell_only in noun_forms(k):
+        for table in ((st.cell_name_key, st.cell_synonym_key) if cell_only else (st.name_key, st.synonym_key)):
+            ids = table.get(key, set())
+            if len(ids) == 1:
+                return next(iter(ids)), "collective"
+            if ids:
+                return None, "none"
     return None, "none"
 
 
 def agrees(index: Index, label: str, cid: str | None) -> str | None:
     """How ``label`` names term ``cid`` (exact_name | exact_synonym | normalised |
-    single_cell), or None when there is no such term or its name and exact synonyms are
-    other words. A ``_SINGLE_CELL`` name agrees with its meant term only."""
+    collective | single_cell), or None when there is no such term or its name and exact
+    synonyms are other words. A ``_SINGLE_CELL`` name agrees with its meant term only."""
     t = index.terms.get(clean_id(cid) or "") if isinstance(cid, str) else None
     label = str(label).strip()
     if t is None or _no_type(label):
@@ -471,6 +515,9 @@ def agrees(index: Index, label: str, cid: str | None) -> str | None:
     k = strict_key(label)
     if k == strict_key(t.name) or any(k == strict_key(s) for s in syns):
         return "normalised"
+    for key, cell_only in noun_forms(k):
+        if any(key == strict_key(s) and (not cell_only or _CELL_END.search(s)) for s in (t.name, *syns)):
+            return "collective"
     return None
 
 
@@ -491,7 +538,7 @@ def resolve(index: Index, label: str, model_id: str | None = None) -> dict[str, 
 
 def match_label(text: str, index: Index | None = None) -> tuple[str | None, str | None, str]:
     """``(cl_id, cl_name, how)`` for a free-text label; how is exact_name | exact_synonym
-    | normalised | single_cell | none. Without ``index``, the ontology on disk (fetched
+    | normalised | collective | single_cell | none. Without ``index``, the ontology on disk (fetched
     first when missing and allowed)."""
     idx = index or get_index()
     cid, how = _strict_match(idx, text)

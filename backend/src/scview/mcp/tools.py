@@ -1193,7 +1193,8 @@ async def cell_ontology_ids(
 ) -> str:
     """Each label of a column with its Cell Ontology (CL) id by strict name matching only: the
     same name or exact synonym, or the same once case, plurals, '+'/'positive', hyphens and a
-    trailing 'cells' are set aside. Abbreviations ('CD14 Mono', 'Mk') get no id. For a column the
+    trailing 'cells' are set aside, or the noun for the term's cells (how 'collective': 'Microglia'
+    = microglial cell, 'Retinal pigment epithelium'). Abbreviations ('CD14 Mono', 'Mk') get no id. For a column the
     LLM annotator wrote, the id the model gave is kept when it agrees with the label (source
     'model'). The ontology (a pinned CL release) is downloaded on first use."""
     d = await _get(f"{_ds(dataset_id)}/annotation/ontology", column=column)

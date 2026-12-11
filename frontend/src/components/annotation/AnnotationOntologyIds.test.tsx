@@ -27,4 +27,19 @@ describe("AnnotationOntologyIds", () => {
     expect(screen.getByText("DC1").closest("tr")).not.toHaveTextContent("undefined");
     expect(await hoverTip(screen.getByText("Cell Ontology ids"))).toContain("matched to a Cell Ontology (CL) term by name only");
   });
+
+  it("names a noun-form match (Microglia = microglial cell)", async () => {
+    getLabelMatches.mockResolvedValue({
+      column: "cell_type", n_labels: 1, n_matched: 1, annotator: false, version: "cl/releases/2026-06-08/cl-basic.owl",
+      labels: [
+        { label: "Microglia", n_cells: 205, cl_id: "CL:0000129", cl_name: "microglial cell",
+          how: "collective", how_text: "the noun for the term's cells: a Latin plural, or the noun its '... cell' adjective comes from",
+          source: "label", model_cl_id: null, url: "https://www.ebi.ac.uk/ols4/ontologies/cl/classes?obo_id=CL:0000129" },
+      ],
+    });
+    render(<AnnotationOntologyIds datasetId="d2" column="cell_type" />);
+    const row = (await screen.findByText("Microglia")).closest("tr");
+    expect(row).toHaveTextContent("noun form");
+    expect(row).not.toHaveTextContent("undefined");
+  });
 });
