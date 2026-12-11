@@ -240,7 +240,7 @@ def read_light(path: str | Path) -> ad.AnnData:
     pseudotime) on a large dataset, and for the large-dataset run itself."""
     from anndata.io import read_elem
 
-    from scview.core import cnv, protein
+    from scview.core import cnv, protein, uns_left_out
 
     with h5py.File(str(path), "r") as f:
         def get(key, default=None):
@@ -248,7 +248,8 @@ def read_light(path: str | Path) -> ad.AnnData:
 
         light = ad.AnnData(obs=get("obs"), var=get("var"), obsm=get("obsm", {}),
                            obsp=get("obsp", {}), varm=get("varm", {}), varp=get("varp", {}),
-                           uns=get("uns", {}))
+                           # not the large uns entries scView has no use for
+                           uns=uns_left_out.read_uns(f))
     if repair_slash_keys(light.uns):
         logger.info("Re-keyed cached results saved under '/' keys")
     plain_params(light.uns)

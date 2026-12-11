@@ -308,10 +308,40 @@ def read_h5ad(path, backed=None, **kwargs):
         adata = ad.read_h5ad(path, backed=backed, **kwargs)
     finally:
         _skip.reset(token)
-    _record(adata, entries)
+    _record(adata.uns, entries)
+    _log(path, entries)
+    return adata
+
+
+def read_uns(f) -> dict[str, Any]:
+    """``read_elem(f["uns"])`` of an open .h5ad without the planned entries, the record set
+    as ``read_h5ad`` sets it: for the reads that take a file's tables without its matrices
+    (``large_run.read_light``, the streamed ingest). {} for a file with no uns."""
+    from anndata.io import read_elem
+
+    if "uns" not in f:
+        return {}
+    try:
+        entries = plan(f)
+    except Exception as e:  # noqa: BLE001 - as read_h5ad
+        logger.warning("uns of %s not checked for large unused entries: %s", f.filename, e)
+        entries = []
+    if not entries:
+        return read_elem(f["uns"])
+    _install()
+    token = _skip.set((f.filename, frozenset(e["h5"] for e in entries)))
+    try:
+        uns = read_elem(f["uns"])
+    finally:
+        _skip.reset(token)
+    _record(uns, entries)
+    _log(f.filename, entries)
+    return uns
+
+
+def _log(path, entries: list[dict[str, Any]]) -> None:
     logger.info("Not read from uns of %s: %s", Path(str(path)).name,
                 ", ".join(f"{e['name']} ({size_text(e['memory_bytes'])})" for e in entries))
-    return adata
 
 
 # --- the record ---------------------------------------------------------------------------
@@ -326,13 +356,13 @@ def _load(raw: Any) -> list[dict[str, Any]]:
         return []
 
 
-def _record(adata, new: list[dict[str, Any]]) -> None:
+def _record(uns, new: list[dict[str, Any]]) -> None:
     """Set ``uns[RECORD_KEY]``: what an earlier save recorded (the file's own record), and
     what this read left out."""
-    kept = {tuple(e["path"]): e for e in _load(adata.uns.get(RECORD_KEY))}
+    kept = {tuple(e["path"]): e for e in _load(uns.get(RECORD_KEY))}
     for e in new:
         kept[tuple(e["path"])] = {k: v for k, v in e.items() if k != "h5"}
-    adata.uns[RECORD_KEY] = json.dumps({"version": 1, "min_bytes": MIN_BYTES, "entries": list(kept.values())})
+    uns[RECORD_KEY] = json.dumps({"version": 1, "min_bytes": MIN_BYTES, "entries": list(kept.values())})
 
 
 def entries(adata) -> list[dict[str, Any]]:

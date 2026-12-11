@@ -463,7 +463,11 @@ def _open_h5ad(unit: IngestUnit, workdir: Path):
         for where, node in mats:
             if _enc(node) not in _COPY_ENC:
                 raise StreamUnsupported(f"{where} is stored as {_enc(node) or 'an old layout'}")
-        parts = {k: read_elem(f[k]) for k in ("obs", "var", "obsm", "varm", "varp", "uns") if k in f}
+        parts = {k: read_elem(f[k]) for k in ("obs", "var", "obsm", "varm", "varp") if k in f}
+        if "uns" in f:  # not the large entries scView has no use for (core/uns_left_out.py)
+            from scview.core import uns_left_out
+
+            parts["uns"] = uns_left_out.read_uns(f)
         x = f.get("X")
         rows = None
         if x is not None and _enc(x) == "csr_matrix":

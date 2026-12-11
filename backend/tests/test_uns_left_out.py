@@ -204,6 +204,18 @@ def test_a_file_with_no_such_entry_reads_as_anndata_reads_it(tmp_path):
         assert uns_left_out.entries(got) == [] and uns_left_out.summary(got) is None
 
 
+def test_a_read_without_the_matrices_reads_none_of_them_either(source):
+    """``large_run.read_light``: a run that needs no matrix, and work on a large dataset."""
+    from scview.core import large_run
+
+    light = large_run.read_light(source)
+    assert set(light.uns) == KEPT | {uns_left_out.RECORD_KEY}
+    assert set(light.uns["neighbors"]) == {"params", "connectivities_key"} and "connectivities" in light.obsp
+    assert {e["name"] for e in uns_left_out.entries(light)} == UNREAD
+    with h5py.File(source, "r") as f:
+        assert set(uns_left_out.read_uns(f)) == KEPT | {uns_left_out.RECORD_KEY}
+
+
 def test_with_the_rule_off_everything_is_read(source, monkeypatch):
     monkeypatch.setattr(uns_left_out, "MIN_BYTES", 0)
     a = uns_left_out.read_h5ad(source, backed="r")
