@@ -358,13 +358,22 @@ async def run_exclusive(
     control: RunControl | None = None,
     *,
     light: bool = False,
+    on_end: Callable[[], None] | None = None,
 ) -> T:
     """Run ``work(adaptor)`` in a worker thread with the dataset to itself, then
     reload the dataset from disk. ``control``: the pipeline run ``work`` makes
     with it, registered for cancel and watched (no events: nothing streams).
     ``light``: ``work`` needs no matrix and reads a large dataset itself
-    (``large_run.read_light``), so a large one is not refused."""
-    adaptor, claimed = await _claim(dm, dataset_id)
+    (``large_run.read_light``), so a large one is not refused. ``on_end``: called once,
+    on the event loop, when the work's thread has ended (a request that was cancelled
+    included), or at once when the work never starts: the caller's reservation and its
+    place in ``activity_registry`` last exactly as long as the work."""
+    try:
+        adaptor, claimed = await _claim(dm, dataset_id)
+    except BaseException:
+        if on_end is not None:
+            on_end()
+        raise
     try:
         fresh = await _for_light_work(dm, dataset_id, adaptor) if light else None
         if fresh is not None:
@@ -377,11 +386,15 @@ async def run_exclusive(
         unwatch = _watch(dataset_id, control)
     except BaseException:
         claimed()
+        if on_end is not None:
+            on_end()
         raise
 
     def release() -> None:
         unwatch()
         claimed()
+        if on_end is not None:
+            on_end()
 
     try:
         task = asyncio.ensure_future(asyncio.to_thread(_in_memory(work, on_disk), adaptor))
