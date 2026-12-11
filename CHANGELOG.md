@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.99.0] - 2026-12-11
+
 ### Fixed
 - Opening Data Assessment on a dataset opened from disk no longer reads the whole file a second time for the
   doublet estimate. On a 647,000-cell atlas that read took 7.3 GB that nothing had reserved, and beside a small
