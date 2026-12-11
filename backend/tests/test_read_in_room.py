@@ -223,7 +223,16 @@ async def test_close_gives_back_the_dataset_it_closed(dataset_manager, monkeypat
     if on_disk:
         monkeypatch.setattr("scview.core.anndata_adaptor.BACKED_MIN_BYTES", 0)
     did = _register(Path(dataset_manager.data_dir))
-    adaptor = await (_read_in(dataset_manager, did) if on_disk else dataset_manager.get_or_load_dataset(did))
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    if on_disk:
+        # read in without handing the copy back through to_thread: the executor's work item
+        # holds a thread's result until its worker thread moves on, which can be after the
+        # close below has run its gc (failed on CI main, 0.98.0)
+        def read_in(a) -> None:
+            working_copy.in_memory(a)
+
+        await asyncio.to_thread(read_in, adaptor)
+        assert adaptor.holds_read_in()
     assert not adaptor.adata.isbacked
     ref = weakref.ref(adaptor.adata)
     del adaptor
