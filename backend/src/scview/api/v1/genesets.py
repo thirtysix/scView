@@ -268,15 +268,18 @@ def _score_genes_matrix(M, names, source: str, obs_names, genes_found: list[str]
     raise _could_not_score(genes_found)
 
 
-def _score_genes_backed(adata, genes_found: list[str], gene_set: list[str]):
+def _score_genes_backed(adata, genes_found: list[str], gene_set: list[str], choice=None):
     """``_score_genes`` on a dataset opened backed, read from its file a block at a time
     (``score_genes.score_on_disk``): the same scores, bit for bit, without reading the dataset
     into memory. None when scanpy's own function is needed (a NaN in the matrix): the caller
-    then reads the dataset in. Call in a worker thread."""
+    then reads the dataset in. ``choice``: the matrix to score when the caller has judged it
+    already (``_disk_choice``; judging reads the first cells of each matrix). Call in a worker
+    thread."""
     from scview.core import score_genes as sg
     from scview.core.activity import lognorm_source
 
-    choice = lognorm_source(adata)
+    if choice is None:
+        choice = lognorm_source(adata)
     present = set(pd.Index(np.asarray(choice.names, dtype=str)))
     gene_list = [g for g in genes_found if g in present]
     if gene_list:
@@ -311,23 +314,58 @@ def _could_not_score(genes_found: list[str]) -> HTTPException:
     )
 
 
-# score_genes from disk measured 94 MiB vs 77 said on Kang opened from disk (CSR; n = 2 fresh
-# servers): the request's own buffers (research/v097/est-refit section 4.8). PSC is far over.
-DISK_SCORE_EXTRA = 32 * 1024**2
-
-
-def _disk_need(adata, n_genes: int) -> int:
-    """Memory ``_score_genes_backed`` holds (``score_genes.on_disk_bytes``); 0 when it cannot be
-    estimated (never block a score on its estimate). Reads the first rows only."""
-    from scview.core import score_genes as sg
+def _disk_choice(adata):
+    """The matrix a backed dataset is scored on (``activity.lognorm_source``), judged once per
+    request; None when there is none to score (the score itself says why)."""
     from scview.core.activity import lognorm_source
 
     try:
-        choice = lognorm_source(adata)
-        return sg.on_disk_bytes(choice, n_genes) + DISK_SCORE_EXTRA if choice.on_disk else 0
+        return lognorm_source(adata)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("No matrix judged for scoring from disk: %s", e)
+        return None
+
+
+def _disk_need(adata, choice, genes_found: list[str]) -> int:
+    """Memory ``_score_genes_backed`` holds (``score_genes.on_disk_bytes``; counts in a layer in
+    memory: ``in_memory_bytes``); 0 when it cannot be estimated (never block a score on its
+    estimate)."""
+    from scview.core import score_genes as sg
+
+    try:
+        if choice is None:
+            return 0
+        if choice.on_disk:
+            return sg.on_disk_bytes(adata, choice, genes_found)
+        return sg.in_memory_bytes(choice.M, choice.counts, len(choice.names))
     except Exception as e:  # noqa: BLE001
         logger.warning("No memory estimate for scoring from disk: %s", e)
         return 0
+
+
+def _disk_means_first(adata, choice) -> bool:
+    """Whether the genes' means are taken (and held) before the score's own estimate
+    (``score_genes.means_first``: counts stored by columns)."""
+    from scview.core import score_genes as sg
+
+    try:
+        return choice is not None and choice.on_disk and sg.means_first(adata, choice)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _disk_means(adata, choice) -> None:
+    """The genes' means of the matrix scored, kept for the score (``score_genes.disk_means``);
+    what the pass leaves in the heap is given back before the score's own hold. A matrix
+    scanpy's own function takes (a NaN) is left to the score: it reads the dataset in."""
+    from scview.core import memory_budget
+    from scview.core import score_genes as sg
+
+    try:
+        sg.disk_means(adata, choice)
+    except sg.NeedsReadIn:
+        pass
+    memory_budget.release_memory()
 
 
 # Why ssGSEA, GSVA and the method comparison are not run on a large dataset (AUCell is: a
@@ -371,11 +409,11 @@ def _aucell(adata, gene_set: list[str], max_rank: int | None):
 # Memory scoring one gene set adds to a dataset in memory, in bytes per stored value of the
 # matrix scored. Measured 2026-11-29 on two datasets in memory (102M and 77M values,
 # research/v088/notes.md section 7): AUCell 8.6 / 8.0, ssGSEA 10.1 / 6.7, the method
-# comparison 18.1 / 18.5. GSVA was not measured: the comparison's figure. score_genes was
-# 15.4 / 14.9 with scanpy's copies; core/score_genes.py (v0.90) takes 0.6 / 1.8 (43M and
-# 9.7M values, research/v090/notes.md section 2), plus the shifted log's copy when the
-# matrix scored is counts (``preflight.SHIFTED_LOG_BYTES_PER_VALUE``).
-SCORE_BYTES_PER_VALUE = {"score_genes": 2, "aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
+# comparison 18.1 / 18.5. GSVA was not measured: the comparison's figure. score_genes is not
+# in this table: core/score_genes.py holds nothing per stored value but the shifted log of
+# counts (``score_genes.in_memory_bytes``; 2 B per value here was 9-11x its rise on 178M
+# values, research/v099/score/notes.md).
+SCORE_BYTES_PER_VALUE = {"aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
 
 
 def _ranks_on_disk(adaptor) -> bool:
@@ -416,12 +454,11 @@ def _ranking_need(adaptor, max_rank: int | None) -> int:
 
 
 def _scoring_need(adaptor, method: str) -> int:
-    """Estimated memory scoring a gene set by ``method`` adds (``SCORE_BYTES_PER_VALUE``), a
-    backed dataset's read-in included (``working_copy.copy_bytes``); 0 for a large dataset
-    (scored from its gene store) or when it cannot be estimated. Reads no matrix."""
-    import scipy.sparse as sp
-
-    from scview.core import preflight
+    """Estimated memory scoring a gene set by ``method`` adds (``SCORE_BYTES_PER_VALUE``;
+    score_genes: ``score_genes.in_memory_bytes``), a backed dataset's read-in included
+    (``working_copy.copy_bytes``); 0 for a large dataset (scored from its gene store) or when
+    it cannot be estimated. Reads no matrix."""
+    from scview.core import score_genes as sg
     from scview.core.activity import lognorm_source
 
     try:
@@ -434,16 +471,10 @@ def _scoring_need(adaptor, method: str) -> int:
             M, counts = choice.M, choice.counts
         except ValueError:
             M = adata.raw.X if adata.raw is not None else adata.X
-        if sp.issparse(M):
-            nnz = int(M.nnz)
-        elif hasattr(M, "group"):  # a sparse matrix on disk
-            nnz = int(M.group["data"].shape[0])
-        else:
-            nnz = int(M.shape[0]) * int(M.shape[1])
-        per_value = SCORE_BYTES_PER_VALUE[method]
-        if method == "score_genes" and counts:
-            per_value += preflight.SHIFTED_LOG_BYTES_PER_VALUE
-        return int(working_copy.copy_bytes(adaptor) + nnz * per_value)
+        if method == "score_genes":
+            return int(working_copy.copy_bytes(adaptor) + sg.in_memory_bytes(M, counts))
+        nnz, _, _ = sg._sizes(M)
+        return int(working_copy.copy_bytes(adaptor) + nnz * SCORE_BYTES_PER_VALUE[method])
     except Exception as e:  # never block a score on its estimate
         logger.warning("No memory estimate for %s scoring: %s", method, e)
         return 0
@@ -598,11 +629,11 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
     large = adaptor.is_large
     backed = not large and bool(getattr(adata, "isbacked", False))
 
-    def _score(from_disk: bool = False) -> GeneSetScoreResponse | None:
+    def _score(from_disk: bool = False, choice=None) -> GeneSetScoreResponse | None:
         if large:
             scores, used, missing, source = _score_genes_large(adaptor, genes_found, body.gene_set)
         elif from_disk:
-            got = _score_genes_backed(adata, genes_found, body.gene_set)
+            got = _score_genes_backed(adata, genes_found, body.gene_set, choice)
             if got is None:
                 return None
             scores, used, missing, source = got
@@ -624,10 +655,17 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
     if large:  # scored from its gene store, never read in
         return await _in_thread(_score, dataset_id)
     if backed:  # scored from its file a block at a time, never read in (a NaN aside)
-        need = await asyncio.to_thread(_disk_need, adata, len(genes_found))
-        what = working_copy.subject(dm, dataset_id, need, "Scoring this gene set")
-        async with working_copy.reading(dm, dataset_id, need, what) as held:
-            res = await _in_thread(lambda: _score(True), dataset_id, held)
+        choice = await asyncio.to_thread(_disk_choice, adata)
+        for means_only in (True, False):  # counts stored by columns: the genes' means first
+            if means_only and not await asyncio.to_thread(_disk_means_first, adata, choice):
+                continue
+            need = await asyncio.to_thread(_disk_need, adata, choice, genes_found)
+            what = working_copy.subject(dm, dataset_id, need, "Scoring this gene set")
+            async with working_copy.reading(dm, dataset_id, need, what) as held:
+                if means_only:
+                    await _in_thread(lambda: _disk_means(adata, choice), dataset_id, held)
+                else:
+                    res = await _in_thread(lambda: _score(True, choice), dataset_id, held)
         if res is not None:
             return res
     # Held until the scoring ends, a backed dataset's read-in with it.

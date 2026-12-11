@@ -14,7 +14,7 @@ import scipy.sparse as sp
 
 from scview.core import hvg_sensitivity as hs
 from scview.core import merge_check as mc
-from scview.core import split_markers as sm
+from scview.core import score_genes, split_markers as sm
 from tests.test_first_open_memory import GB, _budget, _spy
 from tests.test_hvg_sensitivity import _events, _processed, _register
 
@@ -108,7 +108,10 @@ async def test_scoring_a_gene_set_holds_its_estimate(client, dataset_manager, mo
     held = _spy(monkeypatch, dataset_manager)
     M = lognorm_source(adaptor.adata).M
     nnz = M.nnz if sp.issparse(M) else int(np.prod(M.shape))
-    need = nnz * genesets.SCORE_BYTES_PER_VALUE[method]
+    if method == "score_genes":  # nothing per stored value of log values (core/score_genes.py)
+        need = score_genes.in_memory_bytes(M, False)
+    else:
+        need = nnz * genesets.SCORE_BYTES_PER_VALUE[method]
     assert genesets._scoring_need(adaptor, method) == need > 0
     genes = [str(g) for g in adaptor.adata.var_names[:15]]
     r = await client.post(f"{API}/datasets/{did}/{route}", json={"gene_set": genes, **extra})
@@ -134,20 +137,33 @@ async def test_scoring_that_cannot_fit_is_refused(client, dataset_manager, monke
 
 
 def test_score_genes_estimate_adds_the_shifted_log_on_counts():
-    """score_genes scores the shifted log of counts: that copy is counted, log values are not."""
+    """score_genes scores the shifted log of counts: that copy is counted (a float64 CSR; of
+    counts stored by genes, the CSR conversion beside it), log values add nothing per value."""
     from types import SimpleNamespace
 
     from scview.api.v1 import genesets
-    from scview.core import preflight
 
     rng = np.random.default_rng(0)
     counts = sp.csr_matrix(rng.poisson(1.0, size=(200, 300)).astype(np.float32))
-    a = ad.AnnData(X=counts)
-    adaptor = SimpleNamespace(is_large=False, adata=a)
-    per = genesets.SCORE_BYTES_PER_VALUE["score_genes"] + preflight.SHIFTED_LOG_BYTES_PER_VALUE
-    assert genesets._scoring_need(adaptor, "score_genes") == counts.nnz * per
-    assert genesets._scoring_need(adaptor, "aucell") == counts.nnz * genesets.SCORE_BYTES_PER_VALUE["aucell"]
     logged = ad.AnnData(X=counts.copy())
     logged.X.data = np.log1p(logged.X.data) * 0.7
-    adaptor = SimpleNamespace(is_large=False, adata=logged)
-    assert genesets._scoring_need(adaptor, "score_genes") == counts.nnz * genesets.SCORE_BYTES_PER_VALUE["score_genes"]
+    base = genesets._scoring_need(SimpleNamespace(is_large=False, adata=logged), "score_genes")
+    assert base == score_genes.in_memory_bytes(logged.X, False)
+    denser = ad.AnnData(X=sp.csr_matrix(np.log1p(rng.poisson(3.0, size=(200, 300)).astype(np.float32)) * 0.7))
+    assert denser.X.nnz > 1.5 * counts.nnz
+    assert genesets._scoring_need(SimpleNamespace(is_large=False, adata=denser), "score_genes") == base
+
+    def extra(M) -> float:
+        adaptor = SimpleNamespace(is_large=False, adata=ad.AnnData(X=M))
+        fixed = score_genes.shifted_log_bytes(sp.csr_matrix(M.shape, dtype=M.dtype))  # no stored value
+        return (genesets._scoring_need(adaptor, "score_genes") - base) / score_genes.MARGIN - fixed
+
+    nnz = counts.nnz
+    assert extra(counts) == pytest.approx(nnz * 12, abs=2)  # float64 values + int32 indices
+    assert extra(sp.csc_matrix(counts)) == pytest.approx(nnz * 20, abs=2)  # + the CSR conversion (4 + 4)
+    assert extra(sp.csc_matrix(counts.astype(np.float64))) == pytest.approx(nnz * 12, abs=2)  # no cast copy
+    wide = counts.copy()
+    wide.indices, wide.indptr = wide.indices.astype(np.int64), wide.indptr.astype(np.int64)
+    assert extra(wide) == pytest.approx(nnz * 16, abs=2)
+    adaptor = SimpleNamespace(is_large=False, adata=ad.AnnData(X=counts))
+    assert genesets._scoring_need(adaptor, "aucell") == nnz * genesets.SCORE_BYTES_PER_VALUE["aucell"]
