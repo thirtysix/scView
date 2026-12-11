@@ -52,12 +52,12 @@ export interface CnvCluster {
   reference_share: number;
   gains: string[];
   losses: string[];
-  /** Score >= high_ratio x the reference and under half reference cells (the strict cut). */
-  high: boolean;
-  /** Called CNV-high by the saved per-dataset call (a result saved before v0.92: `high`). */
-  called?: boolean;
-  /** Passes the call's rule; called only with tumour context (v0.94). */
-  candidate?: boolean;
+  /** The cluster's one standing (v0.99): `called` CNV-high; `candidate`: passes the rule, but
+   * nothing is called without tumour context; `none`: does not pass. */
+  status: "called" | "candidate" | "none";
+  /** The part of the rule it passes: `ratio` (score >= high_ratio x the reference cells'),
+   * `floor` (above the reference's own clusters, with a chromosome change); null for `none`. */
+  rule: "ratio" | "floor" | null;
 }
 
 /** Whether the CNV-high call applies: the user's word, else the dataset's metadata (v0.94). */

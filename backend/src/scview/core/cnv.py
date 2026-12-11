@@ -826,6 +826,22 @@ def is_called(row: dict[str, Any], floor: float) -> bool:
             and bool(row.get("gains") or row.get("losses")))
 
 
+def cluster_status(row: dict[str, Any], called: set[str], candidates: set[str]) -> tuple[str, str | None]:
+    """A cluster row's one ``status`` and the part of the rule it passes (``rule``):
+
+    - "called": called CNV-high (its cells are "CNV-high" in obs ``cnv_call``);
+    - "candidate": passes the rule, but nothing is called without tumour context;
+    - "none": does not pass.
+
+    ``rule``: "ratio" (the strict cut, ``is_high``) or "floor" (above the reference's own
+    clusters with a chromosome change), None for "none". One field, because the three booleans
+    the row carried until v0.98 read as a contradiction: QA round 12's normal brain had
+    ``high`` true beside ``called`` false for a cluster at 2.2x the reference."""
+    cluster = row["cluster"]
+    status = "called" if cluster in called else "candidate" if cluster in candidates else "none"
+    return status, None if status == "none" else ("ratio" if is_high(row) else "floor")
+
+
 def call_text(info: dict[str, Any]) -> str:
     """The call's rule in words, for the co-pilot and notes."""
     call = info.get("call")
@@ -1010,7 +1026,7 @@ def summary(adata, groupby: str | None = None) -> dict[str, Any]:
         out["by_group_error"] = str(exc)
     out["clusters"] = cluster_table(adata, info)
     # The saved per-dataset call (a result saved before v0.92 has none: the strict cut), empty
-    # without tumour context (``called_clusters``); ``candidate``: passes the rule all the same.
+    # without tumour context (``called_clusters``); a candidate passes the rule all the same.
     called = called_clusters(adata, info) or set()
     call = info.get("call")
     context = summary_context(adata, info)
@@ -1020,9 +1036,7 @@ def summary(adata, groupby: str | None = None) -> dict[str, Any]:
         candidates = ({str(c) for c in call.get("clusters") or []} if call
                       else {r["cluster"] for r in out["clusters"] if is_high(r)})
     for r in out["clusters"]:
-        r["high"] = is_high(r)
-        r["called"] = r["cluster"] in called
-        r["candidate"] = r["cluster"] in candidates
+        r["status"], r["rule"] = cluster_status(r, called, candidates)
     out["call"] = call
     out["call_rule"] = call_text(info)
     out["tumour"] = context

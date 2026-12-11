@@ -74,17 +74,23 @@ def _cnv_reply(r: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any]:
                            **table(groups, ["group", "n", "mean", "median", "q1", "q3", "ratio", "reference"],
                                    n)}
     if clusters:
-        cols = list(dict.fromkeys(["cluster", "n", "mean", "ratio", "reference_share", "high", "gains", "losses",
-                                   *[k for c in clusters for k in c]]))
+        cols = list(dict.fromkeys(["cluster", "n", "mean", "ratio", "reference_share", "status", "rule", "gains",
+                                   "losses", *[k for c in clusters for k in c]]))
         out["clusters"] = table(clusters, cols, n)
-        out["note"] = ("A CNV cluster is 'high' when its mean score is at least 2 times the reference cells' "
-                       "(ratio) and under half of it is reference cells. Per cell: obs cnv_score and cnv_cluster; "
+        call = r.get("call") or {}
+        floor = f" ({num(call['floor'])}x here)" if call.get("floor") is not None else ""
+        out["note"] = ("status: 'called' = called CNV-high (its cells are CNV-high in obs cnv_call); 'candidate' = "
+                       "passes the CNV-high rule but is NOT called, because the call is made only on tumour cells; "
+                       "'none' = does not pass. rule, the part of the rule a cluster passes, under half of it being "
+                       "reference cells either way: 'ratio' = mean score at least 2 times the reference cells' "
+                       f"(ratio); 'floor' = above every cluster made mostly of reference cells{floor} with a "
+                       "chromosome gained or lost. Per cell: obs cnv_score and cnv_leiden (the CNV cluster); "
                        "get_cnv(groupby=...) gives the score per group of any column.")
         context = r.get("tumour") or {}
         if context and not context.get("tumour"):
-            out["note"] += (f" No CNV-high call ('called' false everywhere; 'candidate' = passes the rule): "
-                            f"{context.get('why')}. The call is made only on tumour cells; run cnv again with "
-                            "tumour=true if these cells do come from a tumour.")
+            n_cand = sum(c.get("status") == "candidate" for c in clusters)
+            out["note"] += (f" No CNV-high call here: {context.get('why')}. {n_cand} candidate cluster(s), none "
+                            "called; run cnv again with tumour=true if these cells do come from a tumour.")
     return out
 
 
@@ -115,9 +121,10 @@ async def cnv(
 ) -> str:
     """Copy-number inference from expression, inferCNV-style: each cell's expression along the
     genome in windows of genes, relative to the reference (normal) cells, then the cells
-    clustered on that profile. Saves per cell obs cnv_score and cnv_cluster, and the profile;
-    answers with each CNV cluster's score against the reference's, its share of reference
-    cells and its gained and lost chromosomes, and each reference-column group's score. A job
+    clustered on that profile. Saves per cell obs cnv_score and cnv_leiden (the CNV cluster), and the
+    profile; answers with each CNV cluster's score against the reference's, its share of reference
+    cells, its gained and lost chromosomes and its status (called CNV-high, a candidate only, or
+    none), and each reference-column group's score. A job
     (about 10 minutes on 100,000 cells): returns job_id unless it ends within 20 s. Refused on a
     large-dataset-mode dataset; get_cnv first says whether it can run and its estimate."""
     _busy(dataset_id, "cnv")

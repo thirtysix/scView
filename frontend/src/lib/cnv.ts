@@ -86,6 +86,14 @@ export function progressText(p: CnvProgress | null): string {
   return `${p.done.toLocaleString()} of ${p.total.toLocaleString()} cells smoothed`;
 }
 
+/** The part of the CNV-high rule a cluster passes, in words (a badge's title). */
+export function ruleText(rule: "ratio" | "floor" | null, highRatio: number, floor?: number | null): string {
+  if (rule === "ratio") return `At least ${highRatio}x the reference`;
+  if (rule === "floor")
+    return `Above the reference's own clusters (${floor ?? ""}x) with a chromosome change, under ${highRatio}x`;
+  return "";
+}
+
 /** "chr7, chr8 gain; chr10 loss", or "" when none was called. */
 export function patternText(gains: string[], losses: string[]): string {
   const parts = [];
