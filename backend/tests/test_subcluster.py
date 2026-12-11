@@ -110,6 +110,71 @@ def test_the_all_genes_matrix_is_let_go_before_scaling(monkeypatch):
     assert seen["alive_at_scale"] is False
 
 
+@pytest.mark.parametrize("kind", ["dense", "csr", "csc"])
+def test_one_matrix_of_the_group_while_it_is_normalised(kind, monkeypatch):
+    """The rows are normalised where they are, or let go when a step makes a new matrix:
+    never a second copy beside them. It stood there until the function returned, and on a
+    first run through the variable genes too (a 47k-cell group rose 3,443 MiB with 3,288
+    reserved, v0.99). The dataset's own counts are never touched."""
+    import gc
+    import weakref
+
+    import scanpy as sc
+    import scipy.sparse as sp
+
+    from scview.core import subcluster as sc_sub
+    from scview.core import working_copy
+
+    a, _ = _planted()
+    if kind != "dense":
+        a.X = (sp.csr_matrix if kind == "csr" else sp.csc_matrix)(a.X)
+    before = a.X.copy()
+    seen: dict = {}
+    real_read, real_log1p = working_copy.read_rows_in_blocks, sc.pp.log1p
+
+    def values(m):
+        return m.data if sp.issparse(m) else m
+
+    def read(M, keep):
+        rows = real_read(M, keep)
+        seen["rows"] = weakref.ref(rows)
+        return rows
+
+    def log1p(adata, *args, **kw):  # after the normalisation, still inside the function
+        rows = seen["rows"]()
+        seen["one"] = rows is None or np.shares_memory(values(rows), values(adata.X))
+        return real_log1p(adata, *args, **kw)
+
+    monkeypatch.setattr(working_copy, "read_rows_in_blocks", read)
+    monkeypatch.setattr(sc.pp, "log1p", log1p)
+    gc.collect()
+    gc.disable()
+    try:
+        sub = sc_sub._log_expression(a, (a.obs["cl"] == "B").to_numpy())
+    finally:
+        gc.enable()
+    assert seen["one"] is True
+    assert (a.X != before).sum() == 0
+    assert float(sub.X.max()) < 10 < float(a.X.max())  # log-normalised; the counts are not
+
+
+def test_memory_is_given_back_before_the_variable_genes(monkeypatch):
+    """What a first run's compile left behind and a by-columns read's pieces go back before
+    the step that takes the most beside the values."""
+    import scanpy as sc
+
+    from scview.core import memory_budget
+
+    a, _ = _planted()
+    order: list[str] = []
+    real = sc.pp.highly_variable_genes
+    monkeypatch.setattr(memory_budget, "release_memory", lambda: order.append("release"))
+    monkeypatch.setattr(sc.pp, "highly_variable_genes",
+                        lambda *args, **kw: order.append("hvg") or real(*args, **kw))
+    subcluster(a, "cl", "B", resolution=0.3)
+    assert order[:2] == ["release", "hvg"]
+
+
 async def test_endpoint_saves_the_sub_column(client, dataset_manager):
     a, _ = _planted()
     d = Path(dataset_manager.data_dir) / "uploads" / "ds"

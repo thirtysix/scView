@@ -20,7 +20,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-from scview.core import column_values, leiden, provenance
+from scview.core import column_values, leiden, memory_budget, provenance
 from scview.core.obs_writes import forget_column_results
 
 logger = logging.getLogger(__name__)
@@ -70,21 +70,23 @@ def _log_expression(adata: ad.AnnData, mask: np.ndarray) -> ad.AnnData:
     from scview.core.pipeline import looks_like_counts
     from scview.core.working_copy import read_rows_in_blocks
 
-    def _from_counts(X, var_names) -> ad.AnnData:
-        sub = ad.AnnData(X=X.astype(np.float32), var=pd.DataFrame(index=var_names))
-        sc.pp.normalize_total(sub, target_sum=1e4)
-        sc.pp.log1p(sub)
-        return sub
-
-    sources = _sources(adata)
-    if "counts" in adata.layers:
-        return _from_counts(read_rows_in_blocks(sources[0][0], mask), adata.var_names)
-    for X, names in sources:
+    for X, names in _sources(adata):
         X = read_rows_in_blocks(X, mask)
-        if looks_like_counts(X):
-            return _from_counts(X, names)
-        if float(X.min()) >= 0:  # log-normalised (scaled data has negatives)
-            return ad.AnnData(X=X.astype(np.float32), var=pd.DataFrame(index=names))
+        counts = "counts" in adata.layers or looks_like_counts(X)
+        if not counts and float(X.min()) < 0:  # scaled data has negatives: the next source
+            continue
+        # The rows are this call's own (a slice by a mask or a read from the file, never the
+        # dataset's matrix): float32 rows are normalised where they are, and the AnnData
+        # alone holds them, so a step that makes a new matrix lets the old one go. A second
+        # copy stood beside them until this function returned, and on a first run through
+        # the variable genes too: a compile's leftover frames keep their callers' variables
+        # until a collection (a 47k-cell group rose 3,443 MiB with 3,288 reserved).
+        sub = ad.AnnData(X=X.astype(np.float32, copy=False), var=pd.DataFrame(index=names))
+        del X
+        if counts:
+            sc.pp.normalize_total(sub, target_sum=1e4)
+            sc.pp.log1p(sub)
+        return sub
     raise SubclusterError(
         "Sub-clustering needs counts or log-normalised expression; this dataset only has "
         "scaled values. Re-run the pipeline from the counts."
@@ -134,12 +136,18 @@ def check_request(adata: ad.AnnData, column: str, group: str,
 # said), warm / cold: 646 cells 308 / 381 MiB (said 412 warm), 1,353 377 / 399 (446), 4,225
 # 493 / 487 (585), 6,573 620 / 549 (698), 13,836 938 / 973 (1,046). The cold compile rose less
 # than ``library_bytes`` says (+650 MiB): over in a fresh backend only (research/v097/subcluster).
-# Step by step on 31,392 cells x 17,631 genes (43.2M values, 2,000 variable genes; v0.99,
-# research/v099/subrows): the values' steps peak at 20 B a value (variable genes), the PCA at
-# 24 B a cell and variable gene (6 x the scaled float32 matrix), the Leiden child comes after
-# it. The second term below covers the PCA only with the child's share added (50.5 KB a cell
-# against the PCA's 48), and only since the all-genes matrix is let go before scaling.
-NEED_BYTES_PER_VALUE = 24
+# Step by step in one process (v0.99, research/v099/subrows; RssAnon at 0.02 s), a 47,156-cell
+# group of 107.1M stored values, 2,000 variable genes, and a 31,392-cell one of 43.2M:
+# - the values: float32 rows 8 B a value (indices as int32); normalising them 16 (a CSR, in
+#   place) or 23.5 (a CSC: scanpy makes a new matrix); the variable genes 24.3 (scanpy's copy,
+#   then its expm1 beside both). 26 reserved. A first run also leaves 4 B a value of scanpy's
+#   temporaries in the compile's frames: given back before the variable genes (``subcluster``).
+# - the PCA: 24 B a cell and variable gene (6 x the scaled float32 matrix); the Leiden child
+#   comes after it. The second term covers the PCA only with the child's share added (50.5 KB
+#   a cell against 48), and only since the all-genes matrix is let go before scaling.
+# 0.98.0 held the rows twice (32 B a value at the variable genes on a first run) and rose past
+# its reservation on the larger group: 7,729 MiB with 7,394 reserved, read-in included.
+NEED_BYTES_PER_VALUE = 26
 NEED_BYTES_PER_CELL_GENE = 20
 NEED_FIXED = 100 * 1024**2
 
@@ -205,6 +213,10 @@ def subcluster(
     mask = check_request(adata, column, group, resolution)
     n = int(mask.sum())
     sub = _log_expression(adata, mask)
+    # Given back before the variable genes, the values' peak: what a first run's compile
+    # left behind (its frames keep scanpy's temporaries, 4 bytes a value, until a
+    # collection) and the pieces a by-columns read was joined from (glibc keeps them).
+    memory_budget.release_memory()
     sub.obs_names = adata.obs_names[mask]
     use_batch = bool(batch_key and batch_key in adata.obs.columns
                      and adata.obs.loc[mask, batch_key].nunique() >= 2)
