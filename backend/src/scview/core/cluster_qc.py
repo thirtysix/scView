@@ -51,6 +51,7 @@ from scview.core import (
     targeted_panel,
 )
 from scview.core.anndata_adaptor import per_cell_qc
+from scview.core.replicates import MAX_SAMPLE_VALUES
 
 logger = logging.getLogger(__name__)
 
@@ -627,12 +628,13 @@ ONE_DONOR_SHARE = 0.8
 
 def _flag_one_donor(adata, column: str, rows: list[ClusterQC]) -> str | None:
     """``one_donor`` on clusters mostly from one donor (the donor column ``qc_groups.sample_grouping``
-    picks for QC and DE; not a batch column); returns that column. A per-cluster flag, not a
-    damage flag: it never decides a label, and the AI annotator is not told."""
+    picks for QC and DE, however many donors it holds; not a batch column); returns that column.
+    A per-cluster flag, not a damage flag: it never decides a label, and the AI annotator is not told."""
     from scview.core import qc_groups  # qc_groups imports this module
 
     try:
-        col, why = qc_groups.sample_grouping(adata)
+        # Not the 50 of the violins: a cohort of 120 donors is where one donor's clone shows (QA round 13).
+        col, why = qc_groups.sample_grouping(adata, max_groups=MAX_SAMPLE_VALUES)
         if why != "donor" or not col or col == column:
             return None
         found = confounding.single_sample_clusters(adata.obs, column, col, share_min=ONE_DONOR_SHARE)

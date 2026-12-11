@@ -75,6 +75,12 @@ def default_celltype_column(obs: pd.DataFrame) -> str | None:
     return None
 
 
+def default_sample_column(adata) -> tuple[str | None, str | None]:
+    """(column, why) for the samples when none is named: ``qc_groups.sample_grouping``
+    with as many samples as there can be profiles, not the 50 of the QC violins."""
+    return qc_groups.sample_grouping(adata, max_groups=MAX_PROFILES)
+
+
 def _crossed(obs: pd.DataFrame, sample: str, cond: str) -> bool:
     """True when some sample has MIN_CELLS+ cells in two levels of ``cond``."""
     tab = pd.crosstab(obs[sample].astype(str), obs[cond].astype(str))
@@ -230,7 +236,7 @@ def pseudobulk_qc(adata, sample_column: str | None = None, split_by: str | None 
                   sex_calls: dict[str, str] | None = None) -> dict:
     """PCA of the samples' pseudobulk profiles, PC-covariate association and outliers.
 
-    ``sample_column`` None detects the samples (``qc_groups.sample_grouping``);
+    ``sample_column`` None detects the samples (``default_sample_column``);
     ``split_by`` None picks a condition the samples cross ("" = none);
     ``celltype`` limits the profiles to that value of ``celltype_column``;
     ``sex_calls`` maps sample -> inferred sex (core/sex_check.py), a covariate.
@@ -241,7 +247,7 @@ def pseudobulk_qc(adata, sample_column: str | None = None, split_by: str | None 
             raise SampleQcError(f"Column '{col}' not found.")
     reason = "requested" if sample_column else None
     if not sample_column:
-        sample_column, reason = qc_groups.sample_grouping(adata)
+        sample_column, reason = default_sample_column(adata)
     ct_col = celltype_column or default_celltype_column(obs) or cluster_qc.default_grouping(adata)
     out: dict = {
         "sample_column": sample_column, "reason": reason, "split_by": None,

@@ -51,6 +51,7 @@ export const ATTRIBUTE_WORDS: ReadonlySet<string> = new Set([
   "therapy", "history", "collection", "method", "process", "derivation", "preservation", "source",
   "origin", "development", "genotype", "phenotype", "outcome", "survival", "response", "protocol",
   "assay", "chemistry", "interval", "handling", "batch",
+  "resample", "resampled", "resampling",
 ]);
 /** Words that say WHICH person or sample (donor_id, sample_uuid, orig.ident). */
 const WHO_WORDS: ReadonlySet<string> = new Set([
@@ -71,7 +72,9 @@ export function isAttributeColumn(name: string): boolean {
   const words = nameWords(name);
   const last = words[words.length - 1];
   if (last === undefined || (WHO_WORDS.has(last) && !NOT_AN_ENDING.has(last))) return false;
-  return words.some((w) => ATTRIBUTE_WORDS.has(w));
+  // "re" then "sample" as two words (re_sample, ReSample): a second draw, not which sample.
+  const resampled = words.some((w, i) => w === "re" && (words[i + 1] ?? "").startsWith("sampl"));
+  return resampled || words.some((w) => ATTRIBUTE_WORDS.has(w));
 }
 
 /** Every word says who (donor_id, Donor): ranked before other matches of its pattern. */
@@ -79,16 +82,23 @@ function namesWho(name: string): boolean {
   return nameWords(name).every((w) => WHO_WORDS.has(w) || /^\d+$/.test(w));
 }
 
-/** Pre-select the most donor-like column by name, or "" when none looks like one:
- *  per pattern, an id-like name (donor_id) first; attributes (donor_age) never. */
+/** Fewer values than this and a donor-named column is more often a flag or a condition
+ *  than the donors (backend core/replicates.py MIN_REPLICATE_VALUES). */
+export const MIN_REPLICATE_VALUES = 3;
+
+/** Pre-select the most donor-like column, or "" when none looks like one: the backend's
+ *  ranking (core/replicates.py donor_candidates; the shared fixture's `picks` hold the two
+ *  together). By name, per pattern an id-like name (donor_id) first; a column with under
+ *  MIN_REPLICATE_VALUES values after every other; attributes (donor_age, Resample) never. */
 export function suggestReplicateColumn(cols: ObsColumnInfo[]): string {
-  const usable = cols.filter((c) => !isAttributeColumn(c.name));
+  const usable = cols.filter((c) => c.n_unique > 1 && !isAttributeColumn(c.name));
+  const ranked: ObsColumnInfo[] = [];
   for (const re of REPLICATE_PATTERNS) {
-    const hits = usable.filter((c) => re.test(c.name));
-    const hit = hits.find((c) => namesWho(c.name)) ?? hits[0];
-    if (hit) return hit.name;
+    const hits = usable.filter((c) => re.test(c.name) && !ranked.includes(c));
+    ranked.push(...hits.filter((c) => namesWho(c.name)), ...hits.filter((c) => !namesWho(c.name)));
   }
-  return "";
+  const pick = ranked.find((c) => c.n_unique >= MIN_REPLICATE_VALUES) ?? ranked[0];
+  return pick?.name ?? "";
 }
 
 /** What the DE table calls significant; the enrichment hand-off uses the same rule. */

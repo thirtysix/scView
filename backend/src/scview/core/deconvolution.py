@@ -295,7 +295,7 @@ def default_donor_column(adata) -> tuple[str | None, str | None]:
     """The donor column (``qc_groups.sample_grouping``, a donor, not a batch), or None."""
     from scview.core import qc_groups
 
-    col, why = qc_groups.sample_grouping(adata)
+    col, why = qc_groups.sample_grouping(adata, max_groups=MAX_DONORS)
     return (col, why) if why == "donor" else (None, None)
 
 

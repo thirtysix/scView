@@ -23,7 +23,7 @@ import pandas as pd
 
 from scview.core import cluster_qc
 from scview.core.confounding import batch_columns, condition_columns, recorded_batch_key
-from scview.core.replicates import donor_candidates, pick_donor
+from scview.core.replicates import MIN_REPLICATE_VALUES, donor_candidates, pick_donor
 
 MAX_GROUPS = 50  # more violins than this are unreadable side by side
 N_QUANTILES = 201  # 0, 0.5 %, ..., 100 %
@@ -48,16 +48,25 @@ def _usable(obs: pd.DataFrame, col: str | None, max_groups: int | None = MAX_GRO
 
 
 def sample_grouping(adata, max_groups: int | None = MAX_GROUPS) -> tuple[str | None, str | None]:
-    """(column, why) for the samples: the donor/sample column, picked as the DE
-    replicate guard and the QC report pick it (core/replicates.py), else a batch
-    column. Each with 2 to ``max_groups`` groups (None: no upper limit; the doublet
-    step's fallback channels, which are never drawn side by side)."""
+    """(column, why) for the samples: the dataset's donor/sample column, picked as the DE
+    replicate guard and the QC report pick it (core/replicates.py, the one rule), else a
+    batch column. ``max_groups`` is how many groups the caller can take (None: no limit;
+    the one-donor flag, the library check and the doublet step's fallback channels, which
+    are never drawn side by side). The limit never changes which column is the samples:
+    when the pick has more groups, a coarser donor-like column within the limit stands in
+    (lanes of pooled donors), but never one with too few values to be replicates (QA
+    round 13: 120 donors and 143 samples were over the 50 violins, so the 2-value
+    Resample was taken as the donors by cluster QC, the sex check and QC per sample)."""
     obs = adata.obs
+    ranked = [c for c in donor_candidates(obs) if _usable(obs, c, None)]
     # A sample column that only repeats the condition loses to a real donor column.
-    candidates = [c for c in donor_candidates(obs) if _usable(obs, c, max_groups)]
     levels = [(obs[c].astype(str) == lvl).to_numpy()
               for c in condition_columns(obs) for lvl in obs[c].astype(str).unique()]
-    donor = pick_donor(obs, candidates, levels)
+    donor = pick_donor(obs, ranked, levels)
+    if donor and not _usable(obs, donor, max_groups):
+        fits = [c for c in ranked
+                if _usable(obs, c, max_groups) and _n_groups(obs, c) >= MIN_REPLICATE_VALUES]
+        donor = pick_donor(obs, fits, levels)
     if donor:
         return donor, "donor"
     key = recorded_batch_key(adata)

@@ -45,7 +45,7 @@ from scipy.stats import norm, rankdata
 
 from scview.core.gene_filters import is_ribo_mito
 from scview.core.marker_selection import MAX_PADJ, MIN_LOGFC, MIN_PTS
-from scview.core.replicates import is_attribute_column
+from scview.core.replicates import donor_candidates
 
 logger = logging.getLogger(__name__)
 
@@ -173,17 +173,17 @@ def _usable(obs: pd.DataFrame, col: str) -> bool:
 
 def composition_columns(obs: pd.DataFrame, color_by: str | None = None) -> list[str]:
     """The colour-by column, then the cluster, cell-type, sample and condition
-    columns (the first matching name of each), at most ``MAX_COLUMNS``."""
+    columns (the first matching name of each; the sample column as every donor/sample
+    detector ranks them, ``replicates.donor_candidates``), at most ``MAX_COLUMNS``."""
     out: list[str] = []
     if color_by and color_by in obs.columns and _usable(obs, color_by):
         out.append(color_by)
     for rx in (_CLUSTER_RE, _LABEL_RE, _SAMPLE_RE, _CONDITION_RE):
-        for col in obs.columns:
-            name = str(col)
-            if name in out or name.startswith("_") or not rx.search(name):
+        # The sample: donor_id before sample_id, never donor_age or a 2-value Resample.
+        names = donor_candidates(obs) if rx is _SAMPLE_RE else [str(c) for c in obs.columns if rx.search(str(c))]
+        for name in names:
+            if name in out or name.startswith("_"):
                 continue
-            if rx is _SAMPLE_RE and is_attribute_column(name):
-                continue  # donor_age, sample_preservation_method: not the sample
             if _usable(obs, name):
                 out.append(name)
                 break

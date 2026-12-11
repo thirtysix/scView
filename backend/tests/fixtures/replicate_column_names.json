@@ -1,13 +1,25 @@
 {
-  "_note": "Read by backend tests/test_donor_attribute_columns.py and frontend src/lib/de.test.ts: core/replicates.is_attribute_column and lib/de.ts isAttributeColumn give the same answer.",
+  "_note": "Read by backend tests/test_donor_attribute_columns.py and frontend src/lib/de.test.ts: core/replicates.is_attribute_column and lib/de.ts isAttributeColumn give the same answer, and (picks) core/replicates.donor_candidates and lib/de.ts suggestReplicateColumn rank the same columns first. picks: columns = [name, distinct values] in the dataset's own order; ranked = the backend's whole ranking; pick = its first, \"\" when no column is donor-like.",
   "attribute": [
     "donor_age", "donor_sex", "donor_BMI", "donor_cause_of_death", "donor_living_at_sample_collection",
     "sample_preservation_method", "sample_derivation_process", "DonorAge", "patient_group", "age_of_donor",
-    "donor_organism.sex", "sample_type", "patient_disease_status", "subject_ethnicity"
+    "donor_organism.sex", "sample_type", "patient_disease_status", "subject_ethnicity", "Resample",
+    "resample", "resampled", "re_sample", "ReSample", "is_resample", "sample_resampling"
   ],
   "person": [
     "donor_id", "Donor", "donor", "patient", "PatientID", "patient_group_id", "sample_uuid", "sample",
     "orig.ident", "orig_ident", "individual", "ind", "subject_id", "replicate", "donor_split",
-    "donor_organism.biomaterial_core.biomaterial_id", "sample_name"
+    "donor_organism.biomaterial_core.biomaterial_id", "sample_name", "resample_id", "sample_id", "SampleID"
+  ],
+  "picks": [
+    {"case": "QA round 13, a COVID-19 PBMC atlas from CELLxGENE: a 2-value Resample flag beside donor_id and sample_id", "columns": [["cell_type", 46], ["tissue", 1], ["disease", 3], ["donor_id", 120], ["assay", 1], ["sex", 2], ["sample_id", 143], ["initial_clustering", 18], ["Resample", 2], ["Collection_Day", 6], ["Swab_result", 4], ["Status", 4], ["Smoker", 6], ["Status_on_day_collection", 10], ["Status_on_day_collection_summary", 9], ["Days_from_onset", 34], ["Site", 3], ["time_after_LPS", 3], ["Worst_Clinical_Status", 10], ["Outcome", 3], ["development_stage_ontology_term_id", 46], ["author_cell_type", 51], ["suspension_type", 1], ["tissue_type", 1], ["development_stage", 46]], "ranked": ["donor_id", "sample_id"], "pick": "donor_id"},
+    {"case": "the same atlas with the re-sample flag listed first and no donor_id", "columns": [["Resample", 2], ["sample_id", 143], ["Site", 3]], "ranked": ["sample_id"], "pick": "sample_id"},
+    {"case": "a re-sample flag alone is no sample column", "columns": [["Resample", 2], ["Site", 3], ["cell_type", 12]], "ranked": [], "pick": ""},
+    {"case": "Kang 2018: Donor (8 people) beats orig_ident (CTRL / STIM)", "columns": [["orig_ident", 2], ["stim", 2], ["cluster", 13], ["Donor", 8]], "ranked": ["Donor", "orig_ident"], "pick": "Donor"},
+    {"case": "a 2-value column with the better name (sample = tumour / normal) loses to the ids", "columns": [["sample", 2], ["orig.ident", 12], ["cell_type", 9]], "ranked": ["orig.ident", "sample"], "pick": "orig.ident"},
+    {"case": "replicate = rep1 / rep2 loses to the 8 samples", "columns": [["replicate", 2], ["sample", 8]], "ranked": ["sample", "replicate"], "pick": "sample"},
+    {"case": "two donors and nothing better: the 2-value donor column stands", "columns": [["donor", 2], ["sample", 2], ["treatment", 2]], "ranked": ["donor", "sample"], "pick": "donor"},
+    {"case": "an id-like name first within its pattern, and 2 values after 3+", "columns": [["donor_split", 2], ["donor_id", 8]], "ranked": ["donor_id", "donor_split"], "pick": "donor_id"},
+    {"case": "three patients beat six samples: the more specific name, both with enough values", "columns": [["sample_name", 6], ["patient", 3]], "ranked": ["patient", "sample_name"], "pick": "patient"}
   ]
 }

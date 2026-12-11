@@ -91,3 +91,43 @@ def test_kang_names_keep_their_donor():
                         "Donor": [f"d{i}" for i in range(8) for _ in range(2)]})
     assert donor_candidates(obs) == ["Donor", "orig_ident"]
     assert replicates.PERSON_PATTERNS[0].search("Donor")
+
+
+# --- the one ranking (QA round 13): a 2-value Resample flag was taken as the donors ----------
+
+
+def _obs_of(columns: list[list]) -> pd.DataFrame:
+    """One categorical column per [name, distinct values], the values cycled over the rows."""
+    n = 2 * max(k for _, k in columns) + 6
+    return pd.DataFrame({name: pd.Categorical([f"{name}_{i % k}" for i in range(n)]) for name, k in columns})
+
+
+@pytest.mark.parametrize("case", NAMES["picks"], ids=[c["case"][:60] for c in NAMES["picks"]])
+def test_shared_picks(case):
+    """The ranking on the shared cases (the frontend's suggestReplicateColumn takes the same pick)."""
+    ranked = donor_candidates(_obs_of(case["columns"]))
+    assert ranked == case["ranked"]
+    assert (ranked[0] if ranked else "") == case["pick"]
+
+
+def test_a_resample_flag_is_never_the_sample_whatever_reads_it():
+    obs = _obs_of([["Resample", 2], ["sample_id", 48], ["donor_id", 40], ["Site", 3]])
+    assert is_attribute_column("Resample") and not is_attribute_column("resample_id")
+    assert donor_candidates(obs) == ["donor_id", "sample_id"]
+    # Selection facts and learned gates take the ranking's first, not their own regex.
+    assert pick_sample_column(obs) == "donor_id"
+    cols = composition_columns(obs)
+    assert "donor_id" in cols and "Resample" not in cols and "sample_id" not in cols
+
+
+def test_few_values_rank_last_but_still_stand_alone():
+    many = _obs_of([["sample", 2], ["orig.ident", 12]])
+    assert donor_candidates(many) == ["orig.ident", "sample"]
+    assert donor_candidates(_obs_of([["donor", 2], ["sample", 2]])) == ["donor", "sample"]
+    # pick_donor still wants replicates in every group: a 3-value sample column that repeats the
+    # condition loses to the two donors each condition has.
+    obs = pd.DataFrame({"orig.ident": list("aabbcc") * 4, "condition": list("aabbcc") * 4,
+                        "donor": ["d1", "d2"] * 12})
+    assert donor_candidates(obs) == ["orig.ident", "donor"]
+    masks = [(obs["condition"] == v).to_numpy() for v in "abc"]
+    assert replicates.pick_donor(obs, donor_candidates(obs), masks) == "donor"

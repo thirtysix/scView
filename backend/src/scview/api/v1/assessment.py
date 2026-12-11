@@ -327,7 +327,7 @@ async def get_pseudobulk_qc(
     adata = adaptor.adata
 
     def _run() -> dict:
-        column = sample_column or qc_groups.sample_grouping(adata)[0]
+        column = sample_column or sample_pseudobulk.default_sample_column(adata)[0]
         calls = None
         if column:
             try:

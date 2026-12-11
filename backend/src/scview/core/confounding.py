@@ -47,6 +47,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from scview.core.replicates import MAX_SAMPLE_VALUES
 from scview.core.replicates import _words as name_words
 
 logger = logging.getLogger(__name__)
@@ -590,7 +591,8 @@ def single_sample_for(adata, cluster_col: str) -> dict | None:
     there is no sample column, the grouping is that column, or no cluster is one sample."""
     from scview.core import qc_groups  # qc_groups imports cluster_qc
 
-    sample_col, _why = qc_groups.sample_grouping(adata)
+    # A table of counts, nothing drawn side by side: not the 50 of the violins.
+    sample_col, _why = qc_groups.sample_grouping(adata, max_groups=MAX_SAMPLE_VALUES)
     if not cluster_col or not sample_col or sample_col == cluster_col:
         return None
     found = single_sample_clusters(adata.obs, cluster_col, sample_col)
