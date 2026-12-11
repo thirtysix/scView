@@ -159,7 +159,7 @@ def _read_need(dm, dataset_id: str, adaptor, adata, network: str, dest: Path) ->
     scores): none when they are kept already, nothing is read."""
     if _MODELS.get(adata, network) is not None:
         return 0, 0
-    need = activity.lognorm_bytes(adaptor)
+    need = activity.scoring_bytes(adaptor)
     room = _keep_room(adata, network, dest) if need else 0
     if room and not _fits_now(dm, dataset_id, need + room):
         room = 0

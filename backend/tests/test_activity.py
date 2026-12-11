@@ -569,3 +569,21 @@ async def test_de_endpoint_takes_a_stored_result_by_id(client, dataset_manager, 
     rid = de_results.remember(did, [G(g, v) for g, v in zip(genes, y)], min_pct=0.1, n_skipped=7)
     pre = await client.post(f"{API}/datasets/{did}/activity/collectri/de", json={"result_id": rid})
     assert (pre.json()["de_min_pct"], pre.json()["de_n_genes_skipped"]) == (0.1, 7)
+
+
+def test_model_passes_over_values_in_blocks_match_the_whole_matrix_ones(monkeypatch):
+    """measured_genes and the row sums of squares run in blocks of stored values (no mask, index
+    or M * M copy of the whole matrix: 2.66x the read on a backed kidney, v0.98); same results."""
+    import scipy.sparse as sp
+
+    from scview.core import activity as act
+
+    rng = np.random.default_rng(1)
+    M = sp.random(503, 97, density=0.1, format="csr", random_state=rng, dtype=np.float32)
+    M.data[::7] = 0  # stored zeros are not "measured"
+    M.data[1::5] *= -1  # signed values (scaled data)
+    want_measured = np.bincount(M.indices[M.data != 0], minlength=M.shape[1]) > 0
+    want_s2 = np.asarray(M.multiply(M).sum(axis=1), dtype=np.float64).ravel()
+    monkeypatch.setattr(act, "VALUE_BLOCK", 37)  # many blocks, uneven ends
+    np.testing.assert_array_equal(act.measured_genes(M), want_measured)
+    np.testing.assert_array_equal(act._row_sums_of_squares(M), want_s2)

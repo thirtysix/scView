@@ -233,6 +233,26 @@ def lognorm_bytes(adaptor, n_rows: int | None = None) -> int:
     return int(need)
 
 
+# What scoring a matrix read by lognorm_matrix holds beyond the read itself (v0.98, backed
+# kidney 39k x 35k and Kang, one fresh server per point): on a CSR about the read (rise 1.11-1.17x
+# with the per-request fixed part), on a CSC the read and its whole CSR conversion (2.3-2.4x);
+# plus the network table, its weights and read buffers (Kang: +100-130 MiB). TF / pathway
+# activity, TF motifs and genes along pseudotime reserved the read alone (2-4x under before the
+# block fixes, 1.6-2.4x after).
+SCORING_FACTOR = {False: 1.05, True: 2.2}  # by CSC on disk
+SCORING_EXTRA = 160 * 1024**2
+
+
+def scoring_bytes(adaptor, n_rows: int | None = None) -> int:
+    """Memory to hold while ``lognorm_matrix`` (or ``Lognorm.rows`` of ``n_rows`` cells) of a
+    backed dataset is read and scored: ``lognorm_bytes`` scaled for the layout, plus the fixed
+    part. 0 when the matrix is in memory."""
+    L = lognorm_bytes(adaptor, n_rows)
+    if not L:
+        return 0
+    return int(L * SCORING_FACTOR[lognorm_by_columns(adaptor)] + SCORING_EXTRA)
+
+
 def lognorm_by_columns(adaptor) -> bool:
     """Whether the matrix ``lognorm_bytes`` counts is a CSC on disk (any rows of it read all of
     it, and scipy converts it to CSR on use: callers scale their estimate for that). Reads no
@@ -246,12 +266,33 @@ def lognorm_by_columns(adaptor) -> bool:
         return False
 
 
+# Stored values handled at a time by the per-value passes below (measured_genes, the row sums
+# of squares): a whole-matrix mask, index copy (bincount widens int32 to int64) and M * M made
+# TF / pathway activity rise 2.66x the matrix read on a backed kidney (39k x 35k, v0.98).
+VALUE_BLOCK = 1 << 22
+
+
 def measured_genes(M) -> np.ndarray:
     """Genes expressed in at least one cell (decoupler drops the others)."""
     if sp.issparse(M):
         M = sp.csr_matrix(M)
-        return np.bincount(M.indices[M.data != 0], minlength=M.shape[1]) > 0
+        seen = np.zeros(M.shape[1], dtype=bool)
+        for lo in range(0, M.nnz, VALUE_BLOCK):
+            data, idx = M.data[lo:lo + VALUE_BLOCK], M.indices[lo:lo + VALUE_BLOCK]
+            seen[idx[data != 0]] = True
+        return seen
     return np.count_nonzero(np.asarray(M), axis=0) > 0
+
+
+def _row_sums_of_squares(M: sp.csr_matrix) -> np.ndarray:
+    """``M.multiply(M).sum(axis=1)`` as float64, a block of rows at a time (no copy of M)."""
+    out = np.empty(M.shape[0], dtype=np.float64)
+    per_row = max(1, M.nnz // max(1, M.shape[0]))
+    step = max(1, VALUE_BLOCK // per_row)
+    for i in range(0, M.shape[0], step):
+        blk = M[i:i + step]
+        out[i:i + step] = np.asarray(blk.multiply(blk).sum(axis=1), dtype=np.float64).ravel()
+    return out
 
 
 @dataclass
@@ -274,7 +315,7 @@ class CellModel:
         n = network.n_features
         if sp.issparse(M):
             s1 = np.asarray(M.sum(axis=1), dtype=np.float64).ravel()
-            s2 = np.asarray(M.multiply(M).sum(axis=1), dtype=np.float64).ravel()
+            s2 = _row_sums_of_squares(M)
         else:
             Md = M.astype(np.float64, copy=False)
             s1, s2 = Md.sum(axis=1), (Md * Md).sum(axis=1)
@@ -299,16 +340,27 @@ class CellModel:
         xw = np.asarray(self.M @ w.toarray()).reshape(-1, 1)
         return self._t(xw, slice(None), [j]).ravel().astype(np.float32)
 
-    def blocks(self, rows: int = _ROWS):
+    def block_rows(self) -> int:
+        """Cells per block: the float64 cells x sources arrays of one block within
+        KEEP_BLOCK_BYTES, and its rows of M (copied, cast to float64 by the product) within
+        VALUE_BLOCK values. A fixed 20,000 rows held ~0.9 GB with CollecTRI's sources and half
+        the matrix with PROGENy's (TF motifs 4.4x, PROGENy 1.7x their reservation, v0.98)."""
+        n, n_genes = self.M.shape
+        per_row = max(1, self.M.nnz // max(1, n)) if sp.issparse(self.M) else max(1, n_genes)
+        by_scores = KEEP_BLOCK_BYTES // (_BLOCK_COPIES * 8 * max(1, len(self.net.sources)))
+        return max(1, min(_ROWS, by_scores, VALUE_BLOCK // per_row))
+
+    def blocks(self, rows: int | None = None):
         """(row slice, cells x sources activity) for every source, a block of cells at a time."""
         n = self.M.shape[0]
+        rows = rows or self.block_rows()
         for i in range(0, n, rows):
             sl = slice(i, min(n, i + rows))
             xw = self.M[sl] @ self.net.W
             xw = xw.toarray() if sp.issparse(xw) else np.asarray(xw)
             yield sl, self._t(xw, sl, slice(None))
 
-    def all(self, rows: int = _ROWS) -> np.ndarray:
+    def all(self, rows: int | None = None) -> np.ndarray:
         """cells x sources activity (float32); memory grows with both."""
         out = np.empty((self.M.shape[0], len(self.net.sources)), dtype=np.float32)
         for sl, t in self.blocks(rows):
@@ -352,8 +404,7 @@ class CellScores:
 
     @classmethod
     def of(cls, model: CellModel) -> "CellScores":
-        rows = max(1, KEEP_BLOCK_BYTES // (_BLOCK_COPIES * 8 * max(1, len(model.net.sources))))
-        return cls(net=model.net, scores=model.all(rows=min(rows, _ROWS)))
+        return cls(net=model.net, scores=model.all())
 
     def source(self, name: str) -> np.ndarray:
         return self.scores[:, self.net.sources.index(name)]

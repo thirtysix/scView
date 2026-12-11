@@ -458,7 +458,7 @@ async def rank_trend_genes(
         else:
             idx, _ = ptg.cells_used(adata, column, body.groups_column, body.groups)
         try:
-            need = await asyncio.to_thread(activity.lognorm_bytes, adaptor, len(idx))
+            need = await asyncio.to_thread(activity.scoring_bytes, adaptor, len(idx))
         except ValueError:  # nothing to test: trend_genes says so
             need = 0
         what = working_copy.subject(dm, dataset_id, need, "Genes along pseudotime")

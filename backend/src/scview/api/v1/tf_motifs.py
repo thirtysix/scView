@@ -233,7 +233,7 @@ async def run(
             return result
 
         try:  # a backed dataset's matrix is read whole: room for it held while the run reads it
-            need = await asyncio.to_thread(activity.lognorm_bytes, adaptor)
+            need = await asyncio.to_thread(activity.scoring_bytes, adaptor)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
         what = working_copy.subject(dm, dataset_id, need, "Upstream TF candidates")
