@@ -186,9 +186,15 @@ async def pseudotime(
             **({"n_off_lineage": len(off)} if len(off) > 12 else {})}
     if lineage.get("off_lineage") and any("not on a path" in w for w in out["warnings"]):
         # groups off the root's lineage: their own dataset gives a pseudotime of the lineage alone
+        # ... and says what it is without (QA round 12: it dropped the cells the process was followed to)
+        left = [x.get("group") for x in lineage["off_lineage"]]
         out["subset"] = {"call": "subset_dataset", "dataset_id": dataset_id, "column": lineage.get("column"),
                          "values": lineage.get("lineage") or [],
-                         "then": "run_pipeline on the new id, then pseudotime there from the same root"}
+                         "then": "run_pipeline on the new id, then pseudotime there from the same root",
+                         "leaves_out": left[:12], **({"n_left_out": len(left)} if len(left) > 12 else {}),
+                         "note": ("The subset is the root's lineage alone. A process that ends in a group it "
+                                  "leaves out is not linked to the root on this graph: neither this pseudotime "
+                                  "nor the subset shows that step.")}
     out["next"] = (f"pseudotime_genes(column='{column}'); "
                    + (f"plot(kind='violin', value_column='{column}', groupby='{groupby}'); " if groupby else "")
                    + f"plot(color_by='{column}')")

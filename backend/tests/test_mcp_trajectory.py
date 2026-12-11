@@ -207,9 +207,12 @@ async def test_pseudotime_off_lineage_names_the_subset_call(client, dataset_mana
     did = _register(dataset_manager, _two_lineages(), "mlin")
     r = await _call("pseudotime", {"dataset_id": did, "root_column": "grp", "root_value": "P1"})
     assert any("not on a path" in w for w in r["warnings"])
-    assert r["subset"] == {"call": "subset_dataset", "dataset_id": did, "column": "grp",
-                           "values": ["P1", "P2", "P3"],
-                           "then": "run_pipeline on the new id, then pseudotime there from the same root"}
+    subset = r["subset"]
+    assert {k: subset[k] for k in ("call", "dataset_id", "column", "values", "then")} == {
+        "call": "subset_dataset", "dataset_id": did, "column": "grp", "values": ["P1", "P2", "P3"],
+        "then": "run_pipeline on the new id, then pseudotime there from the same root"}
+    # The subset says what it is without: the user may be following the process to one of those
+    assert subset["leaves_out"] == ["Q"] and "not linked to the root" in subset["note"]
     chk = r["lineage_check"]
     assert chk["column"] == "grp" and chk["n_on_lineage"] == 3 and chk["min_share"] == 0.01
     assert chk["off_lineage"][0]["group"] == "Q" and chk["off_lineage"][0]["widest_share"] < 0.01

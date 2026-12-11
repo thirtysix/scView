@@ -301,9 +301,21 @@ def test_dpt_warns_when_groups_sit_off_the_roots_lineage():
     assert w.startswith("1 groups of grp (120 of 480 cells, 25%) are not on a path from 'P1'")
     assert f"'Q' ({q['median_pseudotime']:.2g})" in w and "'P1', 'P2', 'P3'" in w
     assert "New dataset…" in w and "subset_dataset" in w  # how to make the lineage's own dataset
+    # ... and what that dataset is without (QA round 12: the subset dropped the cells the user was
+    # following the process to, with no word of it)
+    assert w.endswith("That dataset leaves out the groups above: a process that ends in one of them is not linked "
+                      "to the root on this graph, and neither this pseudotime nor the lineage's dataset shows "
+                      "that step.")
     # Q's own root: P1 - P3 are off its lineage the same way
     other = compute_dpt(a, "grp", "Q")
     assert [x["group"] for x in other["root_checks"]["lineage"]["off_lineage"]] == ["P1", "P2", "P3"]
+
+
+def test_a_cell_root_s_lineage_warning_names_the_cell():
+    a = _two_lineages()
+    compute_paga(a, "grp")
+    (w,) = [x for x in compute_dpt(a, root_cell="c5")["warnings"] if "not on a path" in x]
+    assert "are not on a path from the root (cell 'c5', in 'P1'): every route" in w
 
 
 def test_a_small_group_between_two_lineages_does_not_join_them():

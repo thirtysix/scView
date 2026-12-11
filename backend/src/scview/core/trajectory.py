@@ -604,13 +604,19 @@ def widest_routes(both: np.ndarray, out_edges: np.ndarray, root: int) -> tuple[n
 
 
 def lineage_check(adata, work: ad.AnnData, pt: np.ndarray, column: str,
-                  root: str | None) -> dict[str, Any] | None:
+                  root: str | None, given: str | None = None) -> dict[str, Any] | None:
     """The groups of ``column`` that DPT orders (finite pseudotime) but that sit off the root's
     lineage: the widest route to them from the root group (most shared kNN edges at its weakest
     link, ``widest_routes``) falls under ``LINEAGE_MIN_SHARE``. Their pseudotime is distance from
     the root through a weak link, not progress along a process. The block also names the weakest
     link of the groups kept on the lineage (``weakest_on``): how close the check came. None when
-    it cannot be read."""
+    it cannot be read.
+
+    With enough cells off the lineage the block carries a ``warning`` and, apart from it, the
+    ``advice`` (read within the lineage, or make its dataset, which is said to leave the other
+    groups out: QA round 12's suggested subset dropped the cells the user followed the process
+    to, with no word of it). ``given``: the root as the user gave it, when ``root`` is only the
+    group its cell falls in (a cell root)."""
     if root is None or column not in adata.obs.columns or "distances" not in work.obsp:
         return None
     order, labels = _group_labels(adata, column)
@@ -646,15 +652,19 @@ def lineage_check(adata, work: ad.AnnData, pt: np.ndarray, column: str,
         more = f" and {len(rows) - LINEAGE_NAMED} more" if len(rows) > LINEAGE_NAMED else ""
         lineage = ", ".join(f"'{g}'" for g in out["lineage"][:LINEAGE_NAMED + 2]) + (
             " and more" if len(out["lineage"]) > LINEAGE_NAMED + 2 else "")
+        start = f"'{root}'" if given is None else f"the root ({given}, in '{root}')"
         out["warning"] = (
             f"{len(rows)} groups of {column} ({n_off:,} of {n_all:,} cells, {n_off / n_all:.0%}) are not on a path "
-            f"from '{root}': every route to them crosses a link where under {LINEAGE_MIN_SHARE:.0%} of the smaller "
+            f"from {start}: every route to them crosses a link where under {LINEAGE_MIN_SHARE:.0%} of the smaller "
             f"group's neighbours are in the other (a small group in between counts as narrow as its fewer links). "
             f"DPT still gives them a pseudotime, latest first (median "
             f"shown): {named}{more}. "
-            "That value is distance from the root, not progress along a process. Read the pseudotime within the "
-            f"root's lineage ({lineage}), or make a dataset of the lineage's cells and compute it there (Unified "
-            "View: select the groups, then New dataset…; MCP: subset_dataset).")
+            "That value is distance from the root, not progress along a process.")
+        out["advice"] = (
+            f"Read the pseudotime within the root's lineage ({lineage}), or make a dataset of the lineage's cells "
+            "and compute it there (Unified View: select the groups, then New dataset…; MCP: subset_dataset). "
+            "That dataset leaves out the groups above: a process that ends in one of them is not linked to the "
+            "root on this graph, and neither this pseudotime nor the lineage's dataset shows that step.")
     return out
 
 
@@ -742,7 +752,8 @@ def compute_dpt(adata, root_column: str | None = None, root_value: str | None = 
 
     def _lineage(col: str) -> dict[str, Any] | None:
         if col not in lineages:
-            lineages[col] = lineage_check(adata, work, pt, col, root_group_in(adata, col, iroot))
+            lineages[col] = lineage_check(adata, work, pt, col, root_group_in(adata, col, iroot),
+                                          f"cell '{root_cell}'" if by_cell else None)
         return lineages[col]
 
     def lineage_of(col: str, group: str) -> set[str] | None:
@@ -760,8 +771,9 @@ def compute_dpt(adata, root_column: str | None = None, root_value: str | None = 
         lineage = _lineage(lineage_col)
         if lineage is not None:
             checks["lineage"] = lineage
+            advice = lineage.pop("advice", "")
             if lineage.get("warning"):
-                warnings.append(lineage.pop("warning"))
+                warnings.append(f"{lineage.pop('warning')} {advice}")
 
     params: dict[str, Any] = {
         "column": DPT_COLUMN,
