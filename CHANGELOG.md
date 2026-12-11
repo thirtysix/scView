@@ -6,6 +6,12 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.98.0] - 2026-12-11
+
+Memory: closing a dataset gives its memory back at once and drops its saved tables, and TF and pathway activity,
+upstream TF candidates and genes along pseudotime reserve what they use on a dataset opened from disk (they
+used 2-4x their reservation) while using about half as much.
+
 ### Fixed
 - Closing a dataset now gives its memory back at once. Before, the close kept the dataset alive while it freed
   memory, so nothing came back until some later request: closing a 39,000-cell kidney dataset left the server at
