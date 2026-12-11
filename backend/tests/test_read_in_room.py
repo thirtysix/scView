@@ -211,3 +211,34 @@ async def test_close_dataset_tool(client, dataset_manager, backed):
     out = json.loads("".join(getattr(b, "text", "") for b in r.content))
     assert out["dataset_id"] == did and out["was_open"] is True
     assert did not in dataset_manager.cached_ids()
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["in_memory", "read_in"])
+async def test_close_gives_back_the_dataset_it_closed(dataset_manager, monkeypatch, on_disk):
+    """The give-back inside close must find the closed dataset free: a local reference to the
+    adaptor kept it alive through the gc, and Kang gave back 65 of the 388 MB it took (v0.98)."""
+    import gc
+    import weakref
+
+    if on_disk:
+        monkeypatch.setattr("scview.core.anndata_adaptor.BACKED_MIN_BYTES", 0)
+    did = _register(Path(dataset_manager.data_dir))
+    adaptor = await (_read_in(dataset_manager, did) if on_disk else dataset_manager.get_or_load_dataset(did))
+    assert not adaptor.adata.isbacked
+    ref = weakref.ref(adaptor.adata)
+    del adaptor
+    seen = []
+
+    def release():
+        gc.collect()
+        seen.append(ref() is None)
+
+    monkeypatch.setattr(memory_budget, "release_memory", release)
+    from scview.core import uns_history
+
+    assert did in uns_history._baseline  # noted on open
+    out = await dataset_manager.close_dataset(did)
+    assert out["was_open"] is True
+    assert seen == [True]
+    assert did not in uns_history._baseline  # its saved marker tables go with it
+

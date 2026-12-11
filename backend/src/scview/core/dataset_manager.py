@@ -475,6 +475,7 @@ class DatasetManager:
     def _drop(self, dataset_id: str) -> None:
         self._load_order.remove(dataset_id)
         adaptor = self._datasets.pop(dataset_id, None)
+        uns_history.forget(dataset_id)  # see evict
         if adaptor:
             adaptor.close()
             logger.info("Evicted dataset %s from cache", dataset_id)
@@ -871,6 +872,9 @@ class DatasetManager:
             return {"was_open": False, "used_before": before, "used_after": before}
         self.evict(dataset_id)
         adaptor.drop_read_in()
+        # Let go before the give-back: while this local refers to the adaptor, gc cannot
+        # free its AnnData and the close gave back nothing (Kang: 65 of 388 MB, v0.98).
+        del adaptor
         await asyncio.to_thread(memory_budget.release_memory)
         return {"was_open": True, "used_before": before,
                 "used_after": memory_budget.read_budget().used_bytes}
@@ -1033,6 +1037,9 @@ class DatasetManager:
         self._generation[dataset_id] = self._generation.get(dataset_id, 0) + 1
         in_flight = self._loading.pop(dataset_id, None)  # the next access reads the file again
         adaptor = self._datasets.pop(dataset_id, None)
+        # The saved markers / enrichment it remembers would outlive the dataset (an atlas's
+        # marker tables, per label column); the next open notes them again from the file.
+        uns_history.forget(dataset_id)
         if adaptor:
             request_pins.let_go(adaptor)  # the request that drops it reads it no more
             adaptor.close()

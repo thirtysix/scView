@@ -6,6 +6,14 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Closing a dataset now gives its memory back at once. Before, the close kept the dataset alive while it freed
+  memory, so nothing came back until some later request: closing a 39,000-cell kidney dataset left the server at
+  2.41 GB instead of 0.32 GB.
+- A dataset dropped from memory no longer leaves its saved marker and enrichment tables behind (110 MB for three
+  label columns of a 35,000-gene dataset, kept until the dataset was deleted). Together with the fix above, this is
+  what held a long session's memory with nothing open (QA round 12: 3.6 GB, against 0.57 GB fresh).
+
 ## [0.97.0] - 2026-12-10
 
 Honest labels and refusals from QA round 12: annotation names the marker databases it could not use and qualifies
