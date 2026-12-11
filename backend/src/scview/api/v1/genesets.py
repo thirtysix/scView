@@ -413,7 +413,15 @@ def _aucell(adata, gene_set: list[str], max_rank: int | None):
 # in this table: core/score_genes.py holds nothing per stored value but the shifted log of
 # counts (``score_genes.in_memory_bytes``; 2 B per value here was 9-11x its rise on 178M
 # values, research/v099/score/notes.md).
-SCORE_BYTES_PER_VALUE = {"aucell": 10, "ssgsea": 11, "gsva": 21, "compare": 21}
+# AUCell after a give-back, 185M values by rows (2026-12-11): 12.0-12.5, the non-zero values'
+# gene indices and numpy's int64 copy of them while the detected genes are counted
+# (``aucell.detected_genes``); 10 was 17-20% under.
+SCORE_BYTES_PER_VALUE = {"aucell": 13, "ssgsea": 11, "gsva": 21, "compare": 21}
+# AUCell (and the comparison, which runs it) ranks a CSR: a matrix stored by genes is made one
+# first, held beside it (its values and indices again: 20.0 B per value measured in all on
+# float32 values with int32 indices, where 10 was said).
+BY_GENES_METHODS = ("aucell", "compare")
+AUCELL_FIXED_BYTES = 32 * 1024**2  # 13,836 cells, 9.7M values: 119-128 MiB against 120 per value
 
 
 def _ranks_on_disk(adaptor) -> bool:
@@ -458,6 +466,8 @@ def _scoring_need(adaptor, method: str) -> int:
     score_genes: ``score_genes.in_memory_bytes``), a backed dataset's read-in included
     (``working_copy.copy_bytes``); 0 for a large dataset (scored from its gene store) or when
     it cannot be estimated. Reads no matrix."""
+    import scipy.sparse as sp
+
     from scview.core import score_genes as sg
     from scview.core.activity import lognorm_source
 
@@ -473,8 +483,16 @@ def _scoring_need(adaptor, method: str) -> int:
             M = adata.raw.X if adata.raw is not None else adata.X
         if method == "score_genes":
             return int(working_copy.copy_bytes(adaptor) + sg.in_memory_bytes(M, counts))
-        nnz, _, _ = sg._sizes(M)
-        return int(working_copy.copy_bytes(adaptor) + nnz * SCORE_BYTES_PER_VALUE[method])
+        if method == "aucell":  # ranks .raw when the dataset has one (``aucell.rank_matrix``)
+            M = adata.raw.X if adata.raw is not None else adata.X
+        nnz, b, i = sg._sizes(M)
+        need = nnz * SCORE_BYTES_PER_VALUE[method]
+        by_rows = getattr(M, "format", "csr") == "csr"
+        if method in BY_GENES_METHODS and (sp.issparse(M) or hasattr(M, "group")) and not by_rows:
+            need += nnz * (b + i)
+        if method == "aucell":
+            need += AUCELL_FIXED_BYTES
+        return int(working_copy.copy_bytes(adaptor) + need)
     except Exception as e:  # never block a score on its estimate
         logger.warning("No memory estimate for %s scoring: %s", method, e)
         return 0

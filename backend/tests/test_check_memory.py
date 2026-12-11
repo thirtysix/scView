@@ -110,6 +110,8 @@ async def test_scoring_a_gene_set_holds_its_estimate(client, dataset_manager, mo
     nnz = M.nnz if sp.issparse(M) else int(np.prod(M.shape))
     if method == "score_genes":  # nothing per stored value of log values (core/score_genes.py)
         need = score_genes.in_memory_bytes(M, False)
+    elif method == "aucell":  # ranks .raw
+        need = adaptor.adata.raw.X.nnz * genesets.SCORE_BYTES_PER_VALUE[method] + genesets.AUCELL_FIXED_BYTES
     else:
         need = nnz * genesets.SCORE_BYTES_PER_VALUE[method]
     assert genesets._scoring_need(adaptor, method) == need > 0
@@ -165,5 +167,29 @@ def test_score_genes_estimate_adds_the_shifted_log_on_counts():
     wide = counts.copy()
     wide.indices, wide.indptr = wide.indices.astype(np.int64), wide.indptr.astype(np.int64)
     assert extra(wide) == pytest.approx(nnz * 16, abs=2)
-    adaptor = SimpleNamespace(is_large=False, adata=ad.AnnData(X=counts))
-    assert genesets._scoring_need(adaptor, "aucell") == nnz * genesets.SCORE_BYTES_PER_VALUE["aucell"]
+
+
+def test_aucell_and_the_comparison_count_the_csr_made_of_a_matrix_stored_by_genes():
+    """AUCell in memory on 185M float32 values: 2,121-2,126 MiB stored by rows (1,696-1,767 said),
+    3,530-3,536 stored by genes (the same said); the comparison by genes 3,541-3,846 (3,562-3,711)."""
+    from types import SimpleNamespace
+
+    from scview.api.v1 import genesets
+
+    rng = np.random.default_rng(0)
+    counts = sp.csr_matrix(rng.poisson(1.0, size=(200, 300)).astype(np.float32))
+    nnz, per = counts.nnz, genesets.SCORE_BYTES_PER_VALUE
+
+    def need(M, method) -> int:
+        return genesets._scoring_need(SimpleNamespace(is_large=False, adata=ad.AnnData(X=M)), method)
+
+    assert per["aucell"] >= 13
+    assert need(counts, "aucell") == nnz * per["aucell"] + genesets.AUCELL_FIXED_BYTES
+    assert need(sp.csc_matrix(counts), "aucell") - need(counts, "aucell") == nnz * (4 + 4)
+    assert need(sp.csc_matrix(counts), "compare") - need(counts, "compare") == nnz * (4 + 4)
+    assert need(sp.csc_matrix(counts.astype(np.float64)), "compare") - need(counts, "compare") == nnz * (8 + 4)
+    assert need(sp.csc_matrix(counts), "ssgsea") == need(counts, "ssgsea") == nnz * per["ssgsea"]
+    # ranked: .raw when there is one, whatever X holds
+    a = ad.AnnData(X=np.log1p(counts.toarray()) * 0.7)
+    a.raw = ad.AnnData(X=counts)
+    assert genesets._scoring_need(SimpleNamespace(is_large=False, adata=a), "aucell") == need(counts, "aucell")
