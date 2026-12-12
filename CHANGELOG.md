@@ -22,6 +22,11 @@ All notable changes to scView are documented here. The format is based on
   platelets on a COVID PBMC atlas went unsaid (QA round 13). The preview now lists the card's flags
   (`removal_flags`, and `last_filtering_flags` for the cells the last filtering removed), and the QC report raises
   the last filtering's flags as concerns.
+- scView stays responsive while a label edit or another obs/uns save of a large dataset copies its matrices into
+  the new file. The copy held the Python interpreter's lock from start to end, so no other request was answered
+  meanwhile (5-20 s with no answer to /health on a 647,000-cell atlas, QA round 13). Files of 256 MB or more are
+  now copied in a child process: the longest pause in a 1.6 GB copy fell from 1.05 s to 0.1 s, and each copy
+  takes about 0.3-0.7 s longer.
 
 ## [0.99.0] - 2026-12-11
 
