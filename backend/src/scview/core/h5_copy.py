@@ -11,8 +11,23 @@ in the new file).
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+
 import h5py
 import numpy as np
+
+# A source file this large is copied in a child process. h5py holds the GIL through a copy
+# (H5Ocopy), so every other thread, the event loop's included, stopped for all of it: /health
+# silent 5-20 s in each label edit of a 647k-cell atlas (3.7 GB of matrices copied; v1.00).
+# Below it the child's start (0.25 s of imports) costs more than the copy stalls.
+CHILD_COPY_BYTES = 256 * 1024**2
+
+
+class CopyError(OSError):
+    """The child process copying a file failed (or was killed)."""
 
 
 def copy(src: h5py.Group | h5py.Dataset, parent: h5py.Group, name: str) -> None:
@@ -73,7 +88,8 @@ def repoint(src: h5py.Group | h5py.Dataset, dst: h5py.Group | h5py.Dataset) -> i
     return n
 
 
-def compact_copy(src_path, dst_path, leave_out=(), create: dict | None = None) -> None:
+def compact_copy(src_path, dst_path, leave_out=(), create: dict | None = None, *,
+                 child: bool | None = None) -> None:
     """A new file ``dst_path`` with everything of ``src_path`` but the paths in
     ``leave_out`` (a top-level name, "obs", or a path below it: "uns/markers", or a tuple
     ``("uns", name)``, ``("uns", "neighbors", "rp_forest")`` of names as typed, which may
@@ -82,10 +98,31 @@ def compact_copy(src_path, dst_path, leave_out=(), create: dict | None = None) -
     left-out elements stays in the file: HDF5 does not give a deleted element's space back,
     so a label edit saved that way grew the file by the size of obs each time (0.545 ->
     0.563 -> 0.575 GB over two edits). Stored chunks are copied as they are (no decompression). ``create``:
-    ``h5py.File`` keywords for the new file (a large dataset's free-space settings)."""
+    ``h5py.File`` keywords for the new file (a large dataset's free-space settings).
+    ``child``: copy in a child process (default: a source of ``CHILD_COPY_BYTES`` or more), so
+    the copy does not hold this process's GIL; raises ``CopyError`` when the child fails."""
     from scview.core import h5_names
 
     skip = {h5_names.path(*p) if isinstance(p, tuple) else str(p).strip("/") for p in leave_out}
+    if child is None:
+        child = os.path.getsize(src_path) >= CHILD_COPY_BYTES
+    if child:
+        _copy_in_child(str(src_path), str(dst_path), sorted(skip), create)
+    else:
+        _compact(src_path, dst_path, skip, create)
+
+
+def _copy_in_child(src_path: str, dst_path: str, skip: list[str], create: dict | None) -> None:
+    payload = json.dumps({"src": src_path, "dst": dst_path, "skip": skip, "create": create})
+    proc = subprocess.run([sys.executable, "-m", "scview.core.h5_copy"], input=payload.encode(),
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+    if proc.returncode != 0:
+        tail = " ".join(proc.stderr.decode(errors="replace").strip().splitlines()[-3:])
+        raise CopyError(f"Copying {src_path} failed (child exit {proc.returncode}): {tail}")
+
+
+def _compact(src_path, dst_path, skip: set[str], create: dict | None) -> None:
+    """``compact_copy`` in this process, ``skip`` as resolved paths."""
 
     def put(src, parent, name: str, at: str) -> None:
         """``src`` (at path ``at``) into ``parent``: whole, or, when something below it is
@@ -106,3 +143,12 @@ def compact_copy(src_path, dst_path, leave_out=(), create: dict | None = None) -
         for key in fi.keys():
             if key not in skip:
                 put(fi[key], fo, key, key)
+
+
+def _child() -> None:
+    d = json.loads(sys.stdin.buffer.read())
+    _compact(d["src"], d["dst"], set(d["skip"]), d["create"])
+
+
+if __name__ == "__main__":
+    _child()

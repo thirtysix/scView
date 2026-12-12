@@ -6,6 +6,30 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-12
+
+### Fixed
+- Other views of a dataset answer while a PAGA graph or a pseudotime computes on it. Every read waited for the
+  work to end (History, embeddings and metadata over 40 s on a 647,000-cell atlas, QA round 13); both add their
+  column and record at the very end, so reads are served the dataset as it is meanwhile. Edits and runs on that
+  dataset still wait for it.
+- A pseudotime on a dataset in memory saves its column into a copy of the file, as PAGA does, instead of writing
+  the whole dataset again (80 of a pseudotime's 95 s on that atlas).
+- PAGA and pseudotime on a dataset with no stored neighbour graph reserve what building it uses. They counted
+  the pipeline's whole neighbours step per cell and reserved 4.5-5 times their rise (9.2 GB for 2.0 on the
+  atlas); now 1.3-1.9 times, measured at 50,000-650,000 cells on first and later requests. A built graph's
+  distance links were counted at 14 per cell instead of 16.
+- A cell type that QC filtering takes a large share of is now named outside the "Who gets removed" card too. The
+  MCP filter preview returned only a table of p-values, so the default % mito rule removing 34-58% of the
+  platelets on a COVID PBMC atlas went unsaid (QA round 13). The preview now lists the card's flags
+  (`removal_flags`, and `last_filtering_flags` for the cells the last filtering removed), and the QC report raises
+  the last filtering's flags as concerns.
+- scView stays responsive while a label edit or another obs/uns save of a large dataset copies its matrices into
+  the new file. The copy held the Python interpreter's lock from start to end, so no other request was answered
+  meanwhile (5-20 s with no answer to /health on a 647,000-cell atlas, QA round 13). Files of 256 MB or more are
+  now copied in a child process: the longest pause in a 1.6 GB copy fell from 1.05 s to 0.1 s, and each copy
+  takes about 0.3-0.7 s longer.
+
 ## [0.99.0] - 2026-12-11
 
 ### Fixed

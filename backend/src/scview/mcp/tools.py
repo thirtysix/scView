@@ -634,7 +634,8 @@ async def qc_filter_preview(
 ) -> str:
     """The cells the filtering step would remove with these thresholds (nothing is changed):
     overall, per rule, per sample and per cluster, with warnings for a sample or cluster
-    mostly lost. Thresholds left out take the pipeline's defaults; every filtering parameter
+    mostly lost; removal_flags names a cell type that loses over 30% or whose loss depends on
+    the condition, and last_filtering_flags the same for the cells the last filtering removed. Thresholds left out take the pipeline's defaults; every filtering parameter
     run_pipeline takes can be previewed here, named without its qc_ prefix (qc_pct_mt_floor ->
     pct_mt_floor). In MAD mode each sample's cuts are in mad_thresholds, with the genes cut's
     and the % mito bound's source (the MAD bound or the floor)."""
@@ -679,6 +680,13 @@ async def qc_filter_preview(
             "condition": (audit.get("condition") or {}).get("column"),
             "flagged": table(flagged, ["name", "n_cells", "n_removed", "high", "high_rate", "low",
                                        "low_rate", "max_diff_pp", "p"], n)}
+    # The audit's flags in words: a cell type losing over 30%, a loss that depends on the condition
+    # (QA-13: platelets 34-58% removed by the % mito rule, with nothing in the reply's headline).
+    if audit.get("flags"):
+        out["removal_flags"] = [f["message"] for f in audit["flags"][:n]]
+    rec = d.get("recorded") or {}
+    if rec and not rec.get("stale") and rec.get("flags"):
+        out["last_filtering_flags"] = [f["message"] for f in rec["flags"][:n]]
     return dumps(out, _max_chars(limit))
 
 

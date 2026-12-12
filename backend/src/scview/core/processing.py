@@ -74,6 +74,7 @@ def _give_back_memory() -> None:
 
 async def _claim(dm: DatasetManager, dataset_id: str,
                  admit: Callable[[AnnDataAdaptor], Awaitable[None]] | None = None,
+                 readable: bool = False,
                  ) -> tuple[AnnDataAdaptor, Callable[[], None]]:
     """Take the dataset's lock, load it, and mark it busy. Returns the adaptor and
     the function that undoes all three (and drops the cached copy). ``admit``: awaited with
@@ -91,7 +92,7 @@ async def _claim(dm: DatasetManager, dataset_id: str,
     if adaptor is None:
         lock.release()
         raise HTTPException(status_code=404, detail=f"Dataset '{dataset_id}' not found.")
-    dm.mark_busy(dataset_id)
+    dm.mark_busy(dataset_id, readable=readable)
 
     released = False
 
@@ -366,6 +367,7 @@ async def run_exclusive(
     light: bool = False,
     on_end: Callable[[], None] | None = None,
     admit: Callable[[AnnDataAdaptor], Awaitable[None]] | None = None,
+    readable: bool = False,
 ) -> T:
     """Run ``work(adaptor)`` in a worker thread with the dataset to itself, then
     reload the dataset from disk. ``control``: the pipeline run ``work`` makes
@@ -380,9 +382,11 @@ async def run_exclusive(
     that waits for a run on its dataset while holding a reservation is counted by that
     run's pre-step check (``DatasetManager.outstanding``), which then waits for the request
     that waits for it, ``QUEUE_WAIT_SECONDS`` long. A refusal raised by ``admit`` leaves the
-    dataset open as it was."""
+    dataset open as it was. ``readable``: requests are served the dataset as it is while
+    the work runs (``DatasetManager.mark_busy``): only for work that changes what they read
+    at its very end."""
     try:
-        adaptor, claimed = await _claim(dm, dataset_id, admit)
+        adaptor, claimed = await _claim(dm, dataset_id, admit, readable)
     except BaseException:
         if on_end is not None:
             on_end()
