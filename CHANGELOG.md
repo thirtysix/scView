@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-12
+
 ### Fixed
 - Other views of a dataset answer while a PAGA graph or a pseudotime computes on it. Every read waited for the
   work to end (History, embeddings and metadata over 40 s on a 647,000-cell atlas, QA round 13); both add their
