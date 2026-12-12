@@ -378,3 +378,47 @@ def test_a_p_too_small_for_a_float_is_not_given_as_zero():
     assert test["statistic"] > 1600 and test["p"] == qc_filter.P_FLOOR == 1e-300
     small = qc_filter.rate_test(np.array([50, 20]), np.array([500, 500]), ["a", "b"])
     assert 1e-300 < small["p"] < 0.01  # an ordinary p is untouched
+
+
+# --- the flags outside the card (QA-13: platelets 34-58% removed, nothing in a headline) ------
+
+
+async def test_the_mcp_preview_names_the_flags_of_the_preview_and_of_the_last_filtering(
+        client, dataset_manager):
+    from tests.test_mcp import _call
+
+    a = _counts_dataset()
+    q = {"mode": "fixed", "min_genes": 0, "max_pct_mt": 20}
+    did = _register(dataset_manager, a, "audmcp1")
+    r = await _call("qc_filter_preview", {"dataset_id": did, **q})
+    assert any(m.startswith("Removes ") and " of B " in m for m in r["removal_flags"])
+    assert any("the loss depends on 'stim'" in m for m in r["removal_flags"])
+    assert "last_filtering_flags" not in r  # never filtered
+    kept, _ = _run_filtering(a.copy(), _fixed(min_genes=0, max_pct_mt=20))
+    did2 = _register(dataset_manager, kept, "audmcp2")
+    r = await _call("qc_filter_preview", {"dataset_id": did2, **q})
+    assert any("In B, Max % mito removes 100% of drug cells" in m for m in r["last_filtering_flags"])
+
+
+def test_the_qc_report_raises_what_the_filtering_step_removed_as_a_concern(tmp_path, monkeypatch):
+    from scview.core import qc_report
+    from scview.core.anndata_adaptor import AnnDataAdaptor
+
+    a = _counts_dataset()
+    kept, _ = _run_filtering(a.copy(), _fixed(min_genes=0, max_pct_mt=20))
+    p = tmp_path / "f.h5ad"
+    kept.write_h5ad(p)
+    concerns = [c.detail for c in qc_report.build_facts(AnnDataAdaptor(str(p))).concerns
+                if c.ref == "qc:filtering"]
+    assert concerns and all(c.startswith("Filtering: ") for c in concerns)
+    assert any("In B, Max % mito removes 100% of drug cells" in c for c in concerns)
+    monkeypatch.setattr(qc_report, "REMOVAL_FLAGS_SHOWN", 1)
+    more = [c.detail for c in qc_report.build_facts(AnnDataAdaptor(str(p))).concerns
+            if c.ref == "qc:filtering"]
+    assert len(more) == 2 and "more cell groups lost" in more[1]
+    # Nothing filtered (no record), or a record that no longer adds up: no concern.
+    for b in (a, kept[:100].copy()):
+        q = tmp_path / "g.h5ad"
+        b.write_h5ad(q)
+        assert not [c for c in qc_report.build_facts(AnnDataAdaptor(str(q))).concerns
+                    if c.ref == "qc:filtering"]

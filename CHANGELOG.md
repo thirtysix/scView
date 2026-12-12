@@ -17,6 +17,11 @@ All notable changes to scView are documented here. The format is based on
   the pipeline's whole neighbours step per cell and reserved 4.5-5 times their rise (9.2 GB for 2.0 on the
   atlas); now 1.3-1.9 times, measured at 50,000-650,000 cells on first and later requests. A built graph's
   distance links were counted at 14 per cell instead of 16.
+- A cell type that QC filtering takes a large share of is now named outside the "Who gets removed" card too. The
+  MCP filter preview returned only a table of p-values, so the default % mito rule removing 34-58% of the
+  platelets on a COVID PBMC atlas went unsaid (QA round 13). The preview now lists the card's flags
+  (`removal_flags`, and `last_filtering_flags` for the cells the last filtering removed), and the QC report raises
+  the last filtering's flags as concerns.
 
 ## [0.99.0] - 2026-12-11
 

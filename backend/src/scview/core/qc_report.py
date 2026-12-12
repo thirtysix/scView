@@ -29,7 +29,8 @@ from pydantic import BaseModel
 
 from scview.core.replicates import donor_candidates, pick_donor
 from scview.core import (
-    cluster_qc, doublet_source, doublets, library_concordance, seq_metrics, sex_check, spatial, targeted_panel,
+    cluster_qc, doublet_source, doublets, library_concordance, qc_filter, seq_metrics, sex_check, spatial,
+    targeted_panel,
 )
 from scview.core.anndata_adaptor import per_cell_qc
 from scview.core.assessor import _check_normalization, assess_preprocessing
@@ -138,6 +139,28 @@ def _design(adata) -> tuple[str, list[str], str | None, list[str]]:
     for c in batches:
         parts.append(f"Batch-like column '{c}': {int(obs[c].nunique())} levels.")
     return " ".join(parts), conditions, donor, batches
+
+
+REMOVAL_FLAGS_SHOWN = 3
+
+
+def _removal_flags(adata) -> list[str]:
+    """The removal audit's flags for the cells the last filtering step removed (a cell type
+    losing over 30%, a loss that depends on the condition), at most ``REMOVAL_FLAGS_SHOWN``
+    and a count of the rest. Empty without a record, or when cells changed since."""
+    try:
+        rec = qc_filter.recorded_audit(adata)
+    except Exception as e:  # the report never fails on the audit
+        logger.warning("QC report: removal audit unreadable: %s", e)
+        return []
+    if not rec or rec.get("stale") or not rec.get("flags"):
+        return []
+    flags = [f["message"] for f in rec["flags"]]
+    out = [f"Filtering: {m}" for m in flags[:REMOVAL_FLAGS_SHOWN]]
+    if len(flags) > REMOVAL_FLAGS_SHOWN:
+        out.append(f"Filtering: {len(flags) - REMOVAL_FLAGS_SHOWN} more cell groups lost a large or "
+                   "condition-dependent share (Data Assessment, Who gets removed).")
+    return out
 
 
 def build_facts(adaptor) -> QCFacts:
@@ -279,6 +302,8 @@ def build_facts(adaptor) -> QCFacts:
             step("qc:normalization", "Re-normalise from the raw counts to 1e4 (Reprocess "
                                      "from Scratch).")
     f.quality.append(_fact("qc:filtering", state.filtering.details))
+    for text in _removal_flags(adata):
+        concern("qc:filtering", text)
 
     # --- Design: replicates per condition, batches ---
     for c in conditions:
