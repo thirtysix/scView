@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from scview.api.v1 import saved_scores as saved_scores_api
 from scview.config import Settings
 from scview.core import aucell, gsva, msigdb_species, ssgsea, targeted_panel, working_copy
-from scview.core import large_mode
+from scview.core import large_mode, preflight
 from scview.core.custom_genesets import get_custom_store, is_custom_id
 from scview.core.dataset_manager import DatasetManager
 from scview.core.geneset_sources import custom_collections_for_dataset
@@ -493,6 +493,8 @@ def _scoring_need(adaptor, method: str) -> int:
         if method == "aucell":
             need += AUCELL_FIXED_BYTES
         return int(working_copy.copy_bytes(adaptor) + need)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block a score on its estimate
         logger.warning("No memory estimate for %s scoring: %s", method, e)
         return 0
@@ -507,6 +509,8 @@ _INSTEAD = {"aucell": "In large mode (a pipeline run converts the dataset to it,
 def _read_in_bytes(adaptor) -> int:
     try:
         return max(0, working_copy.copy_bytes(adaptor))
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception:  # noqa: BLE001 - the estimate itself said so
         return 0
 

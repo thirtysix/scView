@@ -197,6 +197,8 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
     only to raise the memory limit to 28 GB)."""
     try:
         copy = await asyncio.to_thread(copy_bytes, adaptor)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block the work on the estimate itself
         logger.warning("No in-memory estimate for %s: %s", dataset_id, e)
         copy = -1 if _backed(adaptor) else 0
@@ -680,6 +682,8 @@ async def read_in(dm, dataset_id: str, adaptor, what: str, then: int = 0, instea
     ``instead``: what does the work without the read-in, said in a refusal."""
     try:
         copy = max(0, await asyncio.to_thread(copy_bytes, adaptor))
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block the work on the estimate itself
         logger.warning("No in-memory estimate for %s: %s", dataset_id, e)
         copy = 0

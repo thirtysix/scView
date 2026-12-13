@@ -53,7 +53,7 @@ from typing import Any, TypeVar
 
 from fastapi import HTTPException
 
-from scview.core import memory_budget, working_copy
+from scview.core import memory_budget, preflight, working_copy
 from scview.core.anndata_adaptor import AnnDataAdaptor
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_lock
@@ -136,7 +136,7 @@ async def _make_run_room(dm: DatasetManager, dataset_id: str, adaptor: AnnDataAd
     if control is not None:
         _queue(dm, dataset_id, control)
     if control is not None and control.plan is not None:
-        from scview.core import large_run, preflight
+        from scview.core import large_run
 
         steps, params = control.plan
         try:
@@ -226,19 +226,21 @@ async def _make_run_room(dm: DatasetManager, dataset_id: str, adaptor: AnnDataAd
         # (``release_run``), so requests beside it count the copy.
         try:
             copy = await asyncio.to_thread(working_copy.copy_bytes, adaptor)
+        except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+            raise
         except Exception:  # noqa: BLE001 - never block the work on the estimate itself
             copy = 0
         if copy > 0:
             dm.reserve_run(dataset_id, copy)
     if need:
-        from scview.core import preflight
-
         # The growth from now: a backed dataset read in (``need_bytes`` counts it when
         # the mode was estimated), then the run's peak over the copy.
         growth = control.mode.need_bytes
         if growth is None:
             try:
                 growth = need + await asyncio.to_thread(working_copy.copy_bytes, adaptor)
+            except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+                raise
             except Exception:  # noqa: BLE001 - the run's own part then
                 growth = need
         copy = max(0, growth - need)

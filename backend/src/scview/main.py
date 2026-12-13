@@ -15,6 +15,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from scview.config import get_settings
 from scview.core import large_mode, request_pins
+from scview.core.preflight import HeaderBusy
 from scview.core.dataset_manager import DatasetBusyError, DatasetMemoryError
 from scview.core.large_mode import LargeDatasetError
 from scview.core.guards import require_access
@@ -138,6 +139,18 @@ async def dataset_busy_handler(_request: Request, exc: DatasetBusyError):
         status_code=503,
         content={"detail": "This dataset is being processed. Try again when the run has finished."},
         headers={"Retry-After": "30"},
+    )
+
+
+@app.exception_handler(HeaderBusy)
+async def header_busy_handler(_request: Request, exc: HeaderBusy):
+    # The dataset's file stayed locked by a save past the header wait: the memory the work needs
+    # is unknown, so it is not started (an estimate of 0 let it run unheld).
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "This dataset's file is being saved, so the memory this needs could not be "
+                           "worked out. Try again in a moment."},
+        headers={"Retry-After": "10"},
     )
 
 
