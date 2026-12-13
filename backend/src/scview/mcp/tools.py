@@ -428,8 +428,10 @@ async def close_dataset(dataset_id: DatasetId) -> str:
 @tool(WEB_READ)
 async def search_public_datasets(
     query: Annotated[str | None, Field(description=(
-        "Words (not a phrase), each anywhere in the title, collection name or the collection's "
-        "description (its abstract). With no dataset holding them all, those with the most."))] = None,
+        "Words (not a phrase), each anywhere in the title, collection name, the collection's "
+        "description (its abstract) or Discover's publication label (its first author, year, journal); "
+        "a DOI or a Discover id or link is matched whole. With no dataset holding them all, those with "
+        "the most."))] = None,
     organism: Annotated[str | None, Field(description="e.g. Homo sapiens")] = None,
     tissue: Annotated[str | None, Field(description="e.g. blood")] = None,
     disease: Annotated[str | None, Field(description="e.g. COVID-19")] = None,
