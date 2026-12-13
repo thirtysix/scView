@@ -40,8 +40,6 @@ scView: single-cell RNA-seq analysis running locally; these tools call the same 
   milo, import_public_dataset, cnv, joint_embedding; others wait 20 s first): job_status(job_id, wait_seconds=50); cancel_job.
 - Conditions with donors: be donor-aware. differential_expression(method="pseudobulk") within a cell type,
   per_donor_expression, composition_test (donors as replicates), not cell-level p alone. Read the warnings.
-  Ordered conditions (severity, dose, time): a trend, no binning: composition_test(trend="linear", conditions in
-  order) and differential_expression(column, levels=[in order], method="pseudobulk").
 - Cell types: annotate_celltypist (celltypist_models: your tissue's), marker_db_check, annotation_crosscheck; set_labels
   (a cluster's name, or donor AND day), rename_category (rename or merge), import_labels, subset_dataset. Cluster checks:
   count_split_check, merge_check, variable_gene_check. Copy number: get_cnv, then cnv (reference_groups = normal cells).
