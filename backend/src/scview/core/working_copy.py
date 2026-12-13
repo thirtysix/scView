@@ -622,6 +622,7 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
                             raise e.offering(alternative) from None
                     raise
                 hold = dm.hold_read(ids, need, what)
+                logger.info("Holding %.2f GB for %s (%s)", need / 1024**3, kind or "a read", dataset_id)
             finally:
                 guard()
         except BaseException:
