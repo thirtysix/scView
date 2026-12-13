@@ -194,3 +194,15 @@ def test_a_mean_share_slope_against_the_trend_s_direction_is_said():
                            "test's t point in opposite directions.")
     assert "log-odds scale, where" in note and note.endswith("read the direction from t and ratio_per_step.")
     assert r.to_dict()["groups"][0]["direction_differs"] is True
+
+
+def test_people_with_samples_on_several_levels_are_worded_for_levels():
+    obs = _obs("unpaired")
+    n = obs["donor"].astype(str).str.extract(r"(\d+)$")[0].astype(int)
+    obs["person"] = pd.Categorical("p" + (n % 5).astype(str))
+    r = composition_test(obs, "level", "donor", "group", trend="linear", donor_key="person")
+    w = next(x for x in r.warnings if x.startswith("Samples are not independent"))
+    assert "The levels vary within 'person'" in w and "on more than one level" in w and "both sides" not in w
+    unordered = composition_test(obs, "level", "donor", "group", donor_key="person")
+    w = next(x for x in unordered.warnings if x.startswith("Samples are not independent"))
+    assert "The conditions vary within 'person'" in w and "on more than one condition" in w

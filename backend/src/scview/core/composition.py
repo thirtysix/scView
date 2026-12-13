@@ -732,7 +732,8 @@ def composition_test(
             "only the proportions are shown. Pick the column that names each donor or sample.")
         return result
     rep = repeated_donors(obs, sample_key, list(sides.values()), donor_key,
-                          exclude={condition_key, group_key}, covariates=covariates)
+                          exclude={condition_key, group_key}, covariates=covariates,
+                          unit="level" if trend else "condition" if len(sides) > 2 else "side")
     if rep:
         result.repeated_donors = rep
         if rep["message"]:

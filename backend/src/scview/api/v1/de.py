@@ -1410,7 +1410,8 @@ async def differential_expression_trend(
              for g, lf, p, pa in res.genes]
     sides = {lv: m for lv, m in zip(body.levels, masks)}
     warnings: list[str] = []
-    rep = repeated_donors(obs, key, masks, body.donor_key, exclude=scoped, covariates=res.covariates)
+    rep = repeated_donors(obs, key, masks, body.donor_key, exclude=scoped, covariates=res.covariates,
+                          unit="level")
     if rep and rep["message"]:
         warnings.append(rep["message"])
     person = obs[rep["donor_key"]] if rep else obs[key]

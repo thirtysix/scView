@@ -125,6 +125,20 @@ async def test_donors_on_some_levels_are_said():
                for w in r.replicate_warnings)
 
 
+async def test_people_with_samples_on_several_levels_are_worded_for_levels():
+    """Lead live check (v1.01): the repeated-donor warning in a trend said "samples on both sides" and
+    "summed per side and paired", two-group wording."""
+    a = _adata()
+    n = a.obs["donor"].astype(str).str.removeprefix("donor").astype(int)
+    a.obs["person"] = pd.Categorical("p" + ((n - 1) % 10).astype(str))  # donorN and donorN+10: one person
+    r = await differential_expression_trend("x", _req(donor_key="person"), _DM(a))
+    w = next(x for x in r.replicate_warnings if x.startswith("Samples are not independent"))
+    assert ("The levels vary within 'person' (10 of them have samples on more than one level), so block on "
+            "it: add 'person' as a covariate") in w
+    assert w.endswith("or use 'person' as the replicate column (its cells are then summed per level).")
+    assert "both sides" not in w and "paired" not in w
+
+
 async def test_audit_refuses_a_trend_with_a_sentence():
     r = await differential_expression_trend("x", _req(), _DM(_adata()))
     with pytest.raises(HTTPException) as e:

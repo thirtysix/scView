@@ -194,7 +194,8 @@ def _differs_within(obs, frame: pd.DataFrame, cand: str, skip: set[str]) -> str 
 
 
 def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None = None,
-                    exclude: Iterable[str] = (), covariates: Iterable[str] = ()) -> dict | None:
+                    exclude: Iterable[str] = (), covariates: Iterable[str] = (),
+                    unit: str = "side") -> dict | None:
     """When the replicates (``sample_key``, one per value per side) nest in a person
     column with more than one replicate for some person among the cells of ``sides``
     (boolean masks, one per side): ``{"donor_key", "n_samples", "n_donors", "donors":
@@ -204,7 +205,9 @@ def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None
     The advice fits the design: ``within`` is set when some person has samples on both
     sides (the compared factor varies inside a person, as a depot does inside a mouse), so
     the person is blocked on, not pooled; ``blocked`` (``message`` None) when the person
-    column is already in ``covariates``, which is that blocking."""
+    column is already in ``covariates``, which is that blocking. ``unit`` names what the
+    sides are in the advice: "level" for a trend over ordered levels, "condition" for three or
+    more conditions; "side" (two sides) keeps the two-group wording."""
     covs = set(covariates)
     if donor_key is not None:
         candidates = [donor_key] if donor_key != sample_key and donor_key in obs.columns else []
@@ -249,11 +252,15 @@ def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None
                 f"more than one '{sample_key}' value here ({shown}{more}). Each sample is counted "
                 "as an independent replicate, so p values are optimistic")
         if n_within:
+            factor, where, summed = (
+                ("The compared factor varies", "on both sides", "are summed per side and paired")
+                if unit == "side" else
+                (f"The {unit}s vary", f"on more than one {unit}", f"are then summed per {unit}"))
             out["message"] = (
-                f"{head}. The compared factor varies within '{cand}' ({n_within} of them have "
-                f"samples on both sides), so block on it: add '{cand}' as a covariate (each "
+                f"{head}. {factor} within '{cand}' ({n_within} of them have "
+                f"samples {where}), so block on it: add '{cand}' as a covariate (each "
                 f"one's samples are then compared within it), or use '{cand}' as the replicate "
-                "column (its cells are summed per side and paired).")
+                f"column (its cells {summed}).")
             return out
         other = _differs_within(obs, frame, cand, set(exclude) | {sample_key} | covs)
         if other:
