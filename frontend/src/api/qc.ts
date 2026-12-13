@@ -48,6 +48,8 @@ export interface ClusterQc {
   /** noncoding_markers / sex_markers: the genes that lead its marker list. */
   noncoding_markers?: string[];
   sex_markers?: string[];
+  /** receptor_split / receptor_clone: the immune receptor V, D, J genes among its top 5 markers. */
+  receptor_markers?: string[];
   /** one_donor: the donor holding most of its cells, that share, and the donor's share of all cells. */
   top_donor?: string | null;
   top_donor_share?: number | null;
@@ -73,7 +75,9 @@ export type ClusterFlag =
   | "low_content"
   | "noncoding_markers"
   | "sex_markers"
-  | "one_donor";
+  | "one_donor"
+  | "receptor_split"
+  | "receptor_clone";
 
 /** A technical score that tracks one of the clustering's leading PCs (backend core/qc_drivers.py). */
 export interface QcDriver {

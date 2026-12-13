@@ -24,6 +24,13 @@ export const HVG_FLAVOR_OPTION_LABELS: Record<string, string> = {
   seurat_v3: "Seurat v3 (ranks raw counts)",
 };
 
+/** Immune receptor genes left out of the variable genes (backend core/receptor_genes.py MODES). */
+export const RECEPTOR_GENES_OPTION_LABELS: Record<string, string> = {
+  vdj: "Leave out V, D, J genes (default)",
+  vdj_constant: "Leave out V, D, J and constant genes",
+  off: "Keep them",
+};
+
 /** Batch-correction methods (backend core/batch_methods.py METHODS). */
 export const BATCH_METHOD_OPTION_LABELS: Record<string, string> = {
   harmony: "Harmony (corrected PCs)",
