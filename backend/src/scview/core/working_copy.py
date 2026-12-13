@@ -117,9 +117,9 @@ async def reopen_backed(dm, dataset_id: str, adaptor):
     from scview.core.dataset_manager import DatasetMemoryError
 
     if (adaptor is not None and getattr(adaptor, "saved_backed_in_place", False) and _backed(adaptor)
-            and dm.get_dataset(dataset_id) is adaptor):
+            and hasattr(dm, "refresh_metadata") and dm.get_dataset(dataset_id) is adaptor):
         adaptor.saved_backed_in_place = False
-        dm.saved_in_place(dataset_id, adaptor, adaptor.h5ad_path)
+        await dm.refresh_metadata(dataset_id, adaptor)
         return adaptor
     request_pins.give_back_after()  # the old adaptor is freed only once the request has ended
     dm.evict(dataset_id)
