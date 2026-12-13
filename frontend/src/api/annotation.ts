@@ -222,9 +222,11 @@ export interface CrosscheckAnnotator {
   agreement: number;
   disagrees: boolean;
   /** What the column calls the label's cells, commonest first (`no_type`: a label naming no cell type) */
-  calls: { label: string; share: number; maps_to: string | null; no_type?: boolean }[];
+  calls: { label: string; share: number; maps_to: string | null; no_type?: boolean; other_lineage?: string }[];
   /** Share of the label's cells that agree only through a no-type label (Low-quality cells, Unknown; v0.92) */
   no_type_share?: number;
+  /** Share that agrees through a label of another lineage (`other_lineage` on the call names it; v1.01) */
+  other_lineage_share?: number;
 }
 
 export interface CrosscheckLabelRow {
@@ -233,6 +235,10 @@ export interface CrosscheckLabelRow {
   disagreeing: string[];
   /** Columns whose agreement here comes for 10% or more of the cells from a no-type label (v0.92) */
   no_type?: string[];
+  /** The label's lineage (T cell, B cell, myeloid cell, ...), when its term or words say (v1.01) */
+  lineage?: string | null;
+  /** Columns whose agreement here comes for 10% or more of the cells from a label of another lineage (v1.01) */
+  other_lineage?: string[];
   annotators: Record<string, CrosscheckAnnotator>;
 }
 
@@ -260,6 +266,7 @@ export interface CrosscheckResult {
   labels: Record<string, CrosscheckLabelRow>;
   note: string;
   no_type_note?: string;
+  lineage_note?: string;
   unresolved_label: string;
   elapsed_seconds: number;
 }

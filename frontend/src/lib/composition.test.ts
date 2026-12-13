@@ -118,4 +118,21 @@ describe("result helpers", () => {
     expect(three.headers).toContain("F");
     expect(three.headers).not.toContain("fold_change");
   });
+
+  it("describes and exports a trend over ordered conditions", () => {
+    const trend = {
+      ...KANG,
+      conditions: ["low", "mid", "high"],
+      test: "moderated t (linear trend)" as const,
+      trend: "linear+quadratic" as const,
+      scores: null,
+      groups: KANG.groups.map((g) => ({ ...g, ratio_per_step: 1.5, points_per_step: 2, quad_stat: 0.5, quad_pval: 0.6, quad_fdr: 0.7 })),
+    };
+    expect(describeTest(trend)).toMatch(/^Moderated t-test of a linear trend over low < mid < high, with a quadratic term/);
+    const { headers, rows } = compositionCsv(trend);
+    expect(headers).toEqual(expect.arrayContaining(["odds_ratio_per_step", "points_per_step", "quadratic_fdr"]));
+    expect(rows[0]![headers.indexOf("odds_ratio_per_step")]).toBe(1.5);
+    expect(rows[0]![headers.indexOf("quadratic_fdr")]).toBe(0.7);
+    expect(compositionCsv(KANG).headers).not.toContain("points_per_step");
+  });
 });

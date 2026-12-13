@@ -122,6 +122,19 @@ async def _indices(dataset_id: str, flt: CellFilter) -> np.ndarray:
     return np.flatnonzero(bits[: r["n_cells"]])
 
 
+async def _selection(dataset_id: str, flt: CellFilter) -> dict[str, Any]:
+    """The cells matching a filter as a route takes a selection (``/de``, ``/labels``): their
+    indices, or ``n_cells`` + the packed bitmask when that is shorter (a list of 100k+ indices
+    passes the 512 KB JSON body cap). ``n_matching`` alongside, for the caller's checks."""
+    r = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": flt.model_dump(), "mask": True})
+    bits = np.unpackbits(np.frombuffer(base64.b64decode(r["mask"]), dtype=np.uint8), bitorder="little")
+    idx = np.flatnonzero(bits[: r["n_cells"]])
+    list_chars = int((np.floor(np.log10(np.maximum(idx, 1))) + 2).sum())  # each index's digits and a comma
+    if list_chars <= len(r["mask"]):
+        return {"indices": idx.tolist(), "n_matching": len(idx)}
+    return {"n_cells": int(r["n_cells"]), "bitmask": r["mask"], "n_matching": len(idx)}
+
+
 # --- data ----------------------------------------------------------------------------------
 
 _LIST_KEYS = ("id", "name", "status", "n_cells", "n_genes", "source", "format", "file_format",
@@ -428,8 +441,10 @@ async def close_dataset(dataset_id: DatasetId) -> str:
 @tool(WEB_READ)
 async def search_public_datasets(
     query: Annotated[str | None, Field(description=(
-        "Words (not a phrase), each anywhere in the title, collection name or the collection's "
-        "description (its abstract). With no dataset holding them all, those with the most."))] = None,
+        "Words (not a phrase), each anywhere in the title, collection name, the collection's "
+        "description (its abstract) or Discover's publication label (its first author, year, journal); "
+        "a DOI or a Discover id or link is matched whole. With no dataset holding them all, those with "
+        "the most."))] = None,
     organism: Annotated[str | None, Field(description="e.g. Homo sapiens")] = None,
     tissue: Annotated[str | None, Field(description="e.g. blood")] = None,
     disease: Annotated[str | None, Field(description="e.g. COVID-19")] = None,
@@ -729,17 +744,21 @@ async def sex_check(
     """Each sample's sex from its expression (XIST vs Y-chromosome genes): female / male /
     mixed / ambiguous / undetermined with the evidence, against any sex metadata column, and the
     warnings: mismatches (possible swaps), mixed samples, and sex confounded with a condition
-    (then XIST and Y genes top any comparison between them)."""
-    d = await _get(f"{_ds(dataset_id)}/qc/sex", column=column)
-    out = {"dataset_id": dataset_id,
-           **pick(d, "column", "reason", "species", "metadata_column", "female_genes", "male_genes",
-                  "female_genes_missing", "male_genes_missing",
-                  "source", "summary", "warnings", "notes"),
-           "samples": table(d.get("groups") or [], ["name", "n_cells", "call", "confidence", "metadata",
-                                                    "mismatch", "frac_female", "frac_male", "evidence"],
-                            clamp(limit)),
-           "confounding": [pick(c, "condition", "kind", "levels") for c in d.get("confounding") or []]}
-    return dumps(out, _max_chars(limit))
+    (then XIST and Y genes top any comparison between them). A job past 20 s (job_status)."""
+
+    async def reply() -> str:
+        d = await _get(f"{_ds(dataset_id)}/qc/sex", column=column)
+        out = {"dataset_id": dataset_id,
+               **pick(d, "column", "reason", "species", "metadata_column", "female_genes", "male_genes",
+                      "female_genes_missing", "male_genes_missing",
+                      "source", "summary", "warnings", "notes"),
+               "samples": table(d.get("groups") or [], ["name", "n_cells", "call", "confidence", "metadata",
+                                                        "mismatch", "frac_female", "frac_male", "evidence"],
+                                clamp(limit)),
+               "confounding": [pick(c, "condition", "kind", "levels") for c in d.get("confounding") or []]}
+        return dumps(out, _max_chars(limit))
+
+    return await jobs.quick_or_job("sex_check", dataset_id, reply, _max_chars(limit), body={"column": column})
 
 
 @tool(READ)
@@ -784,6 +803,117 @@ async def library_concordance(
     if len(samples) > n:
         out["samples_total"] = len(samples)
     return dumps(out, _max_chars(limit))
+
+
+CLUSTER_QC_COLUMNS = ["group", "n_cells", "fraction", "median_genes", "median_counts", "median_pct_mt",
+                      "doublet_fraction", "cycling_fraction", "top_donor", "top_donor_share", "flags"]
+
+
+@tool(READ)
+async def cluster_qc(
+    dataset_id: DatasetId,
+    groupby: Annotated[str, Field(max_length=256, description=(
+        "The clusters or cell types (default: the active clustering)."))] = "",
+    limit: Limit = DEFAULT_LIMIT,
+) -> str:
+    """Per-cluster QC, as the UI's Cluster QC table: size, median genes / counts / % mito, doublet and
+    cycling shares, the donor holding most cells, and plain-language flags for clusters that stand
+    out (low_quality, high_mito, doublet_like, one_donor, ...; reasons give the numbers), with the
+    typical cluster's values, the technical scores that track the leading PCs, and clusters that are
+    one sample. Flagged clusters first. Reads the counts once on a large dataset: a job past 20 s."""
+    n = clamp(limit)
+
+    async def reply() -> dict[str, Any]:
+        d = await _get(f"{_ds(dataset_id)}/cluster-qc", groupby=groupby or None)
+        clusters = d.get("clusters") or []
+        flagged = [c for c in clusters if c.get("flags")]
+        ordered = flagged + [c for c in clusters if not c.get("flags")]
+        out = {"dataset_id": dataset_id,
+               **pick(d, "column", "n_cells", "n_groups", "donor_column", "doublet_source", "after_filtering",
+                      "typical", "cell_median", "note", "ambient_hb", "nuclei_like_mito"),
+               "n_flagged": len(flagged),
+               "clusters": table(ordered, CLUSTER_QC_COLUMNS, n),
+               "reasons": {c["group"]: c.get("reasons") for c in flagged[:n] if c.get("reasons")}}
+        notes = {c["group"]: c.get("notes") for c in clusters if c.get("notes")}
+        if notes:
+            out["notes"] = dict(list(notes.items())[:n])
+        if d.get("drivers"):
+            out["drivers"] = d["drivers"][:n]
+        if d.get("one_sample"):
+            out["one_sample"] = pick(d["one_sample"], "sample_column", "n_samples", "text")
+        used = {"clusters", "flag_help", "drivers", "one_sample", "metrics", "drivers_checked", "ambient_markers_help",
+                "dataset_median_pct_malat1", "intronic_column", "ambient_markers_approximate", "drivers_space",
+                "drivers_n_pcs", "computed_on_demand", "doublet_like_checked"}
+        flags = sorted({f for c in flagged for f in c.get("flags") or []})
+        if flags:
+            out["flag_help"] = {f: (d.get("flag_help") or {}).get(f) for f in flags}
+        out.update({k: v for k, v in d.items() if k not in used and k not in out and v not in (None, [], {}, "")})
+        return out
+
+    return await jobs.quick_or_job("cluster_qc", dataset_id, reply, _max_chars(limit),
+                                   body={"groupby": groupby})
+
+
+@tool(READ)
+async def sample_pseudobulk_qc(
+    dataset_id: DatasetId,
+    sample_column: Annotated[str, Field(max_length=256, description=(
+        "The samples (default: detected, the donor/sample column the QC tables use)."))] = "",
+    split_by: Annotated[str | None, Field(max_length=256, description=(
+        "A condition the samples cross, giving one profile per sample x condition (default: detected; "
+        "'' for none)."))] = None,
+    celltype_column: Annotated[str, Field(max_length=256, description=(
+        "With celltype: the column of cell types (default: an author cell-type column, else the clustering)."))] = "",
+    celltype: Annotated[str, Field(max_length=256, description=(
+        "Profiles of this one cell type only (a value of celltype_column)."))] = "",
+    limit: Limit = DEFAULT_LIMIT,
+) -> str:
+    """Sample-level QC on pseudobulk profiles, as the UI's Pseudobulk sample QC: each sample's summed
+    counts (top variable genes, log CPM), a PCA, how strongly each sample-level covariate (site, sex,
+    condition, cells per sample, depth, inferred sex) goes with each PC (R2 and p; id-like columns
+    flagged), the covariate that drives PC1 and PC2, the genes loading them, and outlier profiles with
+    the reason. Sums every cell's counts once: a job past 20 s on a large dataset."""
+    n = clamp(limit)
+    query = {"sample_column": sample_column or None, "split_by": split_by,
+             "celltype_column": celltype_column or None, "celltype": celltype or None}
+
+    async def reply() -> dict[str, Any]:
+        d = await _get(f"{_ds(dataset_id)}/qc/pseudobulk", **query)
+        assoc = []
+        for a in d.get("association") or []:
+            pcs = a.get("pcs") or []
+            best = min(pcs, key=lambda t: t.get("p") if t.get("p") is not None else 1.0) if pcs else {}
+            assoc.append({"covariate": a.get("covariate"), "kind": a.get("kind"), "id_like": a.get("id_like"),
+                          **{f"PC{i + 1}_r2": (t.get("r2") if isinstance(t, dict) else None)
+                             for i, t in enumerate(pcs[:3])},
+                          "best_pc": best.get("pc"), "best_p": best.get("p")})
+        assoc.sort(key=lambda r: r.get("best_p") if r.get("best_p") is not None else 1.0)
+        profiles = []
+        for p in d.get("profiles") or []:
+            pcs = p.get("pcs") or []
+            profiles.append({"id": p.get("id"), "n_cells": p.get("n_cells"), "total_counts": p.get("total_counts"),
+                             "PC1": pcs[0] if pcs else None, "PC2": pcs[1] if len(pcs) > 1 else None,
+                             "distance": p.get("distance"), "outlier": p.get("outlier")})
+        profiles.sort(key=lambda p: -(p.get("distance") or 0.0))
+        out = {"dataset_id": dataset_id,
+               **pick(d, "sample_column", "reason", "split_by", "celltype_column", "celltype", "counts_source",
+                      "n_cells", "n_cells_used", "min_cells", "n_genes", "n_top", "explained_variance", "drivers",
+                      "loadings", "outliers", "outlier_rule", "notes", "message"),
+               "n_profiles": len(profiles),
+               "association": table(assoc, ["covariate", "kind", "id_like", "PC1_r2", "PC2_r2", "PC3_r2", "best_pc",
+                                            "best_p"], n),
+               "profiles": table(profiles, ["id", "n_cells", "total_counts", "PC1", "PC2", "distance", "outlier"],
+                                 n)}
+        if d.get("dropped"):
+            out["dropped"] = {"n": len(d["dropped"]), "first": d["dropped"][:5]}
+        used = {"association", "profiles", "covariates", "dropped", "celltype_levels"}
+        out.update({k: v for k, v in d.items() if k not in used and k not in out and v not in (None, [], {}, "")})
+        out["note"] = ("association: per covariate its R2 with PC1-PC3 and its strongest PC (best_p); profiles: most "
+                       "distant first (distance in SDs on the leading PCs). drivers name each PC's covariate.")
+        return out
+
+    return await jobs.quick_or_job("sample_pseudobulk_qc", dataset_id, reply, _max_chars(limit),
+                                   body={k: v for k, v in query.items() if v is not None})
 
 
 @tool(READ)
@@ -1182,7 +1312,9 @@ async def annotation_crosscheck(
         lab = (d.get("labels") or {}).get(name)
         if not lab:
             continue
-        calls = {o: ", ".join(f"{c['label']} ({num(c['share'])})" for c in a.get("calls") or [])
+        calls = {o: ", ".join(f"{c['label']} ({num(c['share'])}"
+                              + (f"; another lineage: {c['other_lineage']}" if c.get("other_lineage") else "")
+                              + ")" for c in a.get("calls") or [])
                  for o, a in (lab.get("annotators") or {}).items()}
         labels.append({"label": name, "n_cells": lab.get("n_cells"), "mean_agreement": lab.get("mean_agreement"),
                        "disagreeing": ", ".join(lab.get("disagreeing") or []),
@@ -1190,6 +1322,8 @@ async def annotation_crosscheck(
     n = clamp(limit)
     return dumps({"dataset_id": dataset_id, "reference": ref,
                   **pick(d, "columns", "n_compared", "mean_agreement", "exact_name_agreement", "n_unresolved", "note"),
+                  **({"lineage_note": d["lineage_note"]} if any(
+                      (lab or {}).get("other_lineage") for lab in (d.get("labels") or {}).values()) else {}),
                   "ari": (d.get("pairwise") or {}).get("ari"), "vs_reference": vs,
                   "labels": table(labels, ["label", "n_cells", "mean_agreement", "disagreeing", "calls"], n)},
                  _max_chars(2 * n))
@@ -1242,7 +1376,7 @@ async def marker_db_check(
     database types the group's top 25 markers fit best, of the dataset's tissue and of every tissue
     when the tissue is known ('tissue' in the reply says which). Changes nothing in the dataset. The
     databases are downloaded on first use (about a minute); after that cluster_evidence also
-    compares markers with them."""
+    compares markers with them. unused_note names any database that could not be used, and why."""
     d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",
                     {"column": column, "species": species, "retry": retry, "tissue": tissue})
     n = clamp(limit)
@@ -1259,7 +1393,7 @@ async def marker_db_check(
               for r in d.get("labels") or []]
     return dumps({"dataset_id": dataset_id,
                   **pick(d, "column", "species", "species_note", "verdict_counts", "cellmarker",
-                         "verdict_sources", "suggestion_sources", "tissue", "note"),
+                         "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note"),
                   "match_kinds": HOW_TEXT,
                   "labels": table(labels, ["label", "verdict_text", "match", "db_type", "cl_id", "p", "overlap",
                                            "n_db_genes", "markers", "suggestions"], n)}, _max_chars(2 * n))
@@ -1350,20 +1484,26 @@ async def set_labels(
     """Give every cell matching a filter one label in a user annotation column (as a lasso and
     "Label" in the UI): name a cluster (filter {"op":"and","items":[{"kind":"category",
     "column":"leiden","values":["3"]}]}), or build a column such as a sample id from donor AND
-    day. An unknown key in the filter is refused. Saved with the dataset."""
-    found = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": filter.model_dump(), "mask": True})
-    n_matching = int(found.get("n_matching") or 0)
-    if n_matching == 0:
-        raise ToolError("No cell matches the filter; nothing was labelled.")
-    # The bitmask, not a list of indices: a list over ~65,000 cells passed the JSON body cap.
-    r = await _post(f"{_ds(dataset_id)}/labels", {"column": column, "label": label, "n_cells": found["n_cells"],
-                                                    "bitmask": found["mask"], "new_column": new_column,
-                                                    "filter": filter.model_dump(mode="json")})
-    out = pick(r, "column", "label", "created", "n_labels", "note")
-    out.update(dataset_id=dataset_id, n_labelled=n_matching,
-               n_changed=sum(len(g.get("indices") or []) for g in r.get("previous") or []
-                             if g.get("value") != r.get("label")))
-    return dumps(out)
+    day. An unknown key in the filter is refused. Saved with the dataset. On a large dataset a save
+    can take a minute: a job past 20 s (job_status); edits of one dataset are saved in the order asked."""
+    async def reply() -> str:
+        found = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": filter.model_dump(), "mask": True})
+        n_matching = int(found.get("n_matching") or 0)
+        if n_matching == 0:
+            raise ToolError("No cell matches the filter; nothing was labelled.")
+        # The bitmask, not a list of indices: a list over ~65,000 cells passed the JSON body cap.
+        r = await _post(f"{_ds(dataset_id)}/labels", {"column": column, "label": label, "n_cells": found["n_cells"],
+                                                        "bitmask": found["mask"], "new_column": new_column,
+                                                        "filter": filter.model_dump(mode="json")})
+        out = pick(r, "column", "label", "created", "n_labels", "note")
+        out.update(dataset_id=dataset_id, n_labelled=n_matching,
+                   n_changed=sum(len(g.get("indices") or []) for g in r.get("previous") or []
+                                 if g.get("value") != r.get("label")))
+        return dumps(out)
+
+    return await jobs.quick_or_job("set_labels", dataset_id, reply, body={
+        "column": column, "label": label, "filter": filter.model_dump(mode="json"), "new_column": new_column},
+        edit=True)
 
 
 @tool(WRITE)
@@ -1379,10 +1519,13 @@ async def combine_columns(
     """Make a new annotation column whose value is each cell's values of 2-4 columns joined
     ("HFD01 | ING"): a sample id from donor AND depot (or day, library) in one call, instead
     of one set_labels call per pair. A cell missing a value in any column gets none. Saved with
-    the dataset; set_labels can edit it afterwards."""
-    r = await _post(f"{_ds(dataset_id)}/labels/combine",
-                    {"columns": columns, "name": name, "separator": separator})
-    return dumps({"dataset_id": dataset_id, **r})
+    the dataset; set_labels can edit it afterwards. A job past 20 s (job_status), as set_labels."""
+    body = {"columns": columns, "name": name, "separator": separator}
+
+    async def reply() -> str:
+        return dumps({"dataset_id": dataset_id, **await _post(f"{_ds(dataset_id)}/labels/combine", body)})
+
+    return await jobs.quick_or_job("combine_columns", dataset_id, reply, body=body, edit=True)
 
 
 @tool(WRITE)
@@ -1391,11 +1534,16 @@ async def subcluster(
     column: Annotated[str, Field(description="Obs column of the groups.")],
     group: Annotated[str, Field(description="The group to split.")],
     resolution: Annotated[float, Field(gt=0, le=5, description="Leiden resolution on the group's own graph.")] = 0.5,
+    hvg_exclude_receptor: Annotated[Literal["vdj", "vdj_constant", "off"], Field(description=(
+        "Immune receptor genes left out of the group's variable genes: 'vdj' (default) the IG/TR V, D and J "
+        "genes, which split B or T cells by clone; 'vdj_constant' also the constant genes (IGHM, IGKC, "
+        "TRAC...); 'off' keeps them."))] = "vdj",
 ) -> str:
     """Split one group into sub-clusters on its own variable genes, PCA and graph, saved as
     the column '<column>_sub' (other cells keep their group)."""
     r = await _post(f"{_ds(dataset_id)}/clustering/subcluster",
-                    {"column": column, "group": group, "resolution": resolution})
+                    {"column": column, "group": group, "resolution": resolution,
+                     "hvg_exclude_receptor": hvg_exclude_receptor})
     return dumps({"dataset_id": dataset_id, **r})
 
 
@@ -1411,17 +1559,22 @@ async def rename_category(
     it into another value when the new name exists already, as the UI's legend rename does. Saved
     with the dataset (the original upload untouched); label qualifiers, ontology ids, colours and order follow.
     A merge works the column's markers out again (it reads the matrix: on a backed dataset that
-    needs get_dataset's storage read_in_gb plus the markers' own memory, together)."""
-    before = (await _obs_values(dataset_id, column)).value_counts()
-    if old not in before.index:
-        shown = ", ".join(map(str, list(before.index)[:40]))
-        raise ToolError(f"'{old}' is not a value of '{column}'; its values: {shown}.")
-    merged = new.strip() in before.index and new.strip() != old
-    r = await _post(f"{_ds(dataset_id)}/metadata/{column}/rename", {"old": old, "new": new})
-    out = {"dataset_id": dataset_id, **r, "merged": merged, "n_cells_renamed": int(before[old])}
-    if merged:
-        out["n_cells_now"] = int(before[old] + before[new.strip()])
-    return dumps(out)
+    needs get_dataset's storage read_in_gb plus the markers' own memory, together). A job past 20 s
+    (job_status), as set_labels."""
+    async def reply() -> str:
+        before = (await _obs_values(dataset_id, column)).value_counts()
+        if old not in before.index:
+            shown = ", ".join(map(str, list(before.index)[:40]))
+            raise ToolError(f"'{old}' is not a value of '{column}'; its values: {shown}.")
+        merged = new.strip() in before.index and new.strip() != old
+        r = await _post(f"{_ds(dataset_id)}/metadata/{column}/rename", {"old": old, "new": new})
+        out = {"dataset_id": dataset_id, **r, "merged": merged, "n_cells_renamed": int(before[old])}
+        if merged:
+            out["n_cells_now"] = int(before[old] + before[new.strip()])
+        return dumps(out)
+
+    return await jobs.quick_or_job("rename_category", dataset_id, reply,
+                                   body={"column": column, "old": old, "new": new}, edit=True)
 
 
 _FULL_RUN = ["qc_metrics", "doublet_detection", "filtering", "normalization", "log_transform",
@@ -1549,9 +1702,18 @@ async def differential_expression(
     genes: Annotated[list[str] | None, Field(max_length=50, description=(
         "Genes to report whatever their result (up to 50): each one's row, or why it was not tested "
         "(pseudobulk: which filter dropped it, with its counts per donor sample)."))] = None,
+    levels: Annotated[list[str] | None, Field(min_length=3, max_length=12, description=(
+        "Instead of group_a / group_b: a linear TREND over ordered values of `column` (e.g. healthy, "
+        "mild, moderate, severe), IN ORDER, the first the start; pseudobulk only (pb_method voom or "
+        "edger_ql). logfoldchange is then the log2 change per level step, `up` / `down` the genes that "
+        "rise / fall along the order, and lfc_min applies per step."))] = None,
+    scores: Annotated[list[float] | None, Field(max_length=12, description=(
+        "With levels: one increasing number per level placing it (default 1, 2, 3 ...: equal steps); "
+        "log2 change per unit of score."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
-    """Differential expression: A vs B of one column (optionally within one cell type), one
+    """Differential expression: A vs B of one column (optionally within one cell type), a
+    trend over ordered levels of one column (`levels`, pseudobulk), one
     group vs the rest, or filtered cells vs the rest; of the genes, or of the CITE-seq proteins
     (layer='protein'). Returns the result_id (for enrichment and
     get_result), counts significant at padj_max and |log2FC| >= lfc_min, the top up and down
@@ -1560,118 +1722,161 @@ async def differential_expression(
     notable = dropped genes detected in one side far more than the other, each with its reason)
     and numeric_readings (each text value of a numeric covariate and the number used).
     genes=[...] reports named genes whatever their result, or why untested. Across conditions
-    prefer method='pseudobulk'."""
-    asked = list(genes or [])  # `genes` is the route's rows below
-    if group_a is not None or group_b is not None:
-        if not (column and group_a and group_b):
-            raise ToolError("Between groups needs column, group_a and group_b.")
-        body: dict[str, Any] = {"split_by": column, "group_a": group_a, "group_b": group_b,
-                                "within_column": within_column, "within_value": within_value,
-                                "replicate_key": replicate_key, "method": method, "pb_method": pb_method}
-        if min_pct is not None:
-            body["min_pct"] = min_pct
-        if layer:
+    prefer method='pseudobulk'. A job past 20 s (job_status) with the same answer as its result."""
+
+    async def reply() -> str:
+        nonlocal filter, genes
+        asked = list(genes or [])  # `genes` is the route's rows below
+        trend_note = None
+        if levels is not None:
+            if group_a is not None or group_b is not None or group is not None or filter is not None:
+                raise ToolError("levels is a trend over one column's ordered values: leave out group_a, group_b, "
+                                "group and filter.")
+            if not column:
+                raise ToolError("A trend needs `column`, the obs column the levels are values of.")
+            if layer:
+                raise ToolError("A trend is tested on donor pseudobulk of the genes; proteins are not taken.")
+            if method in ("t-test", "logreg"):
+                raise ToolError("A trend is tested on donor pseudobulk sums: use method='pseudobulk'.")
+            if method == "wilcoxon":  # the default: a trend has no cell-level form
+                trend_note = "method: pseudobulk (a trend over levels is tested on donor pseudobulk sums)"
+            body = {"split_by": column, "levels": levels, "scores": scores, "within_column": within_column,
+                    "within_value": within_value, "replicate_key": replicate_key, "pb_method": pb_method,
+                    "covariates": covariates, "numeric_covariates": numeric_covariates, "donor_key": donor_key}
+            if asked:
+                body["genes"] = asked
+            r = await _post(f"{_ds(dataset_id)}/de/trend", body)
+        elif scores is not None:
+            raise ToolError("scores place the levels of a trend: give `levels` too.")
+        elif group_a is not None or group_b is not None:
+            if not (column and group_a and group_b):
+                raise ToolError("Between groups needs column, group_a and group_b.")
+            body: dict[str, Any] = {"split_by": column, "group_a": group_a, "group_b": group_b,
+                                    "within_column": within_column, "within_value": within_value,
+                                    "replicate_key": replicate_key, "method": method, "pb_method": pb_method}
+            if min_pct is not None:
+                body["min_pct"] = min_pct
+            if layer:
+                if method == "pseudobulk":
+                    raise ToolError("Proteins are tested cell-level (wilcoxon, t-test, logreg); per donor: "
+                                    "per_donor_expression(layer='protein').")
+                body["layer"] = layer
+            if asked and method == "pseudobulk":
+                body["genes"] = asked
+            if covariates or donor_key or numeric_covariates:
+                if method != "pseudobulk":
+                    raise ToolError("covariates, numeric_covariates and donor_key are for method='pseudobulk'.")
+                body.update({"covariates": covariates, "donor_key": donor_key,
+                             "numeric_covariates": numeric_covariates})
+            r = await _post(f"{_ds(dataset_id)}/de/compare", body)
+        else:
             if method == "pseudobulk":
-                raise ToolError("Proteins are tested cell-level (wilcoxon, t-test, logreg); per donor: "
-                                "per_donor_expression(layer='protein').")
-            body["layer"] = layer
-        if asked and method == "pseudobulk":
-            body["genes"] = asked
-        if covariates or donor_key or numeric_covariates:
-            if method != "pseudobulk":
-                raise ToolError("covariates, numeric_covariates and donor_key are for method='pseudobulk'.")
-            body.update({"covariates": covariates, "donor_key": donor_key,
-                         "numeric_covariates": numeric_covariates})
-        r = await _post(f"{_ds(dataset_id)}/de/compare", body)
-    else:
-        if method == "pseudobulk":
-            raise ToolError("Pseudobulk compares two groups: give column, group_a and group_b.")
-        if filter is None:
-            if not (column and group):
-                raise ToolError("Give column + group_a + group_b, column + group, or a filter.")
-            filter = CellFilter(op="and", items=[{"kind": "category", "column": column, "values": [group]}])
-        idx = await _indices(dataset_id, filter)
-        body = {"indices": idx.tolist(), "label": group or "selection", "method": method}
-        if min_pct is not None:
-            body["min_pct"] = min_pct
-        if layer:
-            body["layer"] = layer
-        r = await _post(f"{_ds(dataset_id)}/de", body)
-    genes = r.get("genes") or []
-    has_p = any(g.get("pval_adj") is not None for g in genes)
+                raise ToolError("Pseudobulk compares two groups: give column, group_a and group_b.")
+            if filter is None:
+                if not (column and group):
+                    raise ToolError("Give column + group_a + group_b, column + group, or a filter.")
+                filter = CellFilter(op="and", items=[{"kind": "category", "column": column, "values": [group]}])
+            cells = await _selection(dataset_id, filter)
+            cells.pop("n_matching")
+            body = {**cells, "label": group or "selection", "method": method}
+            if min_pct is not None:
+                body["min_pct"] = min_pct
+            if layer:
+                body["layer"] = layer
+            r = await _post(f"{_ds(dataset_id)}/de", body)
+        genes = r.get("genes") or []
+        has_p = any(g.get("pval_adj") is not None for g in genes)
 
-    def sig(g: dict[str, Any]) -> bool:
-        lfc = g.get("logfoldchange") or 0.0
-        p = g.get("pval_adj")
-        return abs(lfc) >= lfc_min and (p is not None and p <= padj_max if has_p else True)
+        def sig(g: dict[str, Any]) -> bool:
+            lfc = g.get("logfoldchange") or 0.0
+            p = g.get("pval_adj")
+            return abs(lfc) >= lfc_min and (p is not None and p <= padj_max if has_p else True)
 
-    def key(g: dict[str, Any]) -> tuple:
-        p = g.get("pval_adj")
-        return (p if p is not None else 1.0, -abs(g.get("logfoldchange") or 0.0))
+        def key(g: dict[str, Any]) -> tuple:
+            p = g.get("pval_adj")
+            return (p if p is not None else 1.0, -abs(g.get("logfoldchange") or 0.0))
 
-    up = sorted((g for g in genes if (g.get("logfoldchange") or 0) > 0 and sig(g)), key=key)
-    down = sorted((g for g in genes if (g.get("logfoldchange") or 0) < 0 and sig(g)), key=key)
-    if not has_p:  # logistic regression: no p values; rank by coefficient
-        up = sorted(up, key=lambda g: -(g.get("stat") or 0))
-        down = sorted(down, key=lambda g: g.get("stat") or 0)
-    n = clamp(limit)
-    cols = ["gene", "logfoldchange", "pval_adj", "pval"] if has_p else ["gene", "logfoldchange", "stat"]
-    out: dict[str, Any] = {
-        "dataset_id": dataset_id, "result_id": r.get("result_id"), "label": r.get("label"),
-        "method": r.get("method"), "n_a": r.get("n_selected"), "n_b": r.get("n_rest"),
-        **pick(r, "replicate_key", "n_donors_a", "n_donors_b", "n_donors_column", "n_samples_a", "n_samples_b",
-               "design", "pb_method", "counts_source", "min_pct", "n_genes_skipped", "covariates", "layer"),
-        "n_genes_tested": r.get("n_genes_tested") or len(genes),
-        "rule": f"padj <= {padj_max} and |log2FC| >= {lfc_min}" if has_p else f"|coef| ranked, |log2FC| >= {lfc_min}",
-        "n_up": len(up), "n_down": len(down), "columns": cols,
-        "up": [[num(g.get(c)) for c in cols] for g in up[:n]],
-        "down": [[num(g.get(c)) for c in cols] for g in down[:n]],
-        "warnings": _de_warnings(r),
-    }
-    if not out.get("covariates"):
-        out.pop("covariates", None)
-    if r.get("numeric_readings"):  # how each numeric covariate's text was read
-        out["numeric_readings"] = {
-            name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
-                   "columns": ["value", "number", "n_samples"],
-                   "rows": [[x["value"], num(x["number"]), x["n_samples"]] for x in nr.get("rows") or []]}
-            for name, nr in r["numeric_readings"].items()}
-    if r.get("fold_change_note"):
-        out["fold_change_note"] = r["fold_change_note"]
-    sig_note = (r.get("significance") or {}).get("note")
-    if sig_note and not up and not down:
-        out["none_significant"] = sig_note
-    if (out["method"] != "pseudobulk" and not r.get("underreplicated")
-            and (r.get("n_donors_a") or 0) >= 2 and (r.get("n_donors_b") or 0) >= 2):
-        # The UI's caption says the same: a cell-level test treats cells as independent.
-        out["warnings"].append(
-            f"cell-level test across donors ({r.get('n_donors_a')} vs {r.get('n_donors_b')}): cells are "
-            "treated as independent, so p values are optimistic when the sides also differ by donor; "
-            "confirm with method='pseudobulk' or per_donor_expression")
-    if any(g.get("pval") == 0 for g in up[:n] + down[:n]):
-        out["note"] = P0_NOTE
-    comp = r.get("composition") or {}
-    if comp.get("groups") and comp.get("warn"):
-        out["composition_shift"] = [pick(g, "group", "share_a", "share_b", "diff_points", "p")
-                                    for g in comp["groups"][:5] if g.get("flagged")]
-    if r.get("gene_filter"):  # pseudobulk: what each filter left out, and the on/off genes among them by name
-        f = dict(r["gene_filter"])
-        if f.get("notable"):
-            f["notable"] = [pick(g, "gene", "reason") for g in f["notable"]]
-        out["gene_filter"] = f
-    if not asked:
-        return dumps(out, _max_chars(limit))
-    # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each
-    # carrying 42 samples' counts): their per-sample counts are summarised when they do not fit.
-    rows_ = r.get("asked_genes") or _asked_rows(asked, r)
-    if len(json.dumps(compact.rounded(rows_), default=str)) > ASKED_CHARS:
-        rows_ = [_counts_summary(g) for g in rows_]
-        out["asked_genes_note"] = (
-            "Each asked gene's per-sample counts are summarised per side (samples, nonzero, median, "
-            "min, max) to fit; per_donor_expression(genes=[...]) gives each sample's values.")
-    head = json.loads(dumps(out, _max_chars(limit)))
-    head["asked_genes"] = compact.rounded(rows_)
-    return json.dumps(head, separators=(",", ":"), default=str)
+        up = sorted((g for g in genes if (g.get("logfoldchange") or 0) > 0 and sig(g)), key=key)
+        down = sorted((g for g in genes if (g.get("logfoldchange") or 0) < 0 and sig(g)), key=key)
+        if not has_p:  # logistic regression: no p values; rank by coefficient
+            up = sorted(up, key=lambda g: -(g.get("stat") or 0))
+            down = sorted(down, key=lambda g: g.get("stat") or 0)
+        n = clamp(limit)
+        cols = ["gene", "logfoldchange", "pval_adj", "pval"] if has_p else ["gene", "logfoldchange", "stat"]
+        out: dict[str, Any] = {
+            "dataset_id": dataset_id, "result_id": r.get("result_id"), "label": r.get("label"),
+            "method": r.get("method"), "n_a": r.get("n_selected"), "n_b": r.get("n_rest"),
+            **pick(r, "replicate_key", "n_donors_a", "n_donors_b", "n_donors_column", "n_samples_a", "n_samples_b",
+                   "design", "pb_method", "counts_source", "min_pct", "n_genes_skipped", "covariates", "layer"),
+            "n_genes_tested": r.get("n_genes_tested") or len(genes),
+            "rule": f"padj <= {padj_max} and |log2FC| >= {lfc_min}" if has_p else f"|coef| ranked, |log2FC| >= {lfc_min}",
+            "n_up": len(up), "n_down": len(down), "columns": cols,
+            "up": [[num(g.get(c)) for c in cols] for g in up[:n]],
+            "down": [[num(g.get(c)) for c in cols] for g in down[:n]],
+            "warnings": _de_warnings(r),
+        }
+        if not out.get("covariates"):
+            out.pop("covariates", None)
+        if r.get("trend"):
+            out["trend"] = r["trend"]
+            out.pop("n_b", None)
+            out["rule"] = (f"padj <= {padj_max} and |log2 change per step| >= {lfc_min}; up = rises along "
+                           f"{' < '.join(r['trend']['levels'])}, down = falls")
+            if trend_note:
+                out["note_method"] = trend_note
+        if r.get("numeric_readings"):  # how each numeric covariate's text was read
+            out["numeric_readings"] = {
+                name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
+                       "columns": ["value", "number", "n_samples"],
+                       "rows": [[x["value"], num(x["number"]), x["n_samples"]] for x in nr.get("rows") or []]}
+                for name, nr in r["numeric_readings"].items()}
+        if r.get("fold_change_note"):
+            out["fold_change_note"] = r["fold_change_note"]
+        sig_note = (r.get("significance") or {}).get("note")
+        if sig_note and not up and not down:
+            out["none_significant"] = sig_note
+        if (out["method"] != "pseudobulk" and not r.get("underreplicated")
+                and (r.get("n_donors_a") or 0) >= 2 and (r.get("n_donors_b") or 0) >= 2):
+            # The UI's caption says the same: a cell-level test treats cells as independent.
+            out["warnings"].append(
+                f"cell-level test across donors ({r.get('n_donors_a')} vs {r.get('n_donors_b')}): cells are "
+                "treated as independent, so p values are optimistic when the sides also differ by donor; "
+                "confirm with method='pseudobulk' or per_donor_expression")
+        if any(g.get("pval") == 0 for g in up[:n] + down[:n]):
+            out["note"] = P0_NOTE
+        comp = r.get("composition") or {}
+        if comp.get("groups") and comp.get("warn"):
+            out["composition_shift"] = [pick(g, "group", "share_a", "share_b", "diff_points", "p")
+                                        for g in comp["groups"][:5] if g.get("flagged")]
+        if r.get("gene_filter"):  # pseudobulk: what each filter left out, and the on/off genes among them by name
+            f = dict(r["gene_filter"])
+            if f.get("notable"):
+                f["notable"] = [pick(g, "gene", "reason") for g in f["notable"]]
+            out["gene_filter"] = f
+        if not asked:
+            return dumps(out, _max_chars(limit))
+        # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each
+        # carrying 42 samples' counts): their per-sample counts are summarised when they do not fit.
+        rows_ = r.get("asked_genes") or _asked_rows(asked, r)
+        if len(json.dumps(compact.rounded(rows_), default=str)) > ASKED_CHARS:
+            rows_ = [_counts_summary(g) for g in rows_]
+            out["asked_genes_note"] = (
+                "Each asked gene's per-sample counts are summarised per side (samples, nonzero, median, "
+                "min, max) to fit; per_donor_expression(genes=[...]) gives each sample's values.")
+        head = json.loads(dumps(out, _max_chars(limit)))
+        head["asked_genes"] = compact.rounded(rows_)
+        return json.dumps(head, separators=(",", ":"), default=str)
+
+    # Pseudobulk on an atlas, or a cell-level test of a large group, can pass 20 s (QA round 13:
+    # 27-34 s): a job then, which goes on if the call is cut off.
+    call = {"column": column, "group_a": group_a, "group_b": group_b, "within_column": within_column,
+            "within_value": within_value, "group": group, "method": method, "pb_method": pb_method,
+            "replicate_key": replicate_key, "covariates": covariates, "donor_key": donor_key,
+            "numeric_covariates": numeric_covariates, "layer": layer, "min_pct": min_pct, "genes": genes,
+            "filter": filter.model_dump() if filter is not None else None,
+            "levels": levels, "scores": scores}
+    return await jobs.quick_or_job("differential_expression", dataset_id, reply,
+                                   10**9 if genes else _max_chars(limit), body=call, exclusive=False)
 
 
 ASKED_CHARS = 6000  # asked genes' rows with every sample's counts up to this size; summarised above it
@@ -1831,17 +2036,33 @@ async def composition_test(
     covariates: Annotated[list[str] | None, Field(max_length=4, description=(
         "Per-sample obs columns in the design before the condition (sex, batch; the animal column "
         "blocks on the animal when the condition varies within it, e.g. depot)."))] = None,
+    trend: Annotated[Literal["linear", "linear+quadratic"] | None, Field(description=(
+        "Ordered conditions (healthy < mild < severe): test each cell type's linear trend over "
+        "`conditions` IN THE ORDER GIVEN (R contr.poly coding; the first is the start), instead of "
+        "an F across them; linear+quadratic also tests a rise-then-fall. Each row then has "
+        "ratio_per_step (odds ratio per level step, logit) and points_per_step (change in mean "
+        "share, percentage points per step)."))] = None,
+    scores: Annotated[list[float] | None, Field(description=(
+        "With trend: one increasing number per level placing the levels (default 1, 2, 3 ...: "
+        "equal steps); effects are then per unit of score."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Do cell types make up different shares of the cells between conditions, with donors as
-    replicates (propeller-style: per-sample proportions, limma moderated t/F, BH FDR). Returns
-    the stored result_id; `comparison` names the conditions, subset and samples left out."""
+    replicates (propeller-style: per-sample proportions, limma moderated t/F, BH FDR), or a
+    trend over ordered conditions (`trend`). Returns the stored result_id; `comparison` names
+    the conditions, subset and samples left out."""
     body = {"condition_key": condition_key, "group_key": group_key, "sample_key": sample_key,
             "conditions": conditions, "reference": reference, "transform": transform, "paired": paired,
             "exclude_samples": exclude_samples, "within_column": within_column,
-            "within_value": within_value, "donor_key": donor_key, "covariates": covariates}
+            "within_value": within_value, "donor_key": donor_key, "covariates": covariates,
+            "trend": trend, "scores": scores}
     d = await _post(f"{_ds(dataset_id)}/composition/test", body)
-    groups = [_flat(g) for g in d.pop("groups", []) or []]
+    unused = set() if d.get("trend") == "linear+quadratic" else {"quad_stat", "quad_pval", "quad_fdr"}
+    if not d.get("trend"):
+        unused |= {"ratio_per_step", "points_per_step"}
+        for k in ("trend", "scores", "n_significant_quadratic"):
+            d.pop(k, None)
+    groups = [{k: v for k, v in _flat(g).items() if k not in unused} for g in d.pop("groups", []) or []]
     d.pop("samples", None)  # per-sample shares: in get_result's table
     cols = list(dict.fromkeys(k for g in groups for k in g))
     out = {"dataset_id": dataset_id, **d, "groups": table(groups, cols, clamp(limit))}
@@ -2145,36 +2366,42 @@ async def score_gene_set(
     body: dict[str, Any] = {"gene_set": genes, "method": method}
     if name.strip():
         body.update(score_name=name.strip(), save=True)
-    d = await _post(f"{_ds(dataset_id)}/genesets/score", body)
-    scores = np.asarray(d.pop("scores"), dtype=np.float64)
-    if not groupby:
-        groupby = (await _get(_ds(dataset_id))).get("active_clustering") or ""
-    out: dict[str, Any] = {"dataset_id": dataset_id,
-                           **{k: v for k, v in d.items() if k != "score_name"
-                              and not (k in ("saved_column", "save_note") and v is None)}}
-    out["genes_found"] = out.get("genes_found", [])[:50]
-    if sample:
-        if not groupby:
-            raise ToolError("No grouping column: give groupby (e.g. the cell types).")
-        cols = {"group": await _obs_values(dataset_id, groupby), "sample": await _obs_values(dataset_id, sample)}
-        if condition:
-            cols["condition"] = await _obs_values(dataset_id, condition)
-        out.update(groupby=groupby, sample=sample,
-                   **_per_sample_scores(scores, cols, conditions, clamp(limit), offset))
-        if condition:
-            out["condition"] = condition
-        return dumps(out, 10**9)  # a page of limit rows: its size is bounded already
-    if groupby:
-        labels = await _obs_values(dataset_id, groupby)
-        frame = pd.DataFrame({"g": labels.astype(str).where(labels.notna()), "s": scores})
-        agg = frame.groupby("g", observed=True)["s"].agg(
-            n="size", mean="mean", median="median", share_above_0=lambda s: float((s > 0).mean()))
-        agg = agg.sort_values("mean", ascending=False).reset_index().rename(columns={"g": "group"})
-        out["groupby"] = groupby
-        out.update(rows(agg.to_dict("records"), limit=clamp(limit)))
-    else:
-        out["summary"] = {"mean": float(scores.mean()), "median": float(np.median(scores))}
-    return dumps(out, _max_chars(limit))
+
+    async def reply() -> str:
+        d = await _post(f"{_ds(dataset_id)}/genesets/score", body)
+        scores = np.asarray(d.pop("scores"), dtype=np.float64)
+        group = groupby or (await _get(_ds(dataset_id))).get("active_clustering") or ""
+        out: dict[str, Any] = {"dataset_id": dataset_id,
+                               **{k: v for k, v in d.items() if k != "score_name"
+                                  and not (k in ("saved_column", "save_note") and v is None)}}
+        out["genes_found"] = out.get("genes_found", [])[:50]
+        if sample:
+            if not group:
+                raise ToolError("No grouping column: give groupby (e.g. the cell types).")
+            cols = {"group": await _obs_values(dataset_id, group), "sample": await _obs_values(dataset_id, sample)}
+            if condition:
+                cols["condition"] = await _obs_values(dataset_id, condition)
+            out.update(groupby=group, sample=sample,
+                       **_per_sample_scores(scores, cols, conditions, clamp(limit), offset))
+            if condition:
+                out["condition"] = condition
+            return dumps(out, 10**9)  # a page of limit rows: its size is bounded already
+        if group:
+            labels = await _obs_values(dataset_id, group)
+            frame = pd.DataFrame({"g": labels.astype(str).where(labels.notna()), "s": scores})
+            agg = frame.groupby("g", observed=True)["s"].agg(
+                n="size", mean="mean", median="median", share_above_0=lambda s: float((s > 0).mean()))
+            agg = agg.sort_values("mean", ascending=False).reset_index().rename(columns={"g": "group"})
+            out["groupby"] = group
+            out.update(rows(agg.to_dict("records"), limit=clamp(limit)))
+        else:
+            out["summary"] = {"mean": float(scores.mean()), "median": float(np.median(scores))}
+        return dumps(out, _max_chars(limit))
+
+    return await jobs.quick_or_job("score_gene_set", dataset_id, reply, 10**9 if sample else _max_chars(limit),
+                                   body={**body, "groupby": groupby, "sample": sample, "condition": condition,
+                                         "conditions": conditions, "offset": offset},
+                                   exclusive=False, saves=bool(name.strip()))
 
 
 @tool(WRITE)
@@ -2185,12 +2412,16 @@ async def remove_saved_score(
         "returned). Only a column scView saved as a score can be removed."))],
 ) -> str:
     """Remove a saved per-cell score: its obs column and its record. The dataset's own columns
-    and hand labels are never removed; scoring the set again brings the column back."""
-    try:
-        _, data = await api.request("DELETE", f"{_ds(dataset_id)}/scores/{column}")
-    except api.RouteError as e:
-        raise _fail(e) from None
-    return dumps({"dataset_id": dataset_id, **json.loads(data)}, compact.MAX_CHARS)
+    and hand labels are never removed; scoring the set again brings the column back. A job past
+    20 s (job_status), as set_labels."""
+    async def reply() -> str:
+        try:
+            _, data = await api.request("DELETE", f"{_ds(dataset_id)}/scores/{column}")
+        except api.RouteError as e:
+            raise _fail(e) from None
+        return dumps({"dataset_id": dataset_id, **json.loads(data)}, compact.MAX_CHARS)
+
+    return await jobs.quick_or_job("remove_saved_score", dataset_id, reply, body={"column": column}, edit=True)
 
 
 SAMPLE_MIN_CELLS = 10  # per sample x group, as per_donor_expression (core/donor_expression.py)
@@ -2780,11 +3011,19 @@ async def _dotplot_within(dataset_id: str, genes: list[str], groupby: str, layer
 
 @tool(READ)
 async def job_status(
-    job_id: Annotated[str, Field(description="From the tool that started the job.")],
+    job_id: Annotated[str, Field(description="From the tool that started the job. Empty: list the jobs (latest "
+                                             "first), e.g. when a call was cut off before its job id came back.")] = "",
     wait_seconds: Annotated[float, Field(ge=0, le=50, description="Wait up to this long for it to finish.")] = 20,
+    dataset_id: Annotated[str, Field(description="With no job_id: only this dataset's jobs.")] = "",
 ) -> str:
     """A job's state: running (with its latest progress line), or complete with its result,
-    error, or cancelled. Waits up to wait_seconds (max 50) for it to finish first."""
+    error, or cancelled. Waits up to wait_seconds (max 50) for it to finish first. Without a
+    job_id: the jobs this server holds (kind, dataset, status, seconds), latest first."""
+    if not job_id.strip():
+        listed = [j for j in reversed(list(jobs._jobs.values())) if not dataset_id or j.dataset_id == dataset_id]
+        return dumps({"n_jobs": len(listed), "jobs": [
+            {k: v for k, v in j.summary().items() if k not in ("result", "error")} | {"failed": bool(j.error)}
+            for j in listed[:20]], "note": "job_status(job_id) gives one job's result."})
     job = jobs.get(job_id)
     if job is None:
         raise ToolError(f"No job '{job_id}' (jobs are kept in memory and lost when scView restarts).")

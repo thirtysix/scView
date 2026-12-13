@@ -109,6 +109,7 @@ from scview.core.pipeline import (
     _step_failed,
     _STEP_RUNNERS,
     _unknown_requested,
+    _receptor_rule,
     _var_from_hvg_frame,
     check_chunked,
     check_umap_3d,
@@ -1350,8 +1351,8 @@ class LargeRun:
             df = chunked.pearson_hvg(counts.X, light.var_names, n_top_genes=n_top,
                                      batch=self._batch(batch_key), theta=normalization.THETA)
             _var_from_hvg_frame(light, df)
-            return {"hvg_flavor": "pearson_residuals", "theta": normalization.THETA,
-                    "counts_source": source}
+            return _receptor_rule(light, params, {"hvg_flavor": "pearson_residuals",
+                                                  "theta": normalization.THETA, "counts_source": source})
         if params.hvg_flavor == "seurat_v3":
             try:
                 counts, source = self.find_counts()
@@ -1362,7 +1363,7 @@ class LargeRun:
             df = chunked.highly_variable_genes(counts.X, light.var_names, flavor="seurat_v3",
                                                n_top_genes=n_top, batch=self._batch(batch_key))
             _var_from_hvg_frame(light, df)
-            return {"counts_source": source}
+            return _receptor_rule(light, params, {"counts_source": source})
         df = chunked.highly_variable_genes(self.lognorm(), light.var_names,
                                            flavor=params.hvg_flavor,
                                            n_top_genes=params.n_top_genes,
@@ -1372,7 +1373,7 @@ class LargeRun:
         light.uns["hvg"] = {"flavor": params.hvg_flavor}
         logger.info("Selected %d highly variable genes (flavor=%s, batch_key=%s)",
                     int(light.var["highly_variable"].sum()), params.hvg_flavor, batch_key)
-        return None
+        return _receptor_rule(light, params, None)
 
     def _scaling(self) -> dict[str, Any]:
         method = normalization.check_method(self.params.normalization_method)

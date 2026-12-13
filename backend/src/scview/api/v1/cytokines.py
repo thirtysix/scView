@@ -194,7 +194,8 @@ async def cytokine_activity(
         # A backed dataset's matrix is read whole (the gene store of a large one is not).
         need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(_need, adaptor, settings)
         async with working_copy.reading(dm, dataset_id, need,
-                                        working_copy.subject(dm, dataset_id, need, "Cytokine response")) as held:
+                                        working_copy.subject(dm, dataset_id, need, "Cytokine response"),
+                                        kind="cytokines") as held:
             result = await held.run(_run)
     except ca.SignatureUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))

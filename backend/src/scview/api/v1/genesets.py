@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from scview.api.v1 import saved_scores as saved_scores_api
 from scview.config import Settings
 from scview.core import aucell, gsva, msigdb_species, ssgsea, targeted_panel, working_copy
-from scview.core import large_mode
+from scview.core import large_mode, preflight
 from scview.core.custom_genesets import get_custom_store, is_custom_id
 from scview.core.dataset_manager import DatasetManager
 from scview.core.geneset_sources import custom_collections_for_dataset
@@ -493,6 +493,8 @@ def _scoring_need(adaptor, method: str) -> int:
         if method == "aucell":
             need += AUCELL_FIXED_BYTES
         return int(working_copy.copy_bytes(adaptor) + need)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block a score on its estimate
         logger.warning("No memory estimate for %s scoring: %s", method, e)
         return 0
@@ -507,6 +509,8 @@ _INSTEAD = {"aucell": "In large mode (a pipeline run converts the dataset to it,
 def _read_in_bytes(adaptor) -> int:
     try:
         return max(0, working_copy.copy_bytes(adaptor))
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception:  # noqa: BLE001 - the estimate itself said so
         return 0
 
@@ -519,7 +523,9 @@ async def _held_score(dm, dataset_id: str, adaptor, method: str, what: str, fn):
     need = await asyncio.to_thread(_scoring_need, adaptor, method)
     copy = await asyncio.to_thread(_read_in_bytes, adaptor) if need else 0
     async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what),
-                                    read_in=copy, instead=_INSTEAD.get(method, "")) as held:
+                                    read_in=copy, instead=_INSTEAD.get(method, ""), kind="geneset_score") as held:
+        if copy:
+            working_copy.settle_when_cut(dm, dataset_id, held)
         out = await _in_thread(fn, dataset_id, held)
     if copy:  # read in from its file: kept only while the working reserve stays free beside it
         await dm.settle_read_in(dataset_id)
@@ -612,7 +618,7 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
         if from_disk:
             need = await asyncio.to_thread(_ranking_need, adaptor, body.max_rank)
             what = working_copy.subject(dm, dataset_id, need, "AUCell scoring")
-            async with working_copy.reading(dm, dataset_id, need, what) as held:
+            async with working_copy.reading(dm, dataset_id, need, what, kind="geneset_score") as held:
                 return await _in_thread(_run_aucell, dataset_id, held)
         return await _held_score(dm, dataset_id, adaptor, "aucell", "AUCell scoring", _run_aucell)
 
@@ -670,8 +676,9 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
             panel_caution=targeted_panel.enrichment_caution(adata),
         )
 
-    if large:  # scored from its gene store, never read in
-        return await _in_thread(_score, dataset_id)
+    if large:  # scored from its gene store, never read in (listed in /activity while it runs)
+        async with working_copy.reading(dm, dataset_id, 0, "", kind="geneset_score") as held:
+            return await _in_thread(_score, dataset_id, held)
     if backed:  # scored from its file a block at a time, never read in (a NaN aside)
         choice = await asyncio.to_thread(_disk_choice, adata)
         for means_only in (True, False):  # counts stored by columns: the genes' means first
@@ -679,7 +686,7 @@ async def _score_response(dm: DatasetManager, dataset_id: str, adaptor, body: Ge
                 continue
             need = await asyncio.to_thread(_disk_need, adata, choice, genes_found)
             what = working_copy.subject(dm, dataset_id, need, "Scoring this gene set")
-            async with working_copy.reading(dm, dataset_id, need, what) as held:
+            async with working_copy.reading(dm, dataset_id, need, what, kind="geneset_score") as held:
                 if means_only:
                     await _in_thread(lambda: _disk_means(adata, choice), dataset_id, held)
                 else:

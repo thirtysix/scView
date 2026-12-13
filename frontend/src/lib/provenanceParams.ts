@@ -6,6 +6,7 @@ import { correctionText, isCorrectionSamples, pct } from "@/lib/ambient";
 import { doubletMethodText } from "@/lib/doubletMethods";
 import { batchParamText } from "@/lib/batchMethods";
 import { ingestParamText } from "@/lib/ingestParams";
+import { receptorParamText } from "@/lib/receptorGenes";
 
 const LIST_SHOWN = 12;
 
@@ -125,6 +126,8 @@ export function paramText(key: string, value: unknown, step?: string): string {
   if (key === "annotation_method_requested") return "";
   const batch = batchParamText(key, value);
   if (batch !== null) return batch;
+  const receptor = receptorParamText(key, value);
+  if (receptor !== null) return receptor;
   // A run that finished with errors (step run_errors): its failed and skipped steps
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const entries = Object.entries(value as Record<string, unknown>);

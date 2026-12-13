@@ -51,6 +51,7 @@ import pandas as pd
 from scipy import optimize, special, stats
 
 from scview.core import paired_design, results_store
+from scview.core import trend as trend_coding
 from scview.core.confounding import check, condition_columns, for_comparison, technology_warnings
 from scview.core.replicates import few_cell_donors, few_donors, repeated_donors
 
@@ -84,6 +85,21 @@ class GroupResult:
     # Wilcoxon signed-rank + paired t on the raw shares (%) of the donors in both
     # conditions (two conditions, paired donors only).
     paired_test: dict | None = None
+    # A trend over ordered conditions (``trend``): stat / pval / fdr above are the linear
+    # term's; the change per level step as an odds ratio (logit: the fitted line through the
+    # level means) and in percentage points of the mean shares (descriptive, unadjusted);
+    # the quadratic term's moderated t, p and FDR when asked.
+    ratio_per_step: float | None = None
+    points_per_step: float | None = None
+    quad_stat: float | None = None
+    quad_pval: float | None = None
+    quad_fdr: float | None = None
+    # Two conditions, logit: the test's own estimate as an odds ratio (exp of the condition coefficient,
+    # adjusted for the pairing and covariates), on the same basis as ``stat``. ``fold_change`` is the ratio
+    # of mean shares, where a few samples with large shares weigh more: the two can point in opposite
+    # directions (QA round 13: pDC fold 1.53, t -0.21), and ``direction_differs`` says so.
+    odds_ratio: float | None = None
+    direction_differs: bool = False
 
 
 @dataclass
@@ -131,11 +147,19 @@ class CompositionResult:
     # those left out; None in results stored before covariates existed.
     covariates: list | None = None
     covariate_notes: list | None = None
+    # Ordered conditions: "linear" | "linear+quadratic" (None: compared as unordered), the
+    # level scores used, and how many groups the quadratic term finds at the FDR.
+    trend: str | None = None
+    scores: list | None = None
+    n_significant_quadratic: int | None = None
 
     def comparison(self) -> str:
         """What was compared, for the stored result's label and key."""
-        conds = (f"{self.conditions[1]} vs {self.conditions[0]}" if len(self.conditions) == 2
-                 else ", ".join(self.conditions))
+        if getattr(self, "trend", None):
+            conds = f"{self.trend} trend over {trend_coding.order_text(self.conditions, self.scores)}"
+        else:
+            conds = (f"{self.conditions[1]} vs {self.conditions[0]}" if len(self.conditions) == 2
+                     else ", ".join(self.conditions))
         parts = [f"'{self.group_key}' by '{self.condition_key}' ({conds})"]
         w = getattr(self, "within", None)
         if w:
@@ -170,6 +194,8 @@ class CompositionResult:
             "repeated_donors": getattr(self, "repeated_donors", None),
             "covariates": getattr(self, "covariates", None) or [],
             "covariate_notes": getattr(self, "covariate_notes", None) or [],
+            "trend": getattr(self, "trend", None), "scores": getattr(self, "scores", None),
+            "n_significant_quadratic": getattr(self, "n_significant_quadratic", None),
             "comparison": self.comparison(),
         }
 
@@ -359,6 +385,7 @@ class _Fit:
     df_residual: int
     df_prior: float  # the common prior df (robust: the non-outliers')
     df_prior_each: np.ndarray  # per group
+    coef: np.ndarray | None = None  # the tested coefficient per group (a t-test only)
 
 
 def moderated_test(Y: np.ndarray, X: np.ndarray, coefs: list[int], robust: bool = False) -> _Fit:
@@ -399,6 +426,7 @@ def moderated_test(Y: np.ndarray, X: np.ndarray, coefs: list[int], robust: bool 
             j = coefs[0]
             stat = beta[j] / np.sqrt(s_post * V[j, j])
             pval = 2 * stats.t.sf(np.abs(stat), df_total)
+            coef = beta[j]
         else:
             b = beta[coefs]  # r x groups
             W = np.linalg.inv(V[np.ix_(coefs, coefs)])
@@ -409,7 +437,8 @@ def moderated_test(Y: np.ndarray, X: np.ndarray, coefs: list[int], robust: bool 
             df2 = df + prior
             pval = np.where(df2 > 1e6, stats.chi2.sf(r * stat, r),
                             stats.f.sf(stat, r, np.minimum(df2, 1e6)))
-    return _Fit(stat=stat, pval=pval, df_residual=df, df_prior=df_prior, df_prior_each=prior)
+            coef = None
+    return _Fit(stat=stat, pval=pval, df_residual=df, df_prior=df_prior, df_prior_each=prior, coef=coef)
 
 
 def _bh(p: np.ndarray) -> np.ndarray:
@@ -477,6 +506,8 @@ def composition_test(
     within_values: list[str] | None = None,
     donor_key: str | None = None,
     covariates: list[str] | None = None,
+    trend: str | None = None,
+    scores: list[float] | None = None,
 ) -> CompositionResult:
     """Test each group of ``group_key`` for a different share of the cells
     between the conditions of ``condition_key``, with the samples of
@@ -493,7 +524,12 @@ def composition_test(
     ``covariates``: per-sample obs columns (sex, batch, the animal) put in the design
     before the condition, as Milo and pseudobulk DE take them. ``paired`` True pairs on
     the sample values found in every condition and leaves the others out (said in
-    ``pairing`` and the notes); None pairs only when every value is in every condition."""
+    ``pairing`` and the notes); None pairs only when every value is in every condition.
+
+    ``trend`` "linear" (or "linear+quadratic"): the conditions are ordered levels, in the
+    order of ``conditions`` (else the column's own order), coded as R's ``contr.poly`` of
+    their ``scores`` (default 1..k; core/trend.py); each group's linear term is tested
+    (moderated t), and the quadratic term too when asked."""
     covariates = list(dict.fromkeys(covariates or []))
     for col in (condition_key, group_key, sample_key, within_column, donor_key, *covariates):
         if col and col not in obs.columns:
@@ -544,6 +580,21 @@ def composition_test(
     if len(chosen) > MAX_CONDITIONS:
         raise CompositionError(
             f"'{condition_key}' has {len(chosen)} values; compare at most {MAX_CONDITIONS}.")
+    level_x = None
+    if trend is not None:
+        if trend not in trend_coding.TRENDS:
+            raise CompositionError(f"Unknown trend '{trend}' ({' or '.join(trend_coding.TRENDS)}).")
+        if reference is not None and reference != chosen[0]:
+            raise CompositionError(
+                "A trend keeps the conditions in the order given, the first as the start: leave "
+                "the reference out, or put it first in the conditions.")
+        reference = None
+        try:
+            level_x = trend_coding.level_scores(len(chosen), scores)
+        except trend_coding.TrendError as exc:
+            raise CompositionError(str(exc)) from exc
+    elif scores is not None:
+        raise CompositionError("Scores are for a trend over ordered conditions: set trend to linear.")
     if reference is not None:
         if reference not in chosen:
             raise CompositionError(f"The reference '{reference}' is not among the compared values.")
@@ -590,7 +641,12 @@ def composition_test(
         within=({"column": within_column, "values": [str(v) for v in within_values or []],
                  "n_cells": int(keep.sum())} if within_column else None),
         excluded_samples=[str(v) for v in exclude_samples] if exclude_samples else None,
+        trend=trend, scores=[float(v) for v in level_x] if scores is not None else None,
     )
+    if trend is not None and not conditions:
+        result.notes.append(
+            f"Levels in the order of '{condition_key}' itself ({trend_coding.order_text(chosen)}): "
+            "name the conditions in order to set another.")
     ok = n_per >= MIN_CELLS_PER_SAMPLE if sample is not None else np.ones(len(n_per), bool)
     result.dropped_samples = [f"{s_donor[i]} ({s_cond[i]}, {n_per[i]} cells)"
                               for i in np.flatnonzero(~ok)]
@@ -626,9 +682,13 @@ def composition_test(
                  for k in chosen}
         a, b = means[chosen[0]], means[chosen[-1]]
         fc = b / a if len(chosen) == 2 and a and b is not None else None
+        step = None
+        if level_x is not None:
+            step = trend_coding.line_slope([means[k] for k in chosen], level_x)
         result.groups.append(GroupResult(
             group=name, props=means, fold_change=fc,
-            n_cells={k: int(cell_counts[i, gi]) for i, k in enumerate(chosen)}))
+            n_cells={k: int(cell_counts[i, gi]) for i, k in enumerate(chosen)},
+            points_per_step=None if step is None else step * 100))
     if sample is not None:
         result.pairing = paired_design.detect_design(zip(s_donor, s_cond), chosen)
         if dropped_pairs:
@@ -672,7 +732,8 @@ def composition_test(
             "only the proportions are shown. Pick the column that names each donor or sample.")
         return result
     rep = repeated_donors(obs, sample_key, list(sides.values()), donor_key,
-                          exclude={condition_key, group_key}, covariates=covariates)
+                          exclude={condition_key, group_key}, covariates=covariates,
+                          unit="level" if trend else "condition" if len(sides) > 2 else "side")
     if rep:
         result.repeated_donors = rep
         if rep["message"]:
@@ -710,7 +771,12 @@ def composition_test(
             + (f" Paired true pairs the {n_full} in every condition and leaves the rest out."
                if n_full >= paired_design.MIN_PAIRS_TEST else ""))
 
-    cond_cols = np.column_stack([(s_cond == k).astype(float) for k in chosen[1:]])
+    if level_x is not None:  # ordered levels: R's contr.poly, the linear column first
+        poly = trend_coding.contr_poly(level_x)
+        at = {k: i for i, k in enumerate(chosen)}
+        cond_cols = poly[[at[c] for c in s_cond]]
+    else:
+        cond_cols = np.column_stack([(s_cond == k).astype(float) for k in chosen[1:]])
     nuisance = [np.ones(len(s_cond))]
     if design == "paired":
         nuisance += [(s_donor == d).astype(float) for d in donors[1:]]
@@ -719,7 +785,7 @@ def composition_test(
         cov_values, nuisance, cond_cols, s_cond, [f"{d} ({c})" for d, c in zip(s_donor, s_cond)])
     X = np.column_stack([nuisance[:, :1], cond_cols, nuisance[:, 1:], cov_cols])
     Y = transform_props(counts, transform)
-    fit = moderated_test(Y, X, list(range(1, len(chosen))), robust=robust)
+    fit = moderated_test(Y, X, [1] if level_x is not None else list(range(1, len(chosen))), robust=robust)
 
     fdr = _bh(fit.pval)
     for gi, gr in enumerate(result.groups):
@@ -727,16 +793,65 @@ def composition_test(
         gr.pval = _finite(fit.pval[gi])
         gr.fdr = _finite(fdr[gi])
         gr.df_prior = _finite(fit.df_prior_each[gi])
+    if level_x is not None:
+        if transform == "logit":
+            for gi, gr in enumerate(result.groups):
+                gr.ratio_per_step = _finite(np.exp(trend_coding.per_step(fit.coef[gi], level_x)))
+        if trend == "linear+quadratic":
+            quad = moderated_test(Y, X, [2], robust=robust)
+            qfdr = _bh(quad.pval)
+            for gi, gr in enumerate(result.groups):
+                gr.quad_stat, gr.quad_pval = _finite(quad.stat[gi]), _finite(quad.pval[gi])
+                gr.quad_fdr = _finite(qfdr[gi])
+            result.n_significant_quadratic = int(np.nansum(qfdr < FDR))
     result.tested = True
     result.design = design
-    result.test = "moderated t" if len(chosen) == 2 else "moderated F"
+    result.test = ("moderated t (linear trend)" if level_x is not None
+                   else "moderated t" if len(chosen) == 2 else "moderated F")
     result.df_residual = fit.df_residual
     result.df_prior = fit.df_prior if np.isfinite(fit.df_prior) else None
     result.n_outliers = int((fit.df_prior_each < fit.df_prior).sum()) if robust else 0
     result.n_significant = int(np.nansum(fdr < FDR))
     cell_fdr = _bh(cell_level_pvals(cell_counts))
     result.n_significant_cell_level = int(np.nansum(cell_fdr < FDR))
+    if level_x is None and len(chosen) == 2 and fit.coef is not None:
+        _directions(result, fit.coef, transform)
+    elif level_x is not None:
+        _directions(result, None, transform, trend=True)
     return result
+
+
+def _directions(result: CompositionResult, coef: np.ndarray | None, transform: str, *,
+                trend: bool = False) -> None:
+    """Two conditions: the odds ratio of the test (logit) and a note naming the groups whose ratio of mean
+    shares points the other way from the test's statistic. A trend: the same for the slope of the mean
+    shares along the levels (``points_per_step``) against the linear term's t."""
+    differ = []
+    for gi, gr in enumerate(result.groups):
+        if trend:
+            change = gr.points_per_step
+        else:
+            if transform == "logit":
+                gr.odds_ratio = _finite(np.exp(coef[gi]))
+            fc = gr.fold_change
+            change = np.log(fc) if fc is not None and fc > 0 else None
+        t = gr.stat
+        if change is not None and t is not None and np.sign(change) * np.sign(t) < 0:
+            gr.direction_differs = True
+            differ.append(gr.group)
+    if differ:
+        shown = ", ".join(differ[:8]) + (f" and {len(differ) - 8} more" if len(differ) > 8 else "")
+        basis = "log-odds" if transform == "logit" else "arcsine square root"
+        extra = [w for w, on in (("the pairing", result.design == "paired"),
+                                 ("the covariates", bool(result.covariates))) if on]
+        what, own = (("points_per_step (the slope of the mean shares along the levels)", "ratio_per_step")
+                      if trend else ("fold_change (the ratio of the mean shares)", "odds_ratio"))
+        result.notes.append(
+            f"For {shown}, {what} and the test's t point in opposite "
+            f"directions. The test compares each sample's share on the {basis} scale"
+            + (f", adjusted for {' and '.join(extra)}" if extra else "")
+            + ", where a few samples with large shares count for less than in the mean; read the direction "
+            + (f"from t and {own}." if transform == "logit" else "from t."))
 
 
 def _sample_values(values: pd.Series, codes: np.ndarray, n: int, name: str,
@@ -1031,7 +1146,11 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
     if newer is not None:
         why = "not tested" if _fits(newer, obs) else "its columns or groups changed since"
         skipped = [f"- The newest run ({_run_name(newer)}) is not used: {why}."]
-    vs = " vs ".join(reversed(r.conditions)) if len(r.conditions) == 2 else ", ".join(r.conditions)
+    trend = getattr(r, "trend", None)
+    if trend:
+        vs = f"{trend} trend over {trend_coding.order_text(r.conditions, getattr(r, 'scores', None))}"
+    else:
+        vs = " vs ".join(reversed(r.conditions)) if len(r.conditions) == 2 else ", ".join(r.conditions)
     head = f"{vs} by '{r.group_key}'"
     run = f" (run: {_run_name(r)})"
     if not r.tested:
@@ -1047,6 +1166,17 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
         shares = " -> ".join("n/a" if g.props[k] is None else f"{g.props[k] * 100:.1f}%"
                              for k in r.conditions)
         fdr = "n/a" if g.fdr is None else f"{g.fdr:.2g}"
-        lines.append(f"- {g.group}: {shares} ({' -> '.join(r.conditions)}), FDR {fdr}")
+        step = ""
+        if trend:
+            parts = []
+            if getattr(g, "ratio_per_step", None) is not None:
+                parts.append(f"odds x{g.ratio_per_step:.2f} per step")
+            if getattr(g, "points_per_step", None) is not None:
+                parts.append(f"{g.points_per_step:+.2f} points per step")
+            if getattr(g, "quad_fdr", None) is not None:
+                parts.append(f"quadratic FDR {g.quad_fdr:.2g}")
+            step = f"; {', '.join(parts)}" if parts else ""
+        lines.append(f"- {g.group}: {shares} ({' -> '.join(r.conditions)}), "
+                     f"{'linear trend ' if trend else ''}FDR {fdr}{step}")
     lines.append(_CAUTION)
     return lines, detail

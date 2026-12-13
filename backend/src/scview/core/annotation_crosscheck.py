@@ -28,7 +28,9 @@ A label that names no cell type ("Low-quality cells", "Unknown", "Unidentified")
 other, so it can "agree" with a cell type: on the Wu 2021 breast atlas (QA round 10) Cancer
 Epithelial read 0.985 mean agreement, nobody disagreeing, while the AI called 68% of those cells
 Low-quality cells. Each annotator's ``no_type_share`` (and the label's ``no_type`` columns, from
-``NO_TYPE_FLAG`` up) says how much of the agreement came through such a label (v0.92).
+``NO_TYPE_FLAG`` up) says how much of the agreement came through such a label (v0.92). In the same way
+``other_lineage_share`` / ``other_lineage`` mark agreement through a label of another lineage (v1.01,
+QA round 13: "T memory cells" agreed 0.998 with a B-cell clone; ``lineage``).
 
 Everything is keyed by label, never by position. ``save`` writes the consensus
 and agreement as obs columns, to colour the embedding by.
@@ -144,6 +146,69 @@ _NO_TYPE = {"unknown", "unassigned", "unidentified", "low-quality cells", "low q
 def is_no_type(label: str) -> bool:
     """A label that names no cell type ("Low-quality cells", "Unknown", ...)."""
     return str(label).strip().lower() in _NO_TYPE
+
+
+# A label that maps onto a reference label of another lineage "agrees" too (QA round 13: an annotator's
+# "T memory cells" agreed 0.998 with the authors' B_malignant, a one-donor B-cell clone). Each label's
+# lineage: from its Cell Ontology term (strict match, when the ontology is on disk) up to one of these
+# roots, else from common words of the name; None when neither says (no note then).
+LINEAGE_ROOTS = (("CL:0000084", "T cell"), ("CL:0000623", "NK cell"), ("CL:0000945", "B cell"),
+                 ("CL:0000766", "myeloid cell"), ("CL:0000451", "myeloid cell"),
+                 ("CL:0000764", "erythroid cell"), ("CL:0000556", "megakaryocyte or platelet"),
+                 ("CL:0000233", "megakaryocyte or platelet"), ("CL:0000066", "epithelial cell"),
+                 ("CL:0000115", "endothelial cell"), ("CL:0000057", "fibroblast"), ("CL:0000540", "neuron"),
+                 ("CL:0000125", "glial cell"))
+_LINEAGE_WORDS = {
+    "T cell": {"t", "tcell", "tcells", "cd4", "cd8", "treg", "tregs", "mait", "gdt", "tfh", "th1", "th2",
+               "th17", "ctl"},
+    "NK cell": {"nk", "nkcell", "nkcells"},
+    "B cell": {"b", "bcell", "bcells", "plasma", "plasmablast", "plasmablasts", "plasmacell", "plasmacells"},
+    "myeloid cell": {"mono", "monos", "monocyte", "monocytes", "macrophage", "macrophages", "dc", "dcs", "dc1",
+                     "dc2", "dc3", "pdc", "pdcs", "cdc", "cdc1", "cdc2", "neutrophil", "neutrophils",
+                     "granulocyte", "granulocytes", "mast", "basophil", "basophils", "eosinophil", "eosinophils",
+                     "myeloid"},
+    "erythroid cell": {"rbc", "rbcs", "erythrocyte", "erythrocytes", "erythroid", "eryth"},
+    "megakaryocyte or platelet": {"platelet", "platelets", "mk", "megakaryocyte", "megakaryocytes"},
+}
+
+
+def _cl_lineage(index, cid: str) -> str | None:
+    seen, stack = {cid}, [cid]
+    while stack:
+        x = stack.pop()
+        for p in (index.terms[x].parents if x in index.terms else ()):
+            if p not in seen:
+                seen.add(p)
+                stack.append(p)
+    return next((name for root, name in LINEAGE_ROOTS if root in seen), None)
+
+
+def lineage(label: str, index=None) -> str | None:
+    """The label's lineage (``LINEAGE_ROOTS`` names): its Cell Ontology term's when ``index`` matches it,
+    else the one lineage its words name ("B_malignant", "CD14_mono"); None for a no-type label, a label
+    naming two lineages ("T/NK cells") or none."""
+    if is_no_type(label):
+        return None
+    if index is not None:
+        from scview.core import cell_ontology
+
+        cid, _how = cell_ontology._strict_match(index, str(label))
+        if cid:
+            return _cl_lineage(index, cid)
+    words = set(re.findall(r"[a-z0-9]+", str(label).lower()))
+    hits = {name for name, ws in _LINEAGE_WORDS.items() if words & ws}
+    return hits.pop() if len(hits) == 1 else None
+
+
+def _ontology():
+    """The Cell Ontology on disk, or None (never fetched)."""
+    try:
+        from scview.core import cell_ontology
+
+        return cell_ontology.loaded()
+    except Exception as exc:  # noqa: BLE001 - lineage from words then
+        logger.info("Cross-check: Cell Ontology not read: %s", exc)
+        return None
 
 
 def _table(r: np.ndarray, c: np.ndarray, k_r: int, k_c: int) -> np.ndarray:
@@ -282,6 +347,9 @@ def crosscheck(adata, columns: list[str], reference: str | None = None) -> dict[
             },
         }
 
+    index = _ontology()
+    ref_lineage = [lineage(n, index) for n in ref_names]
+    lineages = {o: [lineage(x, index) for x in per[o][1]] for o in others}
     labels: dict[str, Any] = {}
     for i, name in enumerate(ref_names):
         cells = ref_codes == i
@@ -300,13 +368,19 @@ def crosscheck(adata, columns: list[str], reference: str | None = None) -> dict[
             calls = pd.Series(codes[has]).value_counts().head(TOP_CALLS)
             no_type = np.array([is_no_type(x) for x in names], dtype=bool)
             via_no_type = float((no_type[codes[has]] & (mapped[o][has] == i)).mean())
+            # labels of another lineage than this reference label's (both known)
+            other = np.array([bool(ref_lineage[i] and lin and lin != ref_lineage[i]) for lin in lineages[o]],
+                             dtype=bool)
+            via_other = float((other[codes[has]] & (mapped[o][has] == i)).mean())
             annotators[o] = {
                 "agreement": _r(share),
                 "disagrees": share < 0.5,
                 "no_type_share": _r(via_no_type),
+                "other_lineage_share": _r(via_other),
                 "calls": [{"label": names[c], "share": _r(v / k),
                            "maps_to": ref_names[to[c]] if to[c] >= 0 else None,
-                           **({"no_type": True} if no_type[c] else {})}
+                           **({"no_type": True} if no_type[c] else {}),
+                           **({"other_lineage": lineages[o][c]} if other[c] else {})}
                           for c, v in calls.items()],
             }
         labels[name] = {
@@ -314,6 +388,8 @@ def crosscheck(adata, columns: list[str], reference: str | None = None) -> dict[
             "mean_agreement": _r(np.nanmean(agreement[mine])) if mine.any() else None,
             "disagreeing": [o for o, a in annotators.items() if a["disagrees"]],
             "no_type": [o for o, a in annotators.items() if a["no_type_share"] >= NO_TYPE_FLAG],
+            "lineage": ref_lineage[i],
+            "other_lineage": [o for o, a in annotators.items() if a["other_lineage_share"] >= NO_TYPE_FLAG],
             "annotators": annotators,
         }
 
@@ -345,6 +421,11 @@ def crosscheck(adata, columns: list[str], reference: str | None = None) -> dict[
             "Labels with no cell type (Low-quality cells, Unknown, Unidentified) map like any other, so they "
             f"can agree with a cell type. Marked where they make up {NO_TYPE_FLAG:.0%} or more of a label's cells: "
             "its agreement there is not a cell type agreeing."),
+        "lineage_note": (
+            "A label of another lineage can map onto a reference label too, as the label its cells mostly carry: "
+            f"marked where it makes up {NO_TYPE_FLAG:.0%} or more of a label's cells (lineage from the Cell "
+            "Ontology, else from words such as T, B, NK, mono). There, agreement means the same cells carry "
+            "names of two lineages: one of the two labels is wrong."),
         "unresolved_label": UNRESOLVED,
         "elapsed_seconds": 0.0,
     }

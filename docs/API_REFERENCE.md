@@ -684,8 +684,18 @@ Content-Type: multipart/form-data
 
 The same with the table as a file (`.csv`, `.tsv`, gzipped too) and the other fields as form
 fields: `curl -F file=@labels.csv -F column=author_fine -F label_column=annotation .../labels/import-file`.
-MCP: `import_labels` (inline `labels` / `values` / `table`, or `path` on the server under
-`MCP_IMPORT_DIRS`).
+MCP: `import_labels` (inline `labels` / `values` / `table`, `path` on the server under
+`MCP_IMPORT_DIRS`, or `table_id` from the upload below).
+
+```
+POST /datasets/{dataset_id}/labels/upload-table
+Content-Type: multipart/form-data
+```
+
+Keeps a label table on the server for 24 hours without importing it (an atlas table is far past
+the 512 KB a JSON body or an MCP call may carry): `curl -F file=@labels.tsv.gz .../labels/upload-table`
+-> `{"table_id", "columns", "n_rows", "expires_in_hours"}`. Then `import_labels` with `table_id`
+(dry run first); the import itself is `POST /labels/import` as above.
 
 ---
 
@@ -880,7 +890,16 @@ server under `MCP_IMPORT_DIRS`, sent to `POST /deconvolution/upload`, or the las
 `deconvolution_check` (a job over `POST /deconvolution/validate`) and `get_deconvolution`.
 `get_dataset` says how the matrices are held (`storage`: in memory, backed or large mode, with the
 read-in a backed dataset needs and what large mode turns off); `close_dataset` drops a dataset
-from memory (`POST /datasets/{id}/close`; it stays in the library). 87 tools in all.
+from memory (`POST /datasets/{id}/close`; it stays in the library). Regulation and checks (v1.01):
+`tf_pathway_activity` (`GET /activity/{network}` per group, or one source per cell with `save`),
+`tf_pathway_activity_de` (`POST /activity/{network}/de`), `cytokine_response` (`POST
+/cytokines/activity`), `tf_motif_candidates` (`/tf-motifs/status`, `prepare`, `run`), `cluster_qc`
+(`GET /cluster-qc`) and `sample_pseudobulk_qc` (`GET /qc/pseudobulk`). Work that can take long
+answers within 20 s or with a `job_id` for `job_status` (the work goes on if the call is cut off;
+`job_status` without a `job_id` lists the jobs):
+`score_gene_set`, `set_labels`, `rename_category`, `combine_columns`, `remove_saved_score`,
+`import_labels`, `differential_expression`, `sex_check`, `paga`, `pseudotime` and the tools above; label edits of one dataset run in the
+order asked. 93 tools in all.
 
 ---
 

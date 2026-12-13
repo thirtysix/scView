@@ -373,6 +373,25 @@ _NOT_REGION_WORDS = frozenset(("in", "donor", "patient", "individual", "subject"
 REGION_MAX_LEVELS = 50
 
 
+# A "site" may be a part of the body (BiopsySite, anatomical_site) or the place the samples came from
+# (QA round 13: the 'Site' of a COVID-19 cohort holds three hospitals and a lab, and a warning called it
+# "a region or tissue difference"). Only a name with a body word is said as a region or tissue.
+_BODY_WORDS = (REGION_WORDS - {"site"}) | frozenset(("biopsy", "body", "brain"))
+_CENTRE_WORDS = frozenset(("centre", "center", "centres", "centers", "hospital", "hospitals", "clinic",
+                           "clinics", "institution", "institute", "collection", "cohort", "lab", "laboratory"))
+
+
+def place_difference(name: str) -> str:
+    """What a difference along a region-like column is, in words: "a region or tissue difference" for a
+    part of the body, "a difference between centres" for a hospital or centre, else the column's name."""
+    words = set(name_words(str(name).removesuffix("_ontology_term_id")))
+    if words & _BODY_WORDS:
+        return "a region or tissue difference"
+    if words & _CENTRE_WORDS:
+        return "a difference between centres"
+    return f"a '{name}' difference"
+
+
 def is_region_column(name: str) -> bool:
     """An obs column named for where the cells were taken (REGION_WORDS), not a technology,
     batch or protocol column (those have their own checks)."""
@@ -410,7 +429,8 @@ def _shown(vals: Sequence[str]) -> str:
 
 
 _REGION_DIFFERENCE = {"composition": "a difference in composition",
-                      "per_donor": "a difference between the donors' values"}
+                      "per_donor": "a difference between the donors' values",
+                      "trend": "a gene's trend"}
 
 
 def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
@@ -436,7 +456,8 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
         return []
     hits = aliased_columns(obs, sides, skip=[*skip, sample_key], named=named, max_levels=REGION_MAX_LEVELS)
     differs = _REGION_DIFFERENCE.get(what, "a gene's difference")
-    versus = f"a {labels[0]} vs {labels[1]} one" if len(labels) == 2 else "one between the sides"
+    versus = (f"a {labels[0]} vs {labels[1]} one" if len(labels) == 2
+              else "one along the levels" if what == "trend" else "one between the sides")
     out: list[str] = []
     if hits:
         first = hits[0]
@@ -444,7 +465,7 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
         others = [h["column"] for h in hits[1:]]
         also = f", and so {'do' if len(others) > 1 else 'does'} {_shown(others)}" if others else ""
         out.append(f"'{first['column']}' lines up with the compared groups ({split}){also}: "
-                   f"{differs} here may be a region or tissue difference, and this comparison "
+                   f"{differs} here may be {place_difference(first['column'])}, and this comparison "
                    f"cannot separate the two; only data with each '{first['column']}' value on "
                    "both sides can.")
     keep = pd.notna(side_of)
@@ -487,10 +508,106 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
             out.append(
                 f"'{col}' {word} {_shown(levels)} {'is' if len(levels) == 1 else 'are'} only in {k} "
                 f"({share:.0%} of its cells, from {n_with} of its {n_side} '{sample_key}' values): "
-                f"{differs} between the sides may be a region or tissue difference "
+                f"{differs} between the sides may be {place_difference(col)} "
                 f"({_shown(levels)} vs other '{col}'), not {versus}. To check, compare within one "
                 f"'{col}' value, or leave those cells out.")
             done.add(col)
+    return out
+
+
+# More than two sides (ordered levels, a trend; QA round 13: six severity levels, no site
+# warning although 8 of 9 asymptomatic donors came from one centre and another centre had no
+# healthy donor). A level is held by one value when this share of its samples has it, and
+# that value's share of all the samples is at least LEVEL_SHARE_GAP lower; a value is missing
+# from a level of LEVEL_MIN_SAMPLES+ samples when none of its samples is there.
+LEVEL_DOMINANT_SHARE = 0.8
+LEVEL_SHARE_GAP = 0.3
+LEVEL_MIN_SAMPLES = 3
+
+def _listed(vals: Sequence[str]) -> str:
+    vals = [str(x) for x in vals]
+    return vals[0] if len(vals) == 1 else ", ".join(vals[:-1]) + " or " + vals[-1]
+
+
+_LEVEL_DIFFERENCE = {"composition": "a difference in composition along the levels",
+                     "per_donor": "a difference between the donors' values along the levels",
+                     "trend": "a gene's trend along the levels"}
+
+
+def level_coincidence(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
+                      sample_key: str | None = None, extra: Sequence[str] = (),
+                      what: str = "de") -> list[dict]:
+    """With three or more sides (levels): technology, batch and region / site columns whose
+    values coincide with some levels without lining up with all of them, counted in
+    ``sample_key`` values (a sample is on a level with MIN_CELLS+ of its cells there):
+    levels whose samples come (nearly) all from one value (``dominated``: level -> (value,
+    k, n, share of that value over all samples)) and values found on several levels but on
+    none of the others (``missing``: value -> levels). ``{"column", "dominated", "missing",
+    "message"}`` per column. No ``sample_key``: no check."""
+    labels = list(sides)
+    if len(labels) < 3 or not sample_key or sample_key not in obs.columns:
+        return []
+    side_of = _side_of(obs, sides)
+    keep = pd.notna(side_of)
+    if not keep.any():
+        return []
+    sub = obs.loc[keep]
+    side = pd.Series(side_of[keep], index=sub.index)
+    sample = sub[sample_key].astype(str).where(sub[sample_key].notna())
+    skipped = set(skip) | {sample_key}
+    named = [str(c) for c in obs.columns if TECH_RE.search(str(c)) or BATCH_RE.search(str(c))
+             or is_region_column(str(c))]
+    differs = _LEVEL_DIFFERENCE.get(what, "a difference along the levels")
+    out: list[dict] = []
+    for col in dict.fromkeys([*extra, *named]):
+        if col not in obs.columns or col in skipped or col.removesuffix("_ontology_term_id") in {
+                h["column"] for h in out}:
+            continue
+        v = sub[col].astype(str).where(sub[col].notna())
+        v = v.where(~v.str.strip().str.lower().isin(_NO_VALUE))
+        ok = v.notna() & sample.notna()
+        if not 2 <= v[ok].nunique() <= REGION_MAX_LEVELS:
+            continue
+        cells = pd.crosstab([side[ok], sample[ok]], v[ok])
+        on = cells >= MIN_CELLS  # (level, sample) x value: the sample's value(s) on that level
+        per = on.groupby(level=0).sum().reindex(labels, fill_value=0)  # level x value: samples
+        n_level = on.any(axis=1).groupby(level=0).sum().reindex(labels, fill_value=0)
+        total = per.sum(axis=0)
+        overall = total / max(int(total.sum()), 1)
+        dominated: dict[str, tuple] = {}
+        for k in labels:
+            n = int(n_level[k])
+            if n < LEVEL_MIN_SAMPLES:
+                continue
+            top = per.loc[k].idxmax()
+            share = float(per.loc[k, top]) / n
+            if share >= LEVEL_DOMINANT_SHARE and float(overall[top]) <= share - LEVEL_SHARE_GAP:
+                dominated[k] = (str(top), int(per.loc[k, top]), n, float(overall[top]))
+        missing: dict[str, list[str]] = {}
+        for value in per.columns:
+            present = per[value] > 0
+            if int(total[value]) < LEVEL_MIN_SAMPLES or int(present.sum()) < 2:
+                continue  # rare, or on one level only (one_sided_levels / region_warnings)
+            gone = [k for k in labels if not present[k] and int(n_level[k]) >= LEVEL_MIN_SAMPLES]
+            if gone:
+                missing[str(value)] = gone
+        if not dominated and not missing:
+            continue
+        parts = [f"{k}: {c} of {n} '{sample_key}' values are '{val}' ({o:.0%} of all samples)"
+                 for k, (val, c, n, o) in dominated.items()]
+        parts += [f"no '{val}' samples in {_listed(ks)}" for val, ks in missing.items()]
+        single = [str(val) for val in per.columns if int((per[val] > 0).sum()) == 1]
+        if single:  # a level's own value: as a covariate it stands for that level
+            advice = (f"{_shown(single)} {'is' if len(single) == 1 else 'are'} on one level only, so "
+                      f"'{col}' cannot be a covariate here (it would stand for that level): compare "
+                      f"within one '{col}' value, or leave those samples out.")
+        else:
+            advice = (f"Add '{col}' as a covariate (each value spans several levels, so it can be "
+                      f"fitted), or compare within one '{col}' value.")
+        out.append({"column": col, "dominated": {k: list(t) for k, t in dominated.items()},
+                    "missing": missing,
+                    "message": (f"'{col}' and the levels coincide in part ({'; '.join(parts)}): "
+                                f"{differs} is then partly a '{col}' difference at those levels. {advice}")})
     return out
 
 
@@ -498,17 +615,23 @@ def technology_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip
                         sample_key: str | None = None, extra: Sequence[str] = (),
                         what: str = "de", covariates: Sequence[str] = ()) -> list[str]:
     """The ONE technology check of a comparison (cell-level and pseudobulk DE, composition,
-    per-donor values, Milo): the aliased columns first (``aliased_message``), then values
-    on one side only (``one_sided_levels``) of the other columns, then region / tissue
-    columns (``region_warnings``). ``covariates`` already in the design are not warned
-    about (they are adjusted for)."""
+    per-donor values, Milo, trends): the aliased columns first (``aliased_message``), then
+    values on one side only (``one_sided_levels``) of the other columns, then region / tissue
+    columns (``region_warnings``), then, with three or more sides, columns that coincide
+    with some of the levels (``level_coincidence``). ``covariates`` already in the design are
+    not warned about (they are adjusted for)."""
     skipped = [*skip, *covariates]
     hits = aliased_columns(obs, sides, skip=skipped, extra=extra)
     out = [m] if (m := aliased_message(hits, what)) else []
     done = {h["column"] for h in hits}
-    out += [h["message"] for h in one_sided_levels(obs, sides, skip=skipped, sample_key=sample_key,
-                                                   extra=extra, what=what) if h["column"] not in done]
+    one = [h for h in one_sided_levels(obs, sides, skip=skipped, sample_key=sample_key,
+                                       extra=extra, what=what) if h["column"] not in done]
+    out += [h["message"] for h in one]
     out += region_warnings(obs, sides, skip=skipped, sample_key=sample_key, what=what)
+    # An aliased column is said once; a value on one level only is said above and again here
+    # with the rest of what the column does across the levels.
+    out += [h["message"] for h in level_coincidence(obs, sides, skip=[*skipped, *done],
+                                                    sample_key=sample_key, extra=extra, what=what)]
     return out
 
 

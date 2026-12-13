@@ -151,6 +151,9 @@ _RESULT_FACET_HINTS = {
         "murk", "direction check", "backward", "wrong direction", "pointing the wrong way",
         # the copy-number result (core/cnv.py) and its CNV-high call (v0.92)
         "copy number", "copy-number", "cnv", "malignant",
+        # a trend over ordered conditions (composition and pseudobulk DE, v1.01)
+        "trend", "dose-response", "dose response", "ordered", "severity", "rises with", "falls with",
+        "rise with", "fall with", "per step", "along the levels",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",
@@ -165,6 +168,9 @@ _RESULT_FACET_HINTS = {
            # cluster QC cautions (core/cluster_qc.py): nuclei_mito, low_content, noncoding/sex markers
            "mito in nuclei", "mitochondrial in nuclei", "cytoplasm", "low rna", "less rna", "rna content",
            "non-coding", "noncoding", "pseudogene", "snorna", "mirna", "sex genes", "xist", "split by sex",
+           # clusters led by immune receptor V genes (cluster QC receptor_split / receptor_clone, v1.01)
+           "v gene", "v-gene", "v segment", "receptor gene", "immunoglobulin", "ighv", "igkv", "iglv", "trav",
+           "trbv", "split by receptor", "split by clone", "clonal", "expanded clone",
            # clusters almost all from one sample (confounding.single_sample_for, cluster QC note)
            "one sample", "single sample", "one donor", "single donor", "sample-specific",
            "donor-specific", "from one patient",

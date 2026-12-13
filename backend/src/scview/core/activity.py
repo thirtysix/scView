@@ -334,10 +334,18 @@ class CellModel:
         return t
 
     def source(self, name: str) -> np.ndarray:
-        """Every cell's activity for one source (float32)."""
+        """Every cell's activity for one source (float32). The product runs a block of rows
+        (VALUE_BLOCK values) at a time: ``M @ w`` with a float64 ``w`` cast a float32 M whole to
+        float64 first (v1.01 atlas, 647k cells: +16.4 GB against the 10.2 GB held). Each row's
+        dot product is the same either way, so the scores are too."""
         j = self.net.sources.index(name)
-        w = self.net.W[:, j]
-        xw = np.asarray(self.M @ w.toarray()).reshape(-1, 1)
+        w = self.net.W[:, j].toarray()
+        n = self.M.shape[0]
+        xw = np.empty((n, 1), dtype=np.float64)
+        per_row = max(1, self.M.nnz // max(1, n)) if sp.issparse(self.M) else max(1, self.M.shape[1])
+        step = max(1, VALUE_BLOCK // per_row)
+        for i in range(0, n, step):
+            xw[i:i + step] = np.asarray(self.M[i:i + step] @ w).reshape(-1, 1)
         return self._t(xw, slice(None), [j]).ravel().astype(np.float32)
 
     def block_rows(self) -> int:

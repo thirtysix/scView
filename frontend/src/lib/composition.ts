@@ -66,8 +66,15 @@ export function describeTest(r: CompositionResult): string {
   else if (r.robust) prior += "; robust";
   const design =
     r.design === "paired" ? `paired by ${r.sample_key}` : `samples from ${r.sample_key} treated as independent`;
+  const name = r.trend
+    ? `Moderated t-test of a linear trend over ${r.conditions.join(" < ")}` +
+      (r.scores ? ` (scores ${r.scores.join(", ")})` : "") +
+      (r.trend === "linear+quadratic" ? ", with a quadratic term for a bend," : "")
+    : r.test === "moderated t"
+      ? "Moderated t-test"
+      : "Moderated F-test";
   return (
-    `${r.test === "moderated t" ? "Moderated t-test" : "Moderated F-test"} on ${scale}-transformed ` +
+    `${name} on ${scale}-transformed ` +
     `per-sample shares, ${design} (${reps} samples), empirical-Bayes variances (${prior}), ` +
     `Benjamini-Hochberg across ${r.groups.length} groups.`
   );
@@ -80,9 +87,11 @@ export function compositionCsv(r: CompositionResult): { headers: string[]; rows:
     r.group_key,
     ...r.conditions.map((k) => `pct_${k}`),
     ...(two ? ["fold_change", "log2_fold_change"] : []),
+    ...(r.trend ? ["odds_ratio_per_step", "points_per_step"] : []),
     r.test === "moderated F" ? "F" : "t",
     "pval",
     "fdr",
+    ...(r.trend === "linear+quadratic" ? ["quadratic_t", "quadratic_pval", "quadratic_fdr"] : []),
     "df_prior",
     ...r.conditions.map((k) => `n_cells_${k}`),
     ...r.conditions.map((k) => `n_samples_${k}`),
@@ -93,9 +102,11 @@ export function compositionCsv(r: CompositionResult): { headers: string[]; rows:
     g.group,
     ...r.conditions.map((k) => num(g.props[k] == null ? null : g.props[k]! * 100, 6)),
     ...(two ? [num(g.fold_change, 6), num(g.fold_change ? Math.log2(g.fold_change) : null, 6)] : []),
+    ...(r.trend ? [num(g.ratio_per_step, 6), num(g.points_per_step, 6)] : []),
     num(g.stat, 6),
     num(g.pval, 6),
     num(g.fdr, 6),
+    ...(r.trend === "linear+quadratic" ? [num(g.quad_stat, 6), num(g.quad_pval, 6), num(g.quad_fdr, 6)] : []),
     r.tested && g.stat != null ? (g.df_prior == null ? "Inf" : num(g.df_prior, 6)) : "",
     ...r.conditions.map((k) => g.n_cells[k] ?? 0),
     ...r.conditions.map((k) => r.n_samples[k] ?? 0),

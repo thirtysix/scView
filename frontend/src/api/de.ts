@@ -88,6 +88,9 @@ export interface DEResponse {
   detection?: number[] | null;
   /** The two sides' RNA content; null when the dataset holds no raw counts. */
   transcriptome_size?: TranscriptomeSize | null;
+  /** Set by POST /de/trend: the levels in order, their scores, donor samples and cells per
+   *  level; logfoldchange is then the log2 change per level step (per unit of score). */
+  trend?: DETrend | null;
 }
 
 /** The pseudobulk model (backend core/pseudobulk.py): DESeq2, limma-voom,
@@ -274,6 +277,39 @@ export async function computeDECompare(
   body: DECompareRequest,
 ): Promise<DEResponse> {
   return apiFetch<DEResponse>(`/datasets/${datasetId}/de/compare`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export interface DETrend {
+  levels: string[];
+  scores: number[] | null;
+  n_samples: Record<string, number>;
+  n_cells: Record<string, number>;
+  n_donors: number;
+  paired: boolean;
+  effect: string;
+}
+
+/** A linear trend over ordered values of one column, on donor pseudobulk sums. */
+export interface DETrendRequest {
+  split_by: string;
+  /** In order, the first the start (3 to 12). */
+  levels: string[];
+  scores?: number[];
+  within_column?: string;
+  within_value?: string;
+  replicate_key?: string;
+  /** voom (default) or edger_ql; DESeq2 and voomByGroup do not take a trend. */
+  pb_method?: "voom" | "edger_ql";
+  covariates?: string[];
+  genes?: string[];
+}
+
+/** Pseudobulk trend (POST /de/trend): stored like other DE results (result_id). */
+export async function computeDETrend(datasetId: string, body: DETrendRequest): Promise<DEResponse> {
+  return apiFetch<DEResponse>(`/datasets/${datasetId}/de/trend`, {
     method: "POST",
     body: JSON.stringify(body),
   });

@@ -737,6 +737,26 @@ def _read_h5seurat(path: Path) -> Header:
     return h
 
 
+def _sniff_hdf5(path: Path) -> str:
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        keys = set(f.keys())
+        if "mod" in keys and isinstance(f["mod"], h5py.Group):
+            return "h5mu"
+        if "matrix" in keys and isinstance(f["matrix"], h5py.Group):
+            return "10x_h5"
+        if {"row_attrs", "col_attrs"} <= keys:
+            return "loom"
+        if {"obs", "var"} <= keys:
+            return "h5ad"
+        if {"assays", "meta.data", "cell.names"} <= keys and "active.assay" in f.attrs:
+            return "h5seurat"
+        if any(isinstance(f[k], h5py.Group) and "shape" in f[k] for k in keys):
+            return "10x_h5"  # CellRanger v2: one group per genome
+    return "unknown"
+
+
 def sniff_format(path: Path) -> str:
     """The header reader for a path: by content, then name."""
     path = Path(path)
@@ -751,26 +771,12 @@ def sniff_format(path: Path) -> str:
     except OSError:
         return "unknown"
     if head.startswith((_HDF5_MAGIC, b"MuData")):  # MuData: a user block before the HDF5 signature
-        import h5py
-
-        try:
-            with h5py.File(path, "r") as f:
-                keys = set(f.keys())
-                if "mod" in keys and isinstance(f["mod"], h5py.Group):
-                    return "h5mu"
-                if "matrix" in keys and isinstance(f["matrix"], h5py.Group):
-                    return "10x_h5"
-                if {"row_attrs", "col_attrs"} <= keys:
-                    return "loom"
-                if {"obs", "var"} <= keys:
-                    return "h5ad"
-                if {"assays", "meta.data", "cell.names"} <= keys and "active.assay" in f.attrs:
-                    return "h5seurat"
-                if any(isinstance(f[k], h5py.Group) and "shape" in f[k] for k in keys):
-                    return "10x_h5"  # CellRanger v2: one group per genome
+        try:  # a file being saved in place is sniffed once the save ends (``_when_free``)
+            return _when_free(path, _sniff_hdf5)
+        except HeaderBusy:
+            raise
         except (OSError, KeyError, RuntimeError):
             return "unknown"
-        return "unknown"
     opener = gzip.open if head.startswith(_GZIP_MAGIC) else open
     try:
         with opener(path, "rt", encoding="utf-8", errors="strict") as fh:
@@ -788,12 +794,53 @@ _READERS = {
 }
 
 
+class HeaderBusy(OSError):
+    """An h5ad's header could not be read because the file is being written (an in-place
+    save holds its lock) after ``HEADER_WAIT_SECONDS``. Raised, not reported as "unknown":
+    an estimate made from an unknown header comes out near 0 (``working_copy.copy_bytes``
+    said 32 MiB for a multi-GB read-in), so the work is refused (503) instead of run unheld."""
+
+
+# How long a header read of an h5ad waits for an in-place write of the file to end (the atlas's
+# label save holds it 0.6-0.8 s; Roihu, v1.01).
+HEADER_WAIT_SECONDS = 60.0
+
+
+def _locked(e: OSError) -> bool:
+    """HDF5's open failing on another handle's lock of the file (``large_mode._Journaled``)."""
+    return isinstance(e, BlockingIOError) or e.errno in (11, 35) or "unable to lock file" in str(e)
+
+
+def _when_free(path: Path, read):
+    """``read(path)`` (an HDF5 open) once no in-place write holds the file
+    (``large_mode.wait_written`` for this process's writes, retries for another process's
+    lock); ``HeaderBusy`` past ``HEADER_WAIT_SECONDS``."""
+    from scview.core import large_mode
+
+    deadline = time.monotonic() + HEADER_WAIT_SECONDS
+    if not large_mode.wait_written(path, HEADER_WAIT_SECONDS):
+        raise HeaderBusy(11, f"{path.name} is still being saved after {HEADER_WAIT_SECONDS:.0f} s")
+    while True:
+        try:
+            return read(path)
+        except OSError as e:
+            if not _locked(e):
+                raise
+            if time.monotonic() >= deadline:
+                raise HeaderBusy(11, f"{path.name} is still locked by a save after "
+                                     f"{HEADER_WAIT_SECONDS:.0f} s") from e
+            large_mode.wait_written(path, 0.05)  # another process's lock: poll
+            time.sleep(0.05)
+
+
 def read_header(path: str | Path, fmt: str | None = None, genes_in_rows: bool = True) -> Header:
     """The shape and contents of a data file, without reading its matrix.
 
     ``fmt`` is one of h5ad | 10x_h5 | mex (the matrix.mtx file) | loom | zarr |
     table | rds, else sniffed. A file that cannot be read gives format "unknown"
-    with the reason in ``note``; this never raises for a bad file.
+    with the reason in ``note``; this never raises for a bad file. An h5ad being saved in
+    place is read once the save ends, and raises ``HeaderBusy`` when it does not end in
+    ``HEADER_WAIT_SECONDS``.
     """
     path = Path(path)
     t0 = time.perf_counter()
@@ -801,10 +848,14 @@ def read_header(path: str | Path, fmt: str | None = None, genes_in_rows: bool = 
     try:
         if fmt == "table":
             h = _read_table(path, genes_in_rows)
+        elif fmt == "h5ad":
+            h = _when_free(path, _read_h5ad)
         elif fmt in _READERS:
             h = _READERS[fmt](path)
         else:
             h = Header("unknown", note="The file is not a format scView reads.")
+    except HeaderBusy:
+        raise
     except Exception as e:  # noqa: BLE001 — a damaged file is reported, not raised
         h = Header("unknown", note=f"The file could not be read ({type(e).__name__}: {e}).")
     h.file_bytes = _size(path)

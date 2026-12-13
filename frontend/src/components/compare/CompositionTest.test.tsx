@@ -293,4 +293,60 @@ describe("CompositionTest", () => {
     expect((await screen.findByTestId("needs-sample")).textContent).toContain("need a sample or donor column");
     expect(screen.queryByTestId("donor-caption")).toBeNull();
   });
+
+  it("tests a trend over the levels in the order set, and shows the change per step", async () => {
+    const info = {
+      ...KANG_INFO,
+      obs_columns: [
+        ...KANG_INFO.obs_columns.filter((c) => c.name !== "stim"),
+        { name: "stim", dtype: "category", n_unique: 3, values: ["low", "high", "mid"] },
+      ],
+    };
+    const trendResult: CompositionResult = {
+      ...RESULT,
+      conditions: ["low", "mid", "high"],
+      reference: "low",
+      test: "moderated t (linear trend)",
+      trend: "linear",
+      scores: null,
+      design: "unpaired",
+      pairing: { paired: false, n_pairs: 0, conditions: [] },
+      n_samples: { low: 3, mid: 3, high: 3 },
+      groups: RESULT.groups.map((g) => ({ ...g, props: { low: 0.1, mid: 0.2, high: 0.3 }, n_cells: { low: 1, mid: 1, high: 1 },
+        fold_change: null, paired_test: null, ratio_per_step: 1.5, points_per_step: 10 })),
+      samples: [],
+    };
+    render(<CompositionTest datasetId="kang" info={info} />);
+    await screen.findByText("1 of 3 groups shift (FDR < 0.05)");
+    testComposition.mockResolvedValue(trendResult);
+    const before = testComposition.mock.calls.length;
+    fireEvent.change(screen.getByLabelText("Condition order"), { target: { value: "trend" } });
+    // Lead live check: the values in the column's own (here alphabetical) order were tested at once.
+    // Nothing runs, and no result shows, until the order is set and confirmed.
+    expect(await screen.findByTestId("trend-prompt")).toBeInTheDocument();
+    expect(screen.queryByText(/groups shift|rise or fall/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move mid earlier" }));
+    expect(testComposition.mock.calls.length).toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "Test trend" }));
+    await waitFor(() =>
+      expect(testComposition).toHaveBeenLastCalledWith("kang", expect.objectContaining({
+        conditions: ["low", "mid", "high"], trend: "linear" })),
+    );
+    expect(testComposition.mock.lastCall![1]).not.toHaveProperty("reference");
+    expect(await screen.findByText("1 of 3 groups rise or fall along low < mid < high (FDR < 0.05)")).toBeInTheDocument();
+    expect(screen.getAllByText("×1.50 odds, +10.0 points")).toHaveLength(3);
+    // A bend on a confirmed order re-runs; a new order hides the result until confirmed again.
+    fireEvent.click(screen.getByLabelText("Also test a bend"));
+    await waitFor(() =>
+      expect(testComposition).toHaveBeenLastCalledWith("kang", expect.objectContaining({ trend: "linear+quadratic" })),
+    );
+    const n = testComposition.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Move high earlier" }));
+    expect(await screen.findByTestId("trend-prompt")).toBeInTheDocument();
+    expect(screen.queryByText(/rise or fall/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Leave high out" }));
+    expect(screen.getByText("A trend needs at least 3 levels.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test trend" })).toBeDisabled();
+    expect(testComposition.mock.calls.length).toBe(n);
+  });
 });

@@ -6,6 +6,63 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
+### Added
+- Ordered conditions (severity, dose, time point): a linear trend test over levels you put in order, in the
+  composition test (Compare > Composition > Between conditions > Ordered (trend)) and in pseudobulk DE
+  (Unified View > DE > Between groups > Ordered (trend), limma-voom or edgeR QL). Composition reports the odds
+  ratio and percentage points per level step and, on request, a bend (quadratic) term; DE reports the log2 change
+  per step and is stored like other DE results, so enrichment and GSEA read it. Both match R (limma with
+  `contr.poly`, edgeR) on the same matrices, including a 104-sample matrix from a 647,000-cell COVID PBMC atlas
+  (QA round 13, which had to bin six severity levels into pairs by hand). MCP `composition_test(trend=...)` and
+  `differential_expression(levels=[...])`.
+- The variable genes leave out immune receptor V, D and J genes by default (IGHV, IGKV, IGLV, TRAV, TRBV ...).
+  B and T cells clustered by clone: on the atlas's B cells 11 of 19 clusters were led by V genes (QA round 13),
+  none now, and the one-donor malignant clone keeps its own cluster; Kang and paul15 cluster the same. Choose
+  "V, D, J and constant" or "keep them" on the Variable Genes step. The same rule applies in sub-clustering, the
+  variable-gene check, large mode and the replay script; History shows the genes it left out.
+- Cluster QC flags clusters led by receptor V genes: "Split by V genes" when V genes were among the variable
+  genes, "Clonal (V genes)" when they were not or the cluster is mostly one donor.
+- Six MCP tools (93 in all): `tf_pathway_activity`, `tf_pathway_activity_de`, `cytokine_response`,
+  `tf_motif_candidates`, `cluster_qc`, `sample_pseudobulk_qc`.
+- MCP calls that can run long (gene-set scoring, label edits, label import, DE, sex check and the new tools)
+  answer within 20 s or as a job that goes on if the client is cut off; `job_status` with no id lists the jobs.
+- Label tables of any size through MCP: `POST /datasets/{id}/labels/upload-table`, then
+  `import_labels(table_id=...)`.
+- A warning when a site or batch column coincides with some of three or more levels, naming the levels and saying
+  whether it can be a covariate.
+- Annotation cross-check marks agreement that comes through a label of another lineage (a B-cell clone called
+  "T memory cells").
+- Composition results give the test's odds ratio and say when the fold change and the test point in opposite
+  directions.
+- Discover search finds a dataset by its DOI, doi.org link, or Discover id or link.
+
+### Changed
+- Label edits, label import, category rename and category order on a dataset opened from disk save into its file
+  in place: 1.2-1.9 s on a 647,000-cell atlas instead of 14-18 s, with no reopen and no pause in other requests.
+  A save cut off by a kill leaves either the old labels or the new ones (20 kills tested). The first edit of a
+  dataset still makes its working copy, and an edit made while another request has been reading the file for
+  more than 2 s still copies.
+- Marker-score labels that rest on 2 to 9 database genes are compared with random gene lists too, and a weak or
+  random-like match gets "(weak marker match)".
+- The marker database check and cluster evidence name the marker databases they could not use, and why.
+- The confounding warning calls a site or hospital column "a difference between centres", not "a region or
+  tissue".
+- Gene-set scoring, TF/pathway activity and cytokine response show in the header's running chip.
+
+### Fixed
+- TF/pathway activity of one source per cell no longer copies the whole matrix: on the atlas the rise fell from
+  16.4 GB to 10.0 GB, within the 10.2 GB it reserves.
+- Memory checks made while a label edit is being saved wait for the save, instead of reserving almost nothing for
+  reading the dataset in.
+- A scoring or marker request whose client went away left a dataset read into memory until the next such call.
+- MCP `differential_expression` on a group of over ~65,000 cells failed with "Request body too large": `/de` and
+  `/de/methods` take a selection as `n_cells` + bitmask, like `/labels`.
+- The unclean-restart notice after an out-of-memory stop works where /tmp is per job (batch nodes): the run marker
+  lives in the data folder. A stop by signal, such as `compose down` during a run, is never reported as an
+  out-of-memory kill.
+
 ## [1.0.0] - 2026-12-12
 
 ### Fixed

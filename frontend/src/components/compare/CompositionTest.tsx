@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, AlertTriangle, Download, Loader2, Sparkles } from "lucide-react";
 import { DonorBoxPlot } from "@/components/plots/DonorBoxPlot";
+import { Help } from "@/components/common/Help";
+import { LevelOrder } from "@/components/common/LevelOrder";
+import { MIN_TREND_LEVELS, orderText, stepText, trendDirection } from "@/lib/orderedLevels";
 import { getDataset } from "@/api/datasets";
 import { testComposition, type CompositionResult } from "@/api/composition";
 import type { DatasetInfo } from "@/api/types";
@@ -65,6 +68,17 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
   const [withinCol, setWithinCol] = useState("");
   const [withinVal, setWithinVal] = useState("");
   const [leftOut, setLeftOut] = useState<string[]>([]);
+  // Ordered conditions (severity, dose): a trend over the levels in the order set here.
+  const [ordered, setOrdered] = useState(false);
+  const [trendLevels, setTrendLevels] = useState<string[]>([]);
+  // The order the test runs on, set only by "Test trend": a column's values come in their saved
+  // order, or alphabetically, and a trend over an order nobody chose must not be computed.
+  const [confirmed, setConfirmed] = useState<string[] | null>(null);
+  const changeLevels = useCallback((next: string[]) => {
+    setTrendLevels(next);
+    setConfirmed(null);
+  }, []);
+  const [quadratic, setQuadratic] = useState(false);
   const [result, setResult] = useState<CompositionResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -131,6 +145,9 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
     setExcluded((ex) => (ex.length === 0 && next.length === 0 ? ex : next));
     setReference("");
     setSampleKey("");
+    // The column's own (saved) order, as many as one test takes.
+    setTrendLevels(conditionValues.slice(0, MAX_CONDITIONS));
+    setConfirmed(null);
   }, [conditionKey, conditionValues]);
   usePrefillSample(defaultSample, conditionKey, sampleOptions, setSampleKey);
 
@@ -152,15 +169,22 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
     () => conditionValues.filter((v) => !excluded.includes(v)),
     [conditionValues, excluded],
   );
+  // The trend's levels only while ordered: unordered, a new column's levels start no test.
+  const trendConds = ordered ? confirmed : null;
 
   useEffect(() => {
     if (!conditionKey || !groupKey || conditionKey === groupKey) {
       setResult(null);
       return;
     }
-    if (conditionValues.length && included.length < 2) {
+    if (!ordered && conditionValues.length && included.length < 2) {
       setResult(null);
       setError(`Pick at least two values of ${prettyObsLabel(conditionKey)} to compare.`);
+      return;
+    }
+    if (ordered && !trendConds) {
+      setResult(null);
+      setError(null);
       return;
     }
     let cancelled = false;
@@ -170,8 +194,12 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
       condition_key: conditionKey,
       group_key: groupKey,
       ...(sampleKey ? { sample_key: sampleKey } : {}),
-      ...(excluded.length ? { conditions: included } : {}),
-      ...(reference && included.includes(reference) ? { reference } : {}),
+      ...(ordered
+        ? { conditions: trendConds!, trend: quadratic ? ("linear+quadratic" as const) : ("linear" as const) }
+        : {
+            ...(excluded.length ? { conditions: included } : {}),
+            ...(reference && included.includes(reference) ? { reference } : {}),
+          }),
       transform,
       ...(pairing !== "auto" ? { paired: pairing === "paired" } : {}),
       ...(robust ? {} : { robust: false }),
@@ -191,7 +219,7 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
     };
   }, [
     datasetId, conditionKey, groupKey, sampleKey, excluded, included, reference, transform, pairing,
-    robust, conditionValues, withinCol, withinVal, leftOut, covariate,
+    robust, conditionValues, withinCol, withinVal, leftOut, covariate, ordered, trendConds, quadratic,
   ]);
 
   const rows = useMemo(() => (result ? sortedGroups(result) : []), [result]);
@@ -246,7 +274,9 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
         (g.fdr != null ? ` (FDR ${formatPValue(g.fdr)})` : ""))
       .join("; ");
     askCopilot(
-      `Interpret the composition test of ${result.group_key} between ${result.conditions.join(" and ")}` +
+      (result.trend
+        ? `Interpret the linear trend of ${result.group_key} shares over ${orderText(result.conditions)}`
+        : `Interpret the composition test of ${result.group_key} between ${result.conditions.join(" and ")}`) +
         (result.sample_key ? ` with ${result.sample_key} as replicates` : "") +
         `: ${top}. Which shifts are credible, and what could explain them?`,
     );
@@ -262,6 +292,8 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
 
   const tested = result?.tested ?? false;
   const two = (result?.conditions.length ?? 0) === 2;
+  const trend = Boolean(result?.trend);
+  const bend = result?.trend === "linear+quadratic";
 
   return (
     <div className="space-y-4">
@@ -377,8 +409,47 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
               ))}
             </select>
           </label>
+          <label className="text-xs font-medium text-slate-500">
+            <span className="mb-1 block">
+              <Help id="composition.order">Levels</Help>
+            </span>
+            <select
+              aria-label="Condition order"
+              value={ordered ? "trend" : "unordered"}
+              onChange={(e) => {
+                setOrdered(e.target.value === "trend");
+                setConfirmed(null);
+              }}
+              className={selectCls}
+            >
+              <option value="unordered">Unordered (compare)</option>
+              <option value="trend">Ordered (trend)</option>
+            </select>
+          </label>
         </div>
-        {conditionValues.length > 0 && (
+        {ordered && conditionValues.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+            <LevelOrder options={conditionValues} value={trendLevels} onChange={changeLevels} />
+            <button
+              type="button"
+              onClick={() => setConfirmed(trendLevels)}
+              disabled={trendLevels.length < MIN_TREND_LEVELS || confirmed === trendLevels}
+              className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50"
+            >
+              Test trend
+            </button>
+            <label className="flex items-center gap-1.5 text-xs text-slate-500">
+              <input
+                type="checkbox"
+                checked={quadratic}
+                onChange={(e) => setQuadratic(e.target.checked)}
+                className="h-3 w-3"
+              />
+              <Help id="composition.quadratic">Also test a bend</Help>
+            </label>
+          </div>
+        )}
+        {!ordered && conditionValues.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-slate-500">Compare:</span>
             {conditionValues.map((v) => {
@@ -495,6 +566,12 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
           {error}
         </div>
       )}
+      {ordered && conditionKey && !confirmed && !error && (
+        <p data-testid="trend-prompt" className="text-sm text-slate-500">
+          Put the levels of {prettyObsLabel(conditionKey)} in order, the first as the start (mildest,
+          earliest or lowest dose), leave out any value not on that scale, then press Test trend.
+        </p>
+      )}
       {!conditionKey && !error && (
         <p className="text-sm text-slate-500">
           Pick the column that holds the conditions (e.g. control vs stimulated) to test whether the{" "}
@@ -525,7 +602,9 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <h4 className="text-sm font-semibold text-slate-700">
                 {tested
-                  ? `${result.n_significant} of ${result.groups.length} groups shift (FDR < ${result.fdr_threshold})`
+                  ? result.trend
+                    ? `${result.n_significant} of ${result.groups.length} groups rise or fall along ${orderText(result.conditions)} (FDR < ${result.fdr_threshold})`
+                    : `${result.n_significant} of ${result.groups.length} groups shift (FDR < ${result.fdr_threshold})`
                   : `Proportions by ${prettyObsLabel(result.group_key)} (not tested)`}
               </h4>
               <div className="ml-auto flex gap-1.5">
@@ -560,12 +639,22 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
                         {result.conditions[1]} / {result.conditions[0]}
                       </th>
                     )}
+                    {trend && (
+                      <th className="px-3 py-2 text-right font-medium">
+                        <Help id="composition.per-step" align="right">Per step</Help>
+                      </th>
+                    )}
                     {tested && (
                       <>
-                        <th className="px-3 py-2 text-right font-medium">{two ? "t" : "F"}</th>
+                        <th className="px-3 py-2 text-right font-medium">{two || trend ? "t" : "F"}</th>
                         <th className="px-3 py-2 text-right font-medium">p</th>
                         <th className="px-3 py-2 text-right font-medium">FDR</th>
                       </>
+                    )}
+                    {bend && (
+                      <th className="px-3 py-2 text-right font-medium" title="FDR of the quadratic term: a bend across the levels">
+                        Bend FDR
+                      </th>
                     )}
                     <th className="px-3 py-2 text-right font-medium">Cells</th>
                   </tr>
@@ -573,6 +662,7 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
                 <tbody>
                   {rows.map((g) => {
                     const hit = isShifted(g, result);
+                    const dir = trend ? trendDirection(g, result) : null;
                     return (
                       <tr key={g.group} className={`border-b border-slate-50 ${hit ? "bg-emerald-50/60" : ""}`}>
                         <td className={`px-3 py-1.5 ${hit ? "font-semibold text-slate-900" : "text-slate-800"}`}>
@@ -588,6 +678,14 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
                             {formatRatio(g.fold_change)}
                           </td>
                         )}
+                        {trend && (
+                          <td
+                            className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-slate-600"
+                            title={dir ? `${g.group} ${dir} along the order` : undefined}
+                          >
+                            {stepText(g)}
+                          </td>
+                        )}
                         {tested && (
                           <>
                             <td className="px-3 py-1.5 text-right tabular-nums text-slate-600">
@@ -600,6 +698,11 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
                               {g.fdr == null ? "–" : formatPValue(g.fdr)}
                             </td>
                           </>
+                        )}
+                        {bend && (
+                          <td className="px-3 py-1.5 text-right tabular-nums text-slate-600">
+                            {g.quad_fdr == null ? "–" : formatPValue(g.quad_fdr)}
+                          </td>
                         )}
                         <td className="px-3 py-1.5 text-right font-mono text-xs text-slate-500">
                           {result.conditions.map((k) => (g.n_cells[k] ?? 0).toLocaleString()).join(" / ")}
@@ -640,7 +743,10 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
                 changeFormat={(v) => v.toFixed(1)}
                 unitHelp="Raw share of the sample's cells, in percent (not the logit the moderated test uses)."
                 note={
-                  result.pairing.paired
+                  trend
+                    ? `Levels left to right in the tested order. The trend test above fits one line through the ` +
+                      `levels on the ${result.transform === "logit" ? "logit" : "arcsin"} scale; the points are the raw shares.`
+                    : result.pairing.paired
                     ? result.design === "paired"
                       ? `The moderated ${two ? "t" : "F"}-test above blocked on ${prettyObsLabel(result.sample_key)} ` +
                         "(paired: each donor compared with itself); the per-group tests here are on the raw shares."

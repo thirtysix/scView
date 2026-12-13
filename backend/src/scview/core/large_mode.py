@@ -447,6 +447,56 @@ def journal_path(path: str | Path) -> Path:
     return Path(str(path) + JOURNAL_SUFFIX)
 
 
+# Files this process is writing in place now (``write_file``), by (device, inode): a header read
+# of one waits for the write to end (``wait_written``). While ``_Journaled`` holds the file's
+# lock, HDF5's own open fails at once (errno 11), and with HDF5 file locking off it would read
+# the file half written; ``preflight.read_header`` then said "unknown" and every memory
+# estimate from it came out near 0 (v1.01 review: 32 MiB for a multi-GB read-in).
+_writes: dict[tuple[int, int], int] = {}
+_writes_done = threading.Condition()
+
+
+def _file_key(path: str | Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+class _Writing:
+    """``write_file``'s mark on its file, for ``wait_written``."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.key = _file_key(path)
+
+    def __enter__(self) -> _Writing:
+        if self.key is not None:
+            with _writes_done:
+                _writes[self.key] = _writes.get(self.key, 0) + 1
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self.key is not None:
+            with _writes_done:
+                left = _writes.get(self.key, 0) - 1
+                if left > 0:
+                    _writes[self.key] = left
+                else:
+                    _writes.pop(self.key, None)
+                _writes_done.notify_all()
+
+
+def wait_written(path: str | Path, timeout: float) -> bool:
+    """Wait until no in-place write of ``path`` by this process is under way; False when one
+    still is after ``timeout`` seconds."""
+    key = _file_key(path)
+    if key is None:
+        return True
+    with _writes_done:
+        return _writes_done.wait_for(lambda: key not in _writes, timeout=timeout)
+
+
 def _hook(stage: str) -> None:
     if _HOOK is not None:
         _HOOK(stage)
@@ -491,6 +541,10 @@ def _read_journal(path: Path) -> tuple[int, list[tuple[int, bytes]]]:
     return orig, records
 
 
+class FileBusy(OSError):
+    """The file's lock was not free after the tries (``_lock``): nothing was written."""
+
+
 def _lock(fd: int, tries: int, wait: float) -> None:
     """An exclusive lock on the file (HDF5 locks the files it opens the same way, so a header
     read open at the moment makes this wait, as HDF5's own write open did)."""
@@ -498,9 +552,9 @@ def _lock(fd: int, tries: int, wait: float) -> None:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return
-        except OSError:
+        except OSError as e:
             if i == tries - 1:
-                raise
+                raise FileBusy(e.errno, f"another handle holds the file's lock: {e.strerror}") from e
             time.sleep(wait)
 
 
@@ -827,74 +881,93 @@ def write_in_place(adata, path: str | Path, lock: threading.RLock, *, obs: bool 
     """Write a backed large dataset's edited obs (``var``: var too), ``uns_keys`` (``uns_removed`` deleted),
     ``obsm_keys`` and ``obsp_keys`` (a graph) into its h5ad, leaving X alone. Holds ``lock`` throughout: the
     backing file is closed (HDF5 opens a file for writing only once nothing in the
-    process reads it), written, and opened again; reads of X wait meanwhile.
-
-    Only the obs columns that changed are written (``_write_table``), each entry where
-    the one it replaces was (``_replace``); what still accumulates is copied away once it
-    passes ``compaction_threshold`` (``compact``), here, before the file is opened again."""
+    process reads it), written (``write_file``), and opened again; reads of X wait meanwhile."""
     fm = adata.file
     with lock:
         fm.close()
         try:
-            f, raw = _open_for_write(path)
-            try:
-                if obs:
-                    frame = adata.obs
-                    if frame.index.name is not None and frame.index.name in frame.columns:
-                        frame.index.name = None
-                    _write_table(f, "obs", frame)
-                if var:
-                    _write_table(f, "var", adata.var)
-                if COMPACT_SIZE_ATTR not in f.attrs:  # first edit: the file as a run wrote it
-                    f.attrs[COMPACT_SIZE_ATTR] = np.int64(raw.orig)
-                if "uns" not in f:
-                    from anndata.io import write_elem
-
-                    write_elem(f, "uns", {})
-                group = f["uns"]
-                from scview.core import h5_names
-
-                for key in uns_removed:
-                    if key not in adata.uns:
-                        h5_names.drop(group, key)
-                for key in uns_keys:
-                    if key in adata.uns:
-                        _replace(group, key, adata.uns[key])
-                    else:
-                        h5_names.drop(group, key)
-                keys = list(obsm_keys)
-                if keys and "obsm" not in f:
-                    from anndata.io import write_elem
-
-                    write_elem(f, "obsm", {})
-                for key in keys:
-                    if key in adata.obsm:
-                        _replace(f["obsm"], key, adata.obsm[key])
-                    else:
-                        h5_names.drop(f["obsm"], key)
-                graphs = list(obsp_keys)
-                if graphs and "obsp" not in f:
-                    from anndata.io import write_elem
-
-                    write_elem(f, "obsp", {})
-                for key in graphs:
-                    if key in adata.obsp:
-                        _replace(f["obsp"], key, adata.obsp[key])
-                    else:
-                        h5_names.drop(f["obsp"], key)
-                _hook("writing")
-                f.close()  # HDF5 writes out what it held: into the journaled file
-                raw.commit()
-            finally:
-                if f.id.valid:
-                    f.close()
-                raw.close()  # rolls back a write that did not commit
-            try:
-                compact(path)
-            except Exception:  # noqa: BLE001 - the edit is saved; the file is only larger than it need be
-                logger.warning("Could not compact %s", path, exc_info=True)
+            write_file(adata, path, obs=obs, uns_keys=uns_keys, uns_removed=uns_removed,
+                       obsm_keys=obsm_keys, obsp_keys=obsp_keys, var=var)
         finally:
             fm.open()
+
+
+def write_file(adata, path: str | Path, *, obs: bool = True, uns_keys: Iterable[str] = (),
+               uns_removed: Iterable[str] = (), obsm_keys: Iterable[str] = (), obsp_keys: Iterable[str] = (),
+               var: bool = False, tries: int = 20) -> None:
+    """``adata``'s obs (``var``: var too), ``uns_keys`` (``uns_removed`` deleted), ``obsm_keys`` and
+    ``obsp_keys`` written into the h5ad at ``path`` where it is, its matrices neither read nor copied,
+    behind the rollback journal (``_Journaled``). The caller has closed every handle of the file in
+    this process (a large dataset's backing file; ``obs_writes`` for a derived file).
+
+    Only the obs columns that changed are written (``_write_table``), each entry where
+    the one it replaces was (``_replace``); what still accumulates is copied away once it
+    passes ``compaction_threshold`` (``compact``), here, before the file is opened again.
+    ``tries``: of the file's lock, a quarter second apart (``_lock``). Header reads of the
+    file wait while it is written (``wait_written``)."""
+    with _Writing(path):
+        _write_journaled(adata, path, obs=obs, uns_keys=uns_keys, uns_removed=uns_removed,
+                         obsm_keys=obsm_keys, obsp_keys=obsp_keys, var=var, tries=tries)
+    try:
+        compact(path)
+    except Exception:  # noqa: BLE001 - the edit is saved; the file is only larger than it need be
+        logger.warning("Could not compact %s", path, exc_info=True)
+
+
+def _write_journaled(adata, path, *, obs, uns_keys, uns_removed, obsm_keys, obsp_keys, var, tries) -> None:
+    f, raw = _open_for_write(path, tries=tries)
+    try:
+        if obs:
+            frame = adata.obs
+            if frame.index.name is not None and frame.index.name in frame.columns:
+                frame.index.name = None
+            _write_table(f, "obs", frame)
+        if var:
+            _write_table(f, "var", adata.var)
+        if COMPACT_SIZE_ATTR not in f.attrs:  # first edit: the file as a run wrote it
+            f.attrs[COMPACT_SIZE_ATTR] = np.int64(raw.orig)
+        if "uns" not in f:
+            from anndata.io import write_elem
+
+            write_elem(f, "uns", {})
+        group = f["uns"]
+        from scview.core import h5_names
+
+        for key in uns_removed:
+            if key not in adata.uns:
+                h5_names.drop(group, key)
+        for key in uns_keys:
+            if key in adata.uns:
+                _replace(group, key, adata.uns[key])
+            else:
+                h5_names.drop(group, key)
+        keys = list(obsm_keys)
+        if keys and "obsm" not in f:
+            from anndata.io import write_elem
+
+            write_elem(f, "obsm", {})
+        for key in keys:
+            if key in adata.obsm:
+                _replace(f["obsm"], key, adata.obsm[key])
+            else:
+                h5_names.drop(f["obsm"], key)
+        graphs = list(obsp_keys)
+        if graphs and "obsp" not in f:
+            from anndata.io import write_elem
+
+            write_elem(f, "obsp", {})
+        for key in graphs:
+            if key in adata.obsp:
+                _replace(f["obsp"], key, adata.obsp[key])
+            else:
+                h5_names.drop(f["obsp"], key)
+        _hook("writing")
+        f.close()  # HDF5 writes out what it held: into the journaled file
+        raw.commit()
+    finally:
+        if f.id.valid:
+            f.close()
+        raw.close()  # rolls back a write that did not commit
 
 
 def changed_uns(adata, before: dict[str, int] | None) -> tuple[list[str], list[str]]:

@@ -232,6 +232,26 @@ def test_a_weak_marker_match_is_qualified_not_stated_plainly(annotator_db, monke
         "guess; ms_qualified marks them '(weak marker match)'.")
 
 
+def test_a_label_on_few_database_genes_is_held_to_the_random_bar(annotator_db, monkeypatch):
+    """QA round 13: a B-cell clone labelled "T memory cells" on 9 database genes that do not beat random
+    lists of 9, with no qualifier: under 10 named genes the list was not judged."""
+    from scview.core import marker_randomness as MR
+    from scview.core import pipeline as P
+
+    monkeypatch.setattr(MR, "check", lambda adata, markers, db=None, tissue="": MR.RandomCheck(checked=1, scores={
+        "0": {"named": 12, "best_type": "B cells", "best_log10p": 9.0, "null_cut": 2.5},
+        "1": {"named": 9, "best_type": "NK cells", "best_log10p": 2.2, "short_cut": 3.2},
+        "2": {"named": 3, "best_type": "T cells", "best_log10p": 6.0, "short_cut": 2.2}},
+        too_few_named=["1", "2"]))
+    a = _cells()
+    res, step = _annotation_run(a)
+    assert step[P.WEAK_MATCH] == {"1": {"label": "NK cells", "evidence": (
+        "best p 1e-2.2 (NK cells); 1 in 10 random lists of 9 database genes reach 1e-3.2")}}
+    shown = a.obs.groupby("leiden", observed=True)["ms_qualified"].first().astype(str).to_dict()
+    assert shown["1"] == "NK cells (weak marker match)" and shown["2"] == "T cells"
+    assert "Weak marker match for cluster 1 (NK cells)" in res.cautions["cell_type_annotation"]
+
+
 def test_a_failed_weak_match_check_is_named_and_qualifies_nothing(annotator_db, monkeypatch):
     from scview.core import marker_randomness as MR
     from scview.core import pipeline as P

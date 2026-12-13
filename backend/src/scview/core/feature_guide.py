@@ -63,7 +63,11 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
     ("Data Assessment > Cluster QC", "",
      "each cluster's genes, counts and % mito against the typical cluster, with flags for damaged, doublet-like, "
      "stressed or cycling clusters and cautions: mito RNA in nuclei (share of cells with mito reads), a cluster "
-     "with another's markers but far less RNA, markers led by non-coding RNAs or by sex genes (XIST, Y genes)"),
+     "with another's markers but far less RNA, markers led by non-coding RNAs or by sex genes (XIST, Y genes), "
+     "markers led by immune receptor V genes (split by V genes when they were variable genes, else clonal)"),
+    ("Data Assessment > Variable Genes > Immune receptor genes", "",
+     "the variable genes leave out immune receptor V, D and J genes (IGHV, IGKV, TRBV ...) by default, so B and T "
+     "cells do not cluster by clone; the constant genes too, or keep them; sub-clustering does the same"),
     ("Data Assessment > Cell hashing", "", "HTODemux / hashedDrops: singlets, doublets, negatives"),
     ("Data Assessment > Cell hashing > Within", "per lane",
      "call each lane or channel on its own (lanes counted against different tag panels); a call the checks find "
@@ -150,6 +154,10 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "enrichment); KEGG and WikiPathways rows link out"),
     ("Unified View > DE", "", "selection vs rest or between groups; cell-level and pseudobulk tests"),
     ("Unified View > DE > Audit this result", "", "donor-shuffle check of a DE result"),
+    ("Unified View > DE > Ordered (trend)", "trend, severity, dose",
+     "Between groups: genes that rise or fall along three or more ordered levels of a column (the order set "
+     "with arrows, from the column's saved order), on donor pseudobulk with limma-voom or edgeR QL; log2FC is "
+     "the change per level step; a picked gene's donors plotted per level"),
     ("Unified View > Activity > TFs (CollecTRI)", "", "transcription factor activity"),
     ("Unified View > Activity > Pathways (PROGENy)", "", "pathway activity"),
     ("Unified View > Activity > Cytokine response", "CytoSig", "CytoSig cytokine response per group"),
@@ -241,6 +249,9 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "one made by hand, so labels can be imported into it (Data Assessment > Import labels from a file)"),
     ("Compare > Composition > Between conditions", "",
      "cell-type proportions between conditions, donors as replicates"),
+    ("Compare > Composition > Between conditions > Ordered (trend)", "trend, severity, dose",
+     "Levels: each cell type's linear trend in share over ordered conditions (severity, dose), the order set "
+     "with arrows; odds ratio and percentage points per step; optional bend (quadratic) test"),
     ("Compare > Composition > Neighbourhoods (Milo)", "", "neighbourhood differential abundance"),
     ("Compare > Composition > Neighbourhood DE (miloDE)", "", "DE within neighbourhoods"),
     ("Compare > Composition > Two datasets", "", "two datasets' proportions side by side"),
@@ -263,7 +274,9 @@ FULL_ONLY = ("Unified View > Accessibility >", "Unified View > Embedding > Tissu
              "Data Assessment > Annotation cross-check > Marker database check",
              "Data Assessment > QC Distributions > QC per sample", "Data Assessment > Cell/Gene Filtering",
              "Data Assessment > Cell hashing >", "Unified View > Perturbation >",
-             "Data Assessment > Import labels from a file")
+             "Data Assessment > Import labels from a file", "Unified View > DE > Ordered (trend)",
+             "Data Assessment > Variable Genes >",
+             "Compare > Composition > Between conditions > Ordered (trend)")
 
 
 def compact_guide() -> str:

@@ -227,9 +227,42 @@ def test_every_kind_used_has_a_label():
                     and node.func.attr in ("enter", "computing", "tracked") and len(node.args) >= 2
                     and isinstance(node.args[1], ast.Constant)):
                 used.add(node.args[1].value)
+            if isinstance(node, ast.Call):  # working_copy.reading(..., kind="...")
+                used |= {k.value.value for k in node.keywords
+                         if k.arg == "kind" and isinstance(k.value, ast.Constant) and isinstance(k.value.value, str)
+                         and "reading" in ast.unparse(node.func)}
     from scview.api.v1 import atac
 
     used |= set(atac._ACTIVITY.values())
     used |= {"spatial_domains", "nhood_enrichment", "spatial_niches", "cooccurrence", "spot_composition",
              "spot_composition_check"}  # passed through the modules' _stream helpers
     assert len(used) > 30 and used <= set(ar.LABELS)
+
+
+async def test_activity_reports_gene_set_scoring_while_it_runs(client, dataset_manager, monkeypatch):
+    """Fails on 1.0.0: gene-set scoring read the atlas for 100 s and /activity said nothing ran
+    (QA round 13). Listed from the hold, so it stays listed until the work itself ends."""
+    from scview.api.v1 import genesets
+    from tests.test_mcp import _register as _register_mcp
+
+    did = _register_mcp(dataset_manager, "act-score")
+    url = f"{API}/datasets/{did}/activity"
+    reached, gate = threading.Event(), threading.Event()
+    real = genesets._score_genes
+
+    def held(*args, **kw):
+        reached.set()
+        gate.wait(30)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(genesets, "_score_genes", held)
+    body = {"gene_set": [f"G{i}" for i in range(10)], "groupby": "cluster"}
+    task = asyncio.ensure_future(client.post(f"{API}/datasets/{did}/genesets/score", json=body))
+    try:
+        assert await asyncio.to_thread(reached.wait, 30)
+        now = (await asyncio.wait_for(client.get(url), 5)).json()
+        assert [(c["kind"], c["label"]) for c in now["compute"]] == [("geneset_score", "Gene-set scoring")]
+    finally:
+        gate.set()
+    assert (await task).status_code == 200
+    assert (await client.get(url)).json()["compute"] == []

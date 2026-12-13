@@ -35,6 +35,7 @@ from scview.core import (
     normalization,
     provenance,
     qc_filter,
+    receptor_genes,
     scaling,
     spatial,
     step_failures,
@@ -156,6 +157,10 @@ class PipelineParams:
     hvg_flavor: str = "seurat"
     hvg_batch_key: str = ""  # obs column for batch-aware HVG selection (empty = pooled)
     hvg_all_genes: bool = False  # no selection: every gene (a small targeted panel's default)
+    # Immune receptor genes left out of the variable genes once a flavour has chosen them
+    # (core/receptor_genes.py): "vdj" the V, D and J segment genes (default since 1.01),
+    # "vdj_constant" the constant genes too, "off" none (runs recorded before 1.01)
+    hvg_exclude_receptor: str = receptor_genes.DEFAULT_MODE
 
     # Scaling: numeric obs columns regressed out of the variable genes before their
     # z-scores (sc.pp.regress_out; empty = off). S_score / G2M_score / cc_difference
@@ -968,9 +973,9 @@ def _run_hvg(adata: ad.AnnData, params: PipelineParams) -> dict[str, Any] | None
     if batch_key and batch_key not in adata.obs.columns:
         raise ValueError(f"HVG batch key '{batch_key}' not found in obs columns.")
     if method == "pearson_residuals":
-        return _pearson_hvg(adata, params, batch_key)
+        return _receptor_rule(adata, params, _pearson_hvg(adata, params, batch_key))
     if params.hvg_flavor == "seurat_v3":
-        return _seurat_v3_hvg(adata, params, batch_key)
+        return _receptor_rule(adata, params, _seurat_v3_hvg(adata, params, batch_key))
     sc.pp.highly_variable_genes(
         adata,
         n_top_genes=params.n_top_genes,
@@ -980,7 +985,19 @@ def _run_hvg(adata: ad.AnnData, params: PipelineParams) -> dict[str, Any] | None
     n_hvg = int(adata.var["highly_variable"].sum())
     logger.info("Selected %d highly variable genes (flavor=%s, batch_key=%s)",
                 n_hvg, params.hvg_flavor, batch_key)
-    return None
+    return _receptor_rule(adata, params, None)
+
+
+def _receptor_rule(adata: ad.AnnData, params: PipelineParams, found: dict[str, Any] | None,
+                   ) -> dict[str, Any]:
+    """The flavour's variable genes less the immune receptor genes ``hvg_exclude_receptor``
+    names (core/receptor_genes.py), with what the step records about it."""
+    record = receptor_genes.apply(adata, params.hvg_exclude_receptor)
+    if record.get("n_receptor_genes_left_out"):
+        logger.info("Left %d immune receptor genes out of the variable genes (%s): %d kept",
+                    record["n_receptor_genes_left_out"], record["hvg_exclude_receptor"],
+                    record["n_variable_genes"])
+    return {**(found or {}), **record}
 
 
 def _run_scaling(adata: ad.AnnData, params: PipelineParams) -> dict[str, Any]:
@@ -2655,7 +2672,9 @@ def _annotate_marker_score(
 # <target>_qualified. QA round 12: immature excitatory neurons "Oligodendrocytes" (1e-3.3 vs a 1e-2.5
 # bar) and GE progenitors "Erythroid-like and erythroid precursor cells" (1e-2.7 vs 1e-2.7), stated
 # plainly. Qualified, not "Unidentified": the right label of that run (Radial glia, 1e-2.7 vs 1e-2.6)
-# was as weak, so the rule tells weak evidence from strong, not wrong labels from right ones.
+# was as weak, so the rule tells weak evidence from strong, not wrong labels from right ones. Since v1.01
+# lists of 2-9 database genes are held to the same bar (``marker_randomness.MIN_NAMED_WEAK``): QA round 13's
+# "T memory cells" on a B-cell clone rested on 9 that did not beat random lists of 9.
 WEAK_MATCH = "annotation_weak_marker_match"
 WEAK_NOTE = "weak marker match"
 
@@ -2901,7 +2920,7 @@ _STEP_PROVENANCE: dict[str, tuple[str, tuple[str, ...]]] = {
     "log_transform": ("scanpy.pp.log1p", ()),
     "highly_variable_genes": ("scanpy.pp.highly_variable_genes",
                               ("n_top_genes", "hvg_flavor", "hvg_batch_key",
-                               "normalization_method")),
+                               "normalization_method", "hvg_exclude_receptor")),
     "scaling": ("scanpy.pp.scale", ("normalization_method", "regress_out")),
     "pca": ("scanpy.pp.pca", ("n_comps",)),
     "uncorrected_embedding": ("scanpy.tl.umap (uncorrected PCA)", ("n_neighbors", "umap_min_dist")),
@@ -2951,6 +2970,9 @@ def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
         result.cautions[step] = " ".join(parts)
     if step == "qc_metrics" and isinstance(ret, dict) and ret.get("input"):
         result.cautions[step] = qc_input_note(str(ret["input"]))
+    if step == "highly_variable_genes" and isinstance(ret, dict) and ret.get("receptor_genes_variable"):
+        # Receptor genes kept and chosen: B / T cells may cluster by clone (QA round 13)
+        result.cautions[step] = receptor_genes.step_text(ret)
     if isinstance(ret, dict) and (ret.get("qc_nuclei_note") or ret.get("from_original")):
         if ret.get("from_original"):  # reset from the original upload: the cells it brought back
             text = (f"Started from the {ret.get('n_original', 0):,} cells as uploaded "

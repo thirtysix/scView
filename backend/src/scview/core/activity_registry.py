@@ -67,6 +67,9 @@ LABELS: dict[str, str] = {
     "store_by_rows": "Storing by rows",
     "pseudotime": "Pseudotime",
     "paga": "PAGA",
+    "geneset_score": "Gene-set scoring",
+    "tf_activity": "TF and pathway activity",
+    "cytokines": "Cytokine response",
 }
 
 

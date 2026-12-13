@@ -194,3 +194,44 @@ async def test_endpoint_saves_the_sub_column(client, dataset_manager):
     bad = await client.post("/api/v1/datasets/ds/clustering/subcluster",
                             json={"column": "cl", "group": "Z"})
     assert bad.status_code == 400
+
+
+def _clones() -> tuple[ad.AnnData, np.ndarray]:
+    """Group "B": two clones of one cell type, told apart only by their receptor V genes
+    (10 heavy and light chain V genes each), as QA round 13's naive B cells were."""
+    rng = np.random.default_rng(1)
+    sizes = {"A": 200, "c1": 120, "c2": 100}
+    truth = np.repeat(list(sizes), list(sizes.values()))
+    X = rng.poisson(1.0, (truth.size, 200)).astype("float32")
+    X[truth == "A", 80:120] += rng.poisson(6, ((truth == "A").sum(), 40))
+    X[truth == "c1", 0:10] += rng.poisson(8, ((truth == "c1").sum(), 10))
+    X[truth == "c2", 10:20] += rng.poisson(8, ((truth == "c2").sum(), 10))
+    a = ad.AnnData(X)
+    v = [f"IGHV{i}-{j}" for i, j in zip(range(1, 6), range(10, 15))] + [f"IGKV{i}-5" for i in range(1, 6)]
+    v += [f"IGLV{i}-1" for i in range(1, 6)] + [f"TRBV{i}-1" for i in range(1, 6)]
+    a.var_names = v + [f"G{i}" for i in range(20, 200)]
+    a.obs_names = [f"c{i}" for i in range(truth.size)]
+    a.obs["cl"] = pd.Categorical(np.where(truth == "A", "A", "B"), categories=["A", "B"])
+    return a, truth
+
+
+def test_receptor_v_genes_no_longer_split_a_group_by_clone():
+    a, truth = _clones()
+    b = truth != "A"
+    off = subcluster(a.copy(), "cl", "B", resolution=0.3, exclude_receptor="off")
+    a_off = a.copy()
+    subcluster(a_off, "cl", "B", resolution=0.3, exclude_receptor="off")
+    assert off["n_receptor_genes_left_out"] == 0
+    assert adjusted_rand_score(truth[b], a_off.obs["cl_sub"].astype(str)[b]) > 0.8  # split by clone
+    res = subcluster(a, "cl", "B", resolution=0.3)  # the default leaves them out
+    assert res["hvg_exclude_receptor"] == "vdj" and res["n_receptor_genes_left_out"] == 20
+    assert adjusted_rand_score(truth[b], a.obs["cl_sub"].astype(str)[b]) < 0.1
+    p = provenance.read_provenance(a)["history"][-1]["params"]
+    assert p["hvg_exclude_receptor"] == "vdj" and p["n_receptor_genes_left_out"] == 20
+    assert p["n_top_genes"] == 200 and p["n_variable_genes"] == 180
+
+
+def test_an_unknown_receptor_rule_is_refused():
+    a, _ = _clones()
+    with pytest.raises(ValueError, match="hvg_exclude_receptor"):
+        subcluster(a, "cl", "B", exclude_receptor="maybe")

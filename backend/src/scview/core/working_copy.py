@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 import numpy as np
@@ -107,10 +108,20 @@ async def reopen_backed(dm, dataset_id: str, adaptor):
 
     The edit is saved whatever happens here: a reopen that does not fit now is logged and
     left to the next request that opens the dataset (``get_or_load_dataset``), never raised.
-    Returns the new adaptor, or None then. Call it inside the ``dataset_edit``."""
+    Returns the new adaptor, or None then. Call it inside the ``dataset_edit``.
+
+    An edit saved into the backed object's own file (``obs_writes.save_edit`` in place, the
+    adaptor still serving that object: ``saved_backed_in_place``) opens nothing: the adaptor's
+    tables are the saved ones, so it stays (QA round 13: each reopen of the 647k-cell atlas left
+    the server answering nobody for about half a minute)."""
     from scview.core import obs_writes, request_pins
     from scview.core.dataset_manager import DatasetMemoryError
 
+    if (adaptor is not None and getattr(adaptor, "saved_backed_in_place", False) and _backed(adaptor)
+            and hasattr(dm, "refresh_metadata") and dm.get_dataset(dataset_id) is adaptor):
+        adaptor.saved_backed_in_place = False
+        await dm.refresh_metadata(dataset_id, adaptor)
+        return adaptor
     request_pins.give_back_after()  # the old adaptor is freed only once the request has ended
     dm.evict(dataset_id)
     if adaptor is not None:
@@ -186,6 +197,8 @@ async def make_room(dm, dataset_id: str, adaptor, then: int = 0, hold: bool = Tr
     only to raise the memory limit to 28 GB)."""
     try:
         copy = await asyncio.to_thread(copy_bytes, adaptor)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block the work on the estimate itself
         logger.warning("No in-memory estimate for %s: %s", dataset_id, e)
         copy = -1 if _backed(adaptor) else 0
@@ -464,6 +477,10 @@ class HeldRead:
 
     def __init__(self) -> None:
         self.tasks: list[asyncio.Future] = []
+        # Called once the hold has ended (after its give-back), however the block ended;
+        # ``failed``: it ended with an error or its request was cancelled (the client went away).
+        self.on_end: list[Callable[[], None]] = []
+        self.failed = False
 
     async def run(self, fn, *args):
         return await self.run_with(None, fn, *args)
@@ -476,6 +493,34 @@ class HeldRead:
         if edit is not None:
             edit.tasks.append(task)
         return await asyncio.shield(task)
+
+
+_settling: set = set()  # settles started after a hold ended (kept from the garbage collector)
+
+
+def settle_when_cut(dm, dataset_id: str, held: HeldRead) -> None:
+    """For work that read a backed dataset in (``read_in``) and settles the copy after it ends
+    (``DatasetManager.settle_read_in``): when the block ends early (its request cancelled because
+    the client went away, or an error), settle once the work's threads have ended and the hold
+    is let go, as the request would have. Without it the copy stayed on the adaptor until the
+    next such call (QA round 13, bug 6: a scoring call cut by the client left 3.8 GB held for
+    minutes with nothing running). The caller still awaits ``settle_read_in`` after a block
+    that ended normally."""
+
+    def _settle() -> None:
+        if not held.failed:
+            return
+        task = asyncio.ensure_future(dm.settle_read_in(dataset_id))
+        _settling.add(task)
+
+        def _done(t) -> None:
+            _settling.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("Settling the read-in of %s failed: %s", dataset_id, t.exception())
+
+        task.add_done_callback(_done)
+
+    held.on_end.append(_settle)
 
 
 def _pin(dm, ids: tuple[str, ...]):
@@ -535,7 +580,8 @@ def hold(dm, dataset_id: str, need: int, what: str):
 
 @asynccontextmanager
 async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ...] | list[str] = (),
-                  wait: float = 0, read_in: int = 0, instead: str = "", alternative: str = ""):
+                  wait: float = 0, read_in: int = 0, instead: str = "", alternative: str = "",
+                  kind: str | None = None):
     """Hold room for a read of ``need`` bytes (0: nothing to read, nothing is checked) until
     the block and the threads it started with ``held.run`` have ended, however they end.
     ``DatasetManager.reserve`` first: other open datasets closed, least recently used (never
@@ -546,10 +592,22 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
     (``DatasetManager.reserve``'s ``read_wait``), queued behind them instead of refused.
     ``read_in``: the bytes of ``need`` that read a backed dataset in, and ``instead``, what does
     the work without that: both said in the refusal (``DatasetMemoryError.explained``);
-    ``alternative``, a clause after the memory advice's "or", whatever the read."""
+    ``alternative``, a clause after the memory advice's "or", whatever the read. ``kind``: the
+    work is listed in ``GET /datasets/{id}/activity`` (``activity_registry``) until the hold ends,
+    so also while its threads finish after the request is gone."""
     held = HeldRead()
     ids = (dataset_id, *also)
     release = unpin = _pin(dm, ids)
+    if kind is not None:
+        from scview.core import activity_registry
+
+        leave = activity_registry.enter(dataset_id, kind)
+
+        def unpin_and_leave(_unpin=unpin) -> None:
+            _unpin()
+            leave()
+
+        release = unpin = unpin_and_leave
     if need > 0:
         try:
             guard = dm.hold_read(ids, 0)  # not dropped to make the room
@@ -566,6 +624,7 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
                             raise e.offering(alternative) from None
                     raise
                 hold = dm.hold_read(ids, need, what)
+                logger.info("Holding %.2f GB for %s (%s)", need / 1024**3, kind or "a read", dataset_id)
             finally:
                 guard()
         except BaseException:
@@ -576,9 +635,20 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
             hold()
             unpin()
 
+    let_go = release
+
+    def release() -> None:
+        let_go()
+        for fn in held.on_end:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - the hold has ended whatever a follow-up does
+                logger.warning("After a held read of %s: %s", dataset_id, e)
+
     try:
         yield held
     except BaseException as exc:
+        held.failed = True
         # As ``dataset_edit``: work that failed holding what it read must not keep it alive
         # through the error's traceback while the memory is given back.
         from scview.core.obs_writes import clear_frames
@@ -612,6 +682,8 @@ async def read_in(dm, dataset_id: str, adaptor, what: str, then: int = 0, instea
     ``instead``: what does the work without the read-in, said in a refusal."""
     try:
         copy = max(0, await asyncio.to_thread(copy_bytes, adaptor))
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block the work on the estimate itself
         logger.warning("No in-memory estimate for %s: %s", dataset_id, e)
         copy = 0

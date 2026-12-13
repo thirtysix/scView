@@ -9,15 +9,16 @@ import { useGeneListsStore } from "@/stores/geneListsStore";
 import { GENES_HELP } from "@/lib/help/genes";
 import { hoverTip, unhover } from "@/test/hoverTip";
 
-const { computeDE, computeDECompare, computeDEMethods, computeDECompareMethods, fetchDEComposition } = vi.hoisted(() => ({
+const { computeDE, computeDECompare, computeDEMethods, computeDECompareMethods, fetchDEComposition, computeDETrend } = vi.hoisted(() => ({
   computeDE: vi.fn(),
+  computeDETrend: vi.fn(),
   computeDECompare: vi.fn(),
   computeDEMethods: vi.fn(),
   computeDECompareMethods: vi.fn(),
   // Between groups, the composition note fetches as soon as two groups are picked.
   fetchDEComposition: vi.fn<(id: string, params: object) => Promise<unknown>>(() => new Promise(() => {})),
 }));
-vi.mock("@/api/de", () => ({ computeDE, computeDECompare, computeDEMethods, computeDECompareMethods, fetchDEComposition }));
+vi.mock("@/api/de", () => ({ computeDE, computeDECompare, computeDEMethods, computeDECompareMethods, fetchDEComposition, computeDETrend }));
 // The follow-up cards fetch on their own; not what is under test here.
 vi.mock("@/components/unified/DEEnrichment", () => ({ DEEnrichment: () => null }));
 vi.mock("@/components/unified/DEActivity", () => ({ DEActivity: () => null }));
@@ -641,5 +642,27 @@ describe("UnifiedDESubtab DE audit", () => {
     fireEvent.click(screen.getByRole("button", { name: /compute de/i }));
     await waitFor(() => expect(auditProps.last).toMatchObject({ betweenGroups: true, replicateKey: "ind" }));
     expect(auditProps.last!.donorColumns).toBeGreaterThan(0);
+  });
+});
+
+describe("UnifiedDESubtab ordered levels", () => {
+  it("swap the two-group pickers for the trend panel, pseudobulk only", async () => {
+    const info = ds();
+    info.obs_columns = [...info.obs_columns, { name: "dose", dtype: "category", n_unique: 3, values: ["low", "mid", "high"] }];
+    useDatasetStore.getState().setCurrentDataset(info);
+    useDESettingsStore.getState().update({ mode: "groups", splitBy: "dose", replicateKey: "ind" });
+    computeDETrend.mockReset().mockResolvedValue({ n_selected: 0, n_rest: 0, label: "x", genes: [] });
+    renderDE();
+    expect(screen.getByRole("button", { name: "Swap groups" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ordered (trend)" }));
+    expect(screen.queryByRole("button", { name: "Swap groups" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cell-level" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Compute trend" }));
+    await waitFor(() =>
+      expect(computeDETrend).toHaveBeenCalledWith("ds", expect.objectContaining({
+        split_by: "dose", levels: ["low", "mid", "high"], replicate_key: "ind", pb_method: "voom" })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Two groups" }));
+    expect(screen.getByRole("button", { name: "Swap groups" })).toBeInTheDocument();
   });
 });

@@ -263,9 +263,9 @@ def _spy_activity(monkeypatch) -> tuple[list[int], list[int]]:
     reads: list[int] = []
     real_reading, real_whole = working_copy.reading, activity.Lognorm.whole
 
-    def reading(dm, dataset_id, need, what, also=()):
+    def reading(dm, dataset_id, need, what, also=(), **kw):
         held.append(need)
-        return real_reading(dm, dataset_id, need, what, also)
+        return real_reading(dm, dataset_id, need, what, also, **kw)
 
     monkeypatch.setattr(activity_api.working_copy, "reading", reading)
     monkeypatch.setattr(activity.Lognorm, "whole", lambda self: reads.append(1) or real_whole(self))

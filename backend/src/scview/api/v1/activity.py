@@ -177,7 +177,7 @@ async def _in_thread(fn, *args, reading: tuple | None = None):
         large_mode.check(adaptor, "TF and pathway activity", large_mode.WHOLE_MATRIX)
         need, room = await asyncio.to_thread(_read_need, dm, dataset_id, adaptor, adata, network, dest)
         what = working_copy.subject(dm, dataset_id, need, "TF and pathway activity")
-        async with working_copy.reading(dm, dataset_id, need, what) as held:
+        async with working_copy.reading(dm, dataset_id, need, what, kind="tf_activity") as held:
             return await held.run(fn, *args, room)
     except HTTPException:
         raise

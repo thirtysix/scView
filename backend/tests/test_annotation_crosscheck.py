@@ -284,6 +284,41 @@ def test_agreement_through_a_no_type_label_is_flagged():
     assert xc.is_no_type(" Unknown ") and not xc.is_no_type("Luminal")
 
 
+def test_agreement_through_a_label_of_another_lineage_is_marked(monkeypatch):
+    """QA round 13: the marker-score annotator's "T memory cells" mapped onto the authors' B_malignant (a
+    one-donor B-cell clone) and read 0.998 agreement, as if it supported the label."""
+    monkeypatch.setattr(xc, "_ontology", lambda: None)  # lineage from the words of the names
+    ref = ["B_malignant"] * 100 + ["CD14_mono"] * 50 + ["T_CD4"] * 50
+    ms = ["T memory cells"] * 100 + ["Monocytes"] * 50 + ["T cells"] * 50
+    out = xc.crosscheck(_adata(ref=ref, ms=ms), ["ref", "ms"], "ref")
+    mal = out["labels"]["B_malignant"]
+    assert mal["annotators"]["ms"]["agreement"] == 1.0 and mal["lineage"] == "B cell"
+    assert mal["other_lineage"] == ["ms"] and mal["annotators"]["ms"]["other_lineage_share"] == 1.0
+    assert mal["annotators"]["ms"]["calls"][0]["other_lineage"] == "T cell"
+    for same in ("CD14_mono", "T_CD4"):
+        assert out["labels"][same]["other_lineage"] == []
+        assert "other_lineage" not in out["labels"][same]["annotators"]["ms"]["calls"][0]
+    assert "one of the two labels is wrong" in out["lineage_note"]
+
+
+def test_a_label_s_lineage_from_the_ontology_else_from_its_words():
+    from scview.core import cell_ontology as co
+
+    for label, want in (("B_malignant", "B cell"), ("Plasma_cell_IgG", "B cell"), ("CD14_mono", "myeloid cell"),
+                        ("pDC", "myeloid cell"), ("NK_16hi", "NK cell"), ("gdT", "T cell"), ("CD8.EM", "T cell"),
+                        ("RBC", "erythroid cell"), ("Platelets", "megakaryocyte or platelet"),
+                        ("T/NK cells", None), ("HSC", None), ("Unknown", None), ("Hepatocytes", None)):
+        assert xc.lineage(label) == want, label
+    index = co.Index({"CL:0000000": co.Term("CL:0000000", "cell", [], None, []),
+                      "CL:0000084": co.Term("CL:0000084", "T cell", [], None, ["CL:0000000"]),
+                      "CL:0000813": co.Term("CL:0000813", "memory T cell", [], None, ["CL:0000084"]),
+                      "CL:0000182": co.Term("CL:0000182", "hepatocyte", [], None, ["CL:0000066"]),
+                      "CL:0000066": co.Term("CL:0000066", "epithelial cell", [], None, ["CL:0000000"])})
+    assert xc.lineage("memory T cell", index) == "T cell"
+    assert xc.lineage("hepatocyte", index) == "epithelial cell"  # the ontology reaches past the words
+    assert xc.lineage("B_malignant", index) == "B cell"  # no term: the words
+
+
 async def test_a_backed_dataset_s_consensus_is_saved_without_reading_it_in(client, dataset_manager, monkeypatch):
     # The consensus goes to obs and uns only: the save copies a backed dataset's matrices as
     # they are (v0.93; it read the whole dataset in before).

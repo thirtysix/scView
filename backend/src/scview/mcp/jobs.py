@@ -39,6 +39,7 @@ class Job:
     stage: str = ""  # which part a runner is in (for its cancel)
     # The reply size job_status gives its result: the starting tool's (a larger limit asks for more).
     max_chars: int = compact.MAX_CHARS
+    edit: bool = False  # a save (``quick_or_job``): later edits of the dataset wait for it
     status: str = "running"  # running | complete | stopped | error | cancelled
     started: float = field(default_factory=time.monotonic)
     ended: float | None = None
@@ -138,6 +139,87 @@ async def wait(job: Job, seconds: float) -> None:
             await asyncio.wait_for(job.done.wait(), timeout=seconds)
         except asyncio.TimeoutError:
             pass
+
+
+# --- a call that may take minutes: answered at once when it is quick, else a job -------------
+
+QUICK_SECONDS = 20.0  # a call that ends by then is answered as before it was a job
+NEXT = "job_status(job_id, wait_seconds=50) until complete"
+
+
+async def _runs_to_its_end(job: Job) -> None:
+    job.cancel_requested = False  # it runs to its end: never reported as cancelled
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    raise ToolError(f"A {job.kind} call cannot be stopped once it has started: it ends by itself (saving what it "
+                    "saves). job_status(job_id) has its answer.")
+
+
+def _reply_dict(reply: Any) -> dict[str, Any]:
+    """A tool's reply as the job's result: a dict, or the tool's JSON text read back."""
+    if isinstance(reply, dict):
+        return reply
+    import json
+
+    try:
+        out = json.loads(reply)
+    except (TypeError, ValueError):
+        return {"text": str(reply)}
+    return out if isinstance(out, dict) else {"result": out}
+
+
+async def quick_or_job(kind: str, dataset_id: str | None, reply: Callable[[], Awaitable[Any]],
+                       max_chars: int = compact.MAX_CHARS, body: dict[str, Any] | None = None,
+                       edit: bool = False, saves: bool | None = None, exclusive: bool | None = None) -> str:
+    """Run ``reply()`` (the route calls and what the tool makes of them: a dict, or the tool's
+    JSON text) as a job, in its own task: a client that goes away mid-call (a timeout, a closed
+    tunnel) stops neither the work nor its answer. Ended within QUICK_SECONDS: the reply as the
+    tool gave it before it was a job, its error as the tool's error. Still working: the job id;
+    ``job_status`` gives the same reply as ``result``.
+
+    The same call (kind, dataset and ``body``) is refused while it runs: an agent that lost the
+    answer and asks again would start the same work twice. ``exclusive`` (default: not ``edit``):
+    any call of the kind is refused while one runs on the dataset (work that replaces the same
+    result). An edit (``edit`` True: a save) waits for the edits started before it on the dataset,
+    so they land in the order they were asked, as one call after another did. ``saves`` (default:
+    ``edit``): the work saves its result to the dataset, said in the job's note."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    exclusive = (not edit) if exclusive is None else exclusive
+    if dataset_id is not None:
+        for j in running(kind):
+            if j.dataset_id == dataset_id and (exclusive or j.body == (body or {})):
+                same = "" if exclusive else " with these arguments"
+                raise ToolError(f"Job {j.id} ({kind}) is still running on this dataset{same}; wait for it with "
+                                "job_status.")
+    before = [j for j in running() if j.dataset_id == dataset_id and j.edit] if edit else []
+
+    async def run(job: Job, on_event: api.EventFn) -> None:
+        for j in before:
+            job.progress = f"waiting for job {j.id} ({j.kind}) on this dataset to end"
+            await j.done.wait()
+        job.progress = "working"
+        out = await reply()
+        if isinstance(out, str):
+            job.events["text"] = out  # answered within the wait: the tool's own text, as it was
+        await on_event("result", _reply_dict(out))
+
+    def finish(job: Job) -> dict[str, Any]:
+        return job.events["result"]
+
+    job = new(kind, dataset_id, "", body or {}, progress_line=lambda _e, _d: None, finish=finish, runner=run,
+              cancel_route=_runs_to_its_end, max_chars=max_chars, edit=edit)
+    await wait(job, QUICK_SECONDS)
+    if job.status == "complete":
+        text = job.events.get("text")
+        return text if isinstance(text, str) else compact.dumps(job.result, max_chars)
+    if job.status != "running":
+        raise ToolError(job.error or f"The {kind} call ended without an answer.")
+    return compact.dumps({**job.summary(), "note": (
+        f"Still working after {QUICK_SECONDS:.0f} s (a large dataset): it goes on"
+        + (" and saves its result" if (edit if saves is None else saves) else "")
+        + " whether or not you wait, and job_status gives its answer."),
+        "next": NEXT}, max_chars)
 
 
 async def cancel(job: Job) -> None:
