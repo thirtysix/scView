@@ -63,7 +63,11 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
     ("Data Assessment > Cluster QC", "",
      "each cluster's genes, counts and % mito against the typical cluster, with flags for damaged, doublet-like, "
      "stressed or cycling clusters and cautions: mito RNA in nuclei (share of cells with mito reads), a cluster "
-     "with another's markers but far less RNA, markers led by non-coding RNAs or by sex genes (XIST, Y genes)"),
+     "with another's markers but far less RNA, markers led by non-coding RNAs or by sex genes (XIST, Y genes), "
+     "markers led by immune receptor V genes (split by V genes when they were variable genes, else clonal)"),
+    ("Data Assessment > Variable Genes > Immune receptor genes", "",
+     "the variable genes leave out immune receptor V, D and J genes (IGHV, IGKV, TRBV ...) by default, so B and T "
+     "cells do not cluster by clone; the constant genes too, or keep them; sub-clustering does the same"),
     ("Data Assessment > Cell hashing", "", "HTODemux / hashedDrops: singlets, doublets, negatives"),
     ("Data Assessment > Cell hashing > Within", "per lane",
      "call each lane or channel on its own (lanes counted against different tag panels); a call the checks find "
@@ -263,7 +267,7 @@ FULL_ONLY = ("Unified View > Accessibility >", "Unified View > Embedding > Tissu
              "Data Assessment > Annotation cross-check > Marker database check",
              "Data Assessment > QC Distributions > QC per sample", "Data Assessment > Cell/Gene Filtering",
              "Data Assessment > Cell hashing >", "Unified View > Perturbation >",
-             "Data Assessment > Import labels from a file")
+             "Data Assessment > Import labels from a file", "Data Assessment > Variable Genes >")
 
 
 def compact_guide() -> str:

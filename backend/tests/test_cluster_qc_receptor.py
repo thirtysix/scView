@@ -176,3 +176,12 @@ def test_real_markers_of_a_v_gene_split(tmp_path):
     rows = _rows(a)
     assert "receptor_split" in rows["a"].flags and "receptor_split" in rows["b"].flags
     assert not {"receptor_split", "receptor_clone"} & (set(rows["c"].flags) | set(rows["d"].flags))
+
+
+@pytest.mark.parametrize("q", ["Are my B cell clusters split by V gene?", "why is cluster 4 led by IGHV3-23?",
+                               "Is cluster 5 an expanded clone?", "which clusters are clonal",
+                               "TRBV genes in the T cell clusters"])
+def test_receptor_questions_route_to_the_qc_facet(q):
+    from scview.core.rag.router import named_result_facets
+
+    assert "qc" in named_result_facets(q), q

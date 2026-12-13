@@ -191,3 +191,11 @@ def test_run_route_refuses_an_unknown_mode():
     with pytest.raises(HTTPException) as e:
         _run_params({"hvg_exclude_receptor": "maybe"})
     assert e.value.status_code == 422
+
+
+def test_mcp_run_pipeline_describes_the_rule():
+    from scview.mcp import params as mcp_params
+
+    field = mcp_params.PipelineParamsInput.model_fields["hvg_exclude_receptor"]
+    assert "V, D and J" in field.description and "vdj_constant" in field.description
+    assert "Default: 'vdj'" in field.description
