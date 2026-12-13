@@ -1710,6 +1710,12 @@ async def differential_expression(
     scores: Annotated[list[float] | None, Field(max_length=12, description=(
         "With levels: one increasing number per level placing it (default 1, 2, 3 ...: equal steps); "
         "log2 change per unit of score."))] = None,
+    trend: Annotated[Literal["linear", "linear+quadratic"], Field(description=(
+        "With levels: linear+quadratic also tests a BEND (a rise then a fall, or the reverse: the "
+        "quadratic term, same fit; the linear results do not change). `bend` then lists the genes that "
+        "peak / dip at bend FDR <= padj_max: bend = log2 height of the middle of the range over the "
+        "straight line joining the first and last levels (+ = peak). Use it when a response peaks "
+        "mid-way (an interferon response at moderate severity)."))] = "linear",
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Differential expression: A vs B of one column (optionally within one cell type), a
@@ -1742,12 +1748,15 @@ async def differential_expression(
                 trend_note = "method: pseudobulk (a trend over levels is tested on donor pseudobulk sums)"
             body = {"split_by": column, "levels": levels, "scores": scores, "within_column": within_column,
                     "within_value": within_value, "replicate_key": replicate_key, "pb_method": pb_method,
-                    "covariates": covariates, "numeric_covariates": numeric_covariates, "donor_key": donor_key}
+                    "covariates": covariates, "numeric_covariates": numeric_covariates, "donor_key": donor_key,
+                    "trend": trend}
             if asked:
                 body["genes"] = asked
             r = await _post(f"{_ds(dataset_id)}/de/trend", body)
         elif scores is not None:
             raise ToolError("scores place the levels of a trend: give `levels` too.")
+        elif trend != "linear":
+            raise ToolError("trend='linear+quadratic' is a bend over ordered levels: give `levels` too.")
         elif group_a is not None or group_b is not None:
             if not (column and group_a and group_b):
                 raise ToolError("Between groups needs column, group_a and group_b.")
@@ -1824,6 +1833,8 @@ async def differential_expression(
                            f"{' < '.join(r['trend']['levels'])}, down = falls")
             if trend_note:
                 out["note_method"] = trend_note
+            if r.get("bend") is not None:
+                out["bend"] = _bend_table(r["bend"], padj_max, n)
         if r.get("numeric_readings"):  # how each numeric covariate's text was read
             out["numeric_readings"] = {
                 name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
@@ -1874,9 +1885,23 @@ async def differential_expression(
             "replicate_key": replicate_key, "covariates": covariates, "donor_key": donor_key,
             "numeric_covariates": numeric_covariates, "layer": layer, "min_pct": min_pct, "genes": genes,
             "filter": filter.model_dump() if filter is not None else None,
-            "levels": levels, "scores": scores}
+            "levels": levels, "scores": scores, "trend": trend}
     return await jobs.quick_or_job("differential_expression", dataset_id, reply,
                                    10**9 if genes else _max_chars(limit), body=call, exclusive=False)
+
+
+def _bend_table(rows: list[dict[str, Any]], padj_max: float, n: int) -> dict[str, Any]:
+    """A trend's bend genes at bend FDR <= padj_max: those that peak, then those that dip, the
+    largest bend first."""
+    sig = [b for b in rows if b.get("pval_adj") is not None and b["pval_adj"] <= padj_max]
+    peak = sorted((b for b in sig if b["bend"] > 0), key=lambda b: -b["bend"])
+    dip = sorted((b for b in sig if b["bend"] < 0), key=lambda b: b["bend"])
+    cols = ["gene", "bend", "pval_adj", "pval"]
+    return {"rule": f"bend FDR <= {padj_max}; bend = log2 height of the middle levels over the line joining "
+                    "the end levels (+ = peak, - = dip); no |bend| floor",
+            "n_peak": len(peak), "n_dip": len(dip), "columns": cols,
+            "peak": [[num(b.get(c)) for c in cols] for b in peak[:n]],
+            "dip": [[num(b.get(c)) for c in cols] for b in dip[:n]]}
 
 
 ASKED_CHARS = 6000  # asked genes' rows with every sample's counts up to this size; summarised above it
