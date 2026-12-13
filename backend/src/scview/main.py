@@ -72,10 +72,11 @@ async def lifespan(app: FastAPI):
     for warn in settings.deployment_warnings():
         logger.warning("DEPLOYMENT (public): %s", warn)
 
-    from scview.core.memory_budget import mark_running, mark_stopped
+    from scview.core.memory_budget import mark_running, mark_stopped, watch_stop_signals
 
     if mark_running():
         logger.warning("The previous backend stopped without shutting down (killed, most often for memory).")
+    watch_stop_signals()  # a stop by signal is never taken for a kill, even when the grace runs out
     # The MCP server's session manager (/mcp, scview/mcp/server.py) lives as long as the app.
     async with mcp_server.lifespan():
         yield

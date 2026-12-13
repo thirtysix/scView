@@ -190,3 +190,157 @@ def test_own_peak_is_the_child_s_not_the_forking_parent_s(tmp_path):
     parent = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     del block
     assert 0 < own < 250 <= parent
+
+
+# A real uvicorn server with the app's marker calls and one endpoint that streams until the client goes
+_STREAM_SERVER = """
+import asyncio, contextlib, sys
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.responses import PlainTextResponse, StreamingResponse
+
+from scview.core import memory_budget as mb
+
+marker, boot, port = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app):
+    mb.mark_running(marker, boot, marker.with_name("legacy"), marker.with_name("stat"))
+    mb.watch_stop_signals()
+    yield
+    mb.mark_stopped()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/ping")
+def ping():
+    return PlainTextResponse("ok")
+
+
+@app.get("/stream")
+async def stream():
+    async def beats():
+        while True:
+            yield ": keep-alive\\n\\n"
+            await asyncio.sleep(0.2)
+    return StreamingResponse(beats(), media_type="text/event-stream")
+
+
+uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+"""
+
+
+def _serve(tmp_path):
+    import os
+    import signal  # noqa: F401 - used by callers through the process
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+
+    marker, boot = tmp_path / "running", tmp_path / "boot_id"
+    boot.write_text("boot-a\n")
+    _stat(tmp_path, booted=time.time() + 3600).rename(tmp_path / "stat")
+    script = tmp_path / "server.py"
+    script.write_text(_STREAM_SERVER)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    proc = subprocess.Popen([sys.executable, str(script), str(marker), str(boot), str(port)], env=env)
+    for _ in range(300):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/ping", timeout=1).read()
+            break
+        except OSError:
+            if proc.poll() is not None:
+                raise AssertionError("test server did not start") from None
+            time.sleep(0.1)
+    return proc, port, marker, boot
+
+
+def _open_stream(port):
+    import http.client
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", "/stream")
+    res = conn.getresponse()
+    assert res.status == 200 and res.read1(64)  # the stream is open
+    return conn
+
+
+def test_a_stop_with_a_stream_open_is_no_oom_kill(tmp_path):
+    """Review of v1.01: uvicorn reaches the lifespan shutdown (which removes the marker) only once every
+    response ends, so with a stream open Docker's SIGKILL at the end of its 10 s grace left the marker and
+    the next start said scView had run out of memory. A stop signal now marks the stop at once."""
+    import signal
+
+    proc, port, marker, boot = _serve(tmp_path)
+    conn = _open_stream(port)
+    try:
+        proc.send_signal(signal.SIGTERM)
+        time.sleep(1.5)
+        assert proc.poll() is None  # uvicorn waits for the stream: the grace would run out
+        proc.kill()  # Docker's SIGKILL
+        proc.wait(10)
+    finally:
+        conn.close()
+        if proc.poll() is None:
+            proc.kill()
+    assert json.loads(marker.read_text())["stopping_at"]
+    assert mark_running(marker, boot, tmp_path / "legacy", tmp_path / "stat") is None
+
+
+def test_a_kill_with_no_stop_signal_is_still_reported(tmp_path):
+    """The kernel's out-of-memory kill is a SIGKILL with no signal before it."""
+    proc, port, marker, boot = _serve(tmp_path)
+    conn = _open_stream(port)
+    try:
+        proc.kill()
+        proc.wait(10)
+    finally:
+        conn.close()
+    assert "stopping_at" not in json.loads(marker.read_text())
+    assert mark_running(marker, boot, tmp_path / "legacy", tmp_path / "stat") is not None
+
+
+def test_a_stop_signal_with_nothing_open_ends_cleanly(tmp_path):
+    import signal
+
+    proc, port, marker, boot = _serve(tmp_path)
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(15) is not None
+    assert not marker.exists()  # the lifespan shutdown ran: removed, as before
+
+
+def test_watch_stop_signals_chains_once_and_off_the_main_thread_says_so(tmp_path, monkeypatch):
+    import signal
+    import threading
+
+    from scview.core import memory_budget as mb
+
+    seen = []
+    old = {s: signal.getsignal(s) for s in mb.STOP_SIGNALS}
+    try:
+        signal.signal(signal.SIGTERM, lambda s, f: seen.append(s))
+        marker = tmp_path / "running"
+        marker.write_text(json.dumps({"started_at": "2026-12-13T10:00:00+00:00", "boot_id": "b"}))
+        monkeypatch.setattr(mb, "_marker", marker)
+        assert mb.watch_stop_signals() and mb.watch_stop_signals()
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert seen == [signal.SIGTERM]  # handed on, once: the second call did not wrap the first
+        assert json.loads(marker.read_text())["stopping_at"]
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        out = []
+        t = threading.Thread(target=lambda: out.append(mb.watch_stop_signals()))
+        t.start()
+        t.join()
+        assert out == [False]
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)

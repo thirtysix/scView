@@ -23,6 +23,14 @@ DATA_DIR (the data volume), not /tmp: /tmp survives a container restart but not
 a recreate, and on a batch node each job has its own, so a server killed there
 was never reported (QA round 13). A clean stop still removes it, so a recreate
 or a new job after a clean stop reports nothing.
+
+A stop signal (SIGTERM, SIGINT) writes ``stopping_at`` into the marker as it arrives
+(``watch_stop_signals``, chained before uvicorn's own handler), and a marker that says so
+is a stop, not a kill. Uvicorn reaches the lifespan shutdown that removes the marker only
+once every open response ends: with a stream open (a run's progress, a co-pilot answer,
+an MCP client's session stream) Docker's 10 s grace ran out first and its SIGKILL left
+the marker, so a routine ``compose down`` read as an out-of-memory kill. The kernel's OOM
+kill is a SIGKILL with no signal first, so it still leaves a marker without ``stopping_at``.
 """
 
 from __future__ import annotations
@@ -32,6 +40,7 @@ import gc
 import json
 import logging
 import os
+import signal
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -205,8 +214,8 @@ def _killed(prev: object, boot: str | None, stat: Path) -> bool:
     """The previous run left its marker without a clean stop, and the computer did not restart since:
     the same boot, or a run that started well after this machine booted (so on another machine:
     a batch job's earlier node). A marker from before this machine's boot is a restart."""
-    if not isinstance(prev, dict):
-        return False
+    if not isinstance(prev, dict) or prev.get("stopping_at"):
+        return False  # stopped by a signal: a SIGKILL after it is the end of a stop's grace, not memory
     if prev.get("boot_id") == boot:
         return True
     booted, started = _boot_time(stat), _epoch(prev.get("started_at"))
@@ -263,6 +272,51 @@ def mark_stopped(marker: Path | None = None) -> None:
         marker.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def mark_stopping(marker: Path | None = None) -> None:
+    """A stop was asked for (a signal): the marker says so, so a kill before the clean
+    shutdown (Docker's SIGKILL at the end of its grace) is not taken for an out-of-memory kill."""
+    marker = marker or _marker
+    if marker is None:
+        return
+    try:
+        rec = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        rec = {}
+    if not isinstance(rec, dict) or rec.get("stopping_at"):
+        return
+    rec["stopping_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    _write_marker(marker, json.dumps(rec))
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def watch_stop_signals() -> bool:
+    """Record a stop signal in the run marker, then hand it to the handler that was there
+    (uvicorn's, which starts the graceful shutdown). Call it at startup, after uvicorn
+    installed its handlers (the app's lifespan). False when it could not (not the main
+    thread: a test client's lifespan)."""
+    try:
+        for sig in STOP_SIGNALS:
+            prev = signal.getsignal(sig)
+            if getattr(prev, "_scview_stop", False):
+                continue
+
+            def handler(signum, frame, prev=prev):
+                mark_stopping()
+                if callable(prev):
+                    prev(signum, frame)
+                elif prev != signal.SIG_IGN:  # the default action: end the process
+                    signal.signal(signum, signal.SIG_DFL)
+                    signal.raise_signal(signum)
+
+            handler._scview_stop = True
+            signal.signal(sig, handler)
+    except ValueError:  # signal only works in the main thread
+        return False
+    return True
 
 
 def unclean_restart() -> dict | None:
