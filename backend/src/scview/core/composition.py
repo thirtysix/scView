@@ -94,6 +94,12 @@ class GroupResult:
     quad_stat: float | None = None
     quad_pval: float | None = None
     quad_fdr: float | None = None
+    # Two conditions, logit: the test's own estimate as an odds ratio (exp of the condition coefficient,
+    # adjusted for the pairing and covariates), on the same basis as ``stat``. ``fold_change`` is the ratio
+    # of mean shares, where a few samples with large shares weigh more: the two can point in opposite
+    # directions (QA round 13: pDC fold 1.53, t -0.21), and ``direction_differs`` says so.
+    odds_ratio: float | None = None
+    direction_differs: bool = False
 
 
 @dataclass
@@ -807,7 +813,33 @@ def composition_test(
     result.n_significant = int(np.nansum(fdr < FDR))
     cell_fdr = _bh(cell_level_pvals(cell_counts))
     result.n_significant_cell_level = int(np.nansum(cell_fdr < FDR))
+    if level_x is None and len(chosen) == 2 and fit.coef is not None:
+        _directions(result, fit.coef, transform)
     return result
+
+
+def _directions(result: CompositionResult, coef: np.ndarray, transform: str) -> None:
+    """Two conditions: the odds ratio of the test (logit) and a note naming the groups whose ratio of mean
+    shares points the other way from the test's statistic."""
+    differ = []
+    for gi, gr in enumerate(result.groups):
+        if transform == "logit":
+            gr.odds_ratio = _finite(np.exp(coef[gi]))
+        fc, t = gr.fold_change, gr.stat
+        if fc is not None and t is not None and fc > 0 and np.sign(np.log(fc)) * np.sign(t) < 0:
+            gr.direction_differs = True
+            differ.append(gr.group)
+    if differ:
+        shown = ", ".join(differ[:8]) + (f" and {len(differ) - 8} more" if len(differ) > 8 else "")
+        basis = "log-odds" if transform == "logit" else "arcsine square root"
+        extra = [w for w, on in (("the pairing", result.design == "paired"),
+                                 ("the covariates", bool(result.covariates))) if on]
+        result.notes.append(
+            f"For {shown}, fold_change (the ratio of the mean shares) and the test's t point in opposite "
+            f"directions. The test compares each sample's share on the {basis} scale"
+            + (f", adjusted for {' and '.join(extra)}" if extra else "")
+            + ", where a few samples with large shares count for less than in the mean; read the direction "
+            + ("from t and odds_ratio." if transform == "logit" else "from t."))
 
 
 def _sample_values(values: pd.Series, codes: np.ndarray, n: int, name: str,
