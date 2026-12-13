@@ -30,6 +30,8 @@ All notable changes to scView are documented here. The format is based on
   card: vdj | vdj_constant | off; recorded in History and the replay script). On the COVID PBMC atlas B-cell
   accuracy rose 0.6-0.8 points and fewer cells were called "not in reference". Ambient correction's quick
   clusters follow the same rule (no measurable change to the contamination estimate).
+- Composition trend: the bend's statistic (`quad_stat`) is now signed like the DE bend, + for a peak mid-way
+  and - for a dip (it was R's `.Q` t, negative for a peak). The p values and FDR do not change.
 - The activity, TF motif and pseudotime-gene memory estimate leaves 8% or more headroom on row-stored data
   (factor 1.05 -> 1.12).
 

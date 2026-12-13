@@ -2078,7 +2078,8 @@ async def composition_test(
         "`conditions` IN THE ORDER GIVEN (R contr.poly coding; the first is the start), instead of "
         "an F across them; linear+quadratic also tests a rise-then-fall. Each row then has "
         "ratio_per_step (odds ratio per level step, logit) and points_per_step (change in mean "
-        "share, percentage points per step)."))] = None,
+        "share, percentage points per step); with linear+quadratic also quad_stat (the bend's "
+        "moderated t: + = a peak mid-way, - = a dip), quad_pval, quad_fdr."))] = None,
     scores: Annotated[list[float] | None, Field(description=(
         "With trend: one increasing number per level placing the levels (default 1, 2, 3 ...: "
         "equal steps); effects are then per unit of score."))] = None,
