@@ -447,6 +447,56 @@ def journal_path(path: str | Path) -> Path:
     return Path(str(path) + JOURNAL_SUFFIX)
 
 
+# Files this process is writing in place now (``write_file``), by (device, inode): a header read
+# of one waits for the write to end (``wait_written``). While ``_Journaled`` holds the file's
+# lock, HDF5's own open fails at once (errno 11), and with HDF5 file locking off it would read
+# the file half written; ``preflight.read_header`` then said "unknown" and every memory
+# estimate from it came out near 0 (v1.01 review: 32 MiB for a multi-GB read-in).
+_writes: dict[tuple[int, int], int] = {}
+_writes_done = threading.Condition()
+
+
+def _file_key(path: str | Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+class _Writing:
+    """``write_file``'s mark on its file, for ``wait_written``."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.key = _file_key(path)
+
+    def __enter__(self) -> _Writing:
+        if self.key is not None:
+            with _writes_done:
+                _writes[self.key] = _writes.get(self.key, 0) + 1
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self.key is not None:
+            with _writes_done:
+                left = _writes.get(self.key, 0) - 1
+                if left > 0:
+                    _writes[self.key] = left
+                else:
+                    _writes.pop(self.key, None)
+                _writes_done.notify_all()
+
+
+def wait_written(path: str | Path, timeout: float) -> bool:
+    """Wait until no in-place write of ``path`` by this process is under way; False when one
+    still is after ``timeout`` seconds."""
+    key = _file_key(path)
+    if key is None:
+        return True
+    with _writes_done:
+        return _writes_done.wait_for(lambda: key not in _writes, timeout=timeout)
+
+
 def _hook(stage: str) -> None:
     if _HOOK is not None:
         _HOOK(stage)
@@ -853,7 +903,18 @@ def write_file(adata, path: str | Path, *, obs: bool = True, uns_keys: Iterable[
     Only the obs columns that changed are written (``_write_table``), each entry where
     the one it replaces was (``_replace``); what still accumulates is copied away once it
     passes ``compaction_threshold`` (``compact``), here, before the file is opened again.
-    ``tries``: of the file's lock, a quarter second apart (``_lock``)."""
+    ``tries``: of the file's lock, a quarter second apart (``_lock``). Header reads of the
+    file wait while it is written (``wait_written``)."""
+    with _Writing(path):
+        _write_journaled(adata, path, obs=obs, uns_keys=uns_keys, uns_removed=uns_removed,
+                         obsm_keys=obsm_keys, obsp_keys=obsp_keys, var=var, tries=tries)
+    try:
+        compact(path)
+    except Exception:  # noqa: BLE001 - the edit is saved; the file is only larger than it need be
+        logger.warning("Could not compact %s", path, exc_info=True)
+
+
+def _write_journaled(adata, path, *, obs, uns_keys, uns_removed, obsm_keys, obsp_keys, var, tries) -> None:
     f, raw = _open_for_write(path, tries=tries)
     try:
         if obs:
@@ -907,10 +968,6 @@ def write_file(adata, path: str | Path, *, obs: bool = True, uns_keys: Iterable[
         if f.id.valid:
             f.close()
         raw.close()  # rolls back a write that did not commit
-    try:
-        compact(path)
-    except Exception:  # noqa: BLE001 - the edit is saved; the file is only larger than it need be
-        logger.warning("Could not compact %s", path, exc_info=True)
 
 
 def changed_uns(adata, before: dict[str, int] | None) -> tuple[list[str], list[str]]:

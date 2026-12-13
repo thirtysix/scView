@@ -704,6 +704,8 @@ def _test_bytes(adaptor, keep, logreg: bool = False) -> int:
                                             counts=not use_raw and looks_like_counts(M))
         h = preflight.read_header(adaptor.h5ad_path, "h5ad")
         return preflight.de_read_need(h.matrix("raw/X" if _uses_raw(adata) else "X"), int(keep.sum()), logreg)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # noqa: BLE001 - never block a test on the estimate itself
         logger.warning("No DE estimate for %s: %s", adaptor.h5ad_path, e)
         return 0
@@ -825,6 +827,8 @@ def _counts_bytes(adaptor, keep, key: str = "") -> int:
             wheres.insert(0, "layers/counts")
         return preflight.pseudobulk_read_need([h.matrix(w) for w in wheres], keep,
                                               layer if in_memory else None)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # noqa: BLE001 - never block a test on the estimate itself
         logger.warning("No pseudobulk estimate for %s: %s", adaptor.h5ad_path, e)
         return 0

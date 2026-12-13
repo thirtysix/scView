@@ -15,7 +15,7 @@ from scview.core.dataset_manager import DatasetManager
 from scview.core import marker_specificity, sparse_markers
 from scview.core.arrow_serializer import dataframe_to_arrow_ipc
 from scview.core.obs_writes import dataset_edit
-from scview.core import working_copy
+from scview.core import preflight, working_copy
 from scview.core.large_mode import LargeDatasetError
 from scview.core.marker_matrix import on_counts
 from scview.core.ora_background import resolve_markers_key
@@ -193,14 +193,14 @@ def _compute_and_save(dm: DatasetManager, dataset_id: str, adaptor, column: str)
 def _markers_need(adaptor, column: str) -> int:
     """Memory computing ``column``'s markers adds (``preflight.markers_need``); 0 when it
     cannot be estimated (an unknown column is refused by the computation itself)."""
-    from scview.core import preflight
-
     try:
         adata = adaptor.adata
         if column not in adata.obs.columns:
             return 0
         n_groups = min(int(adata.obs[column].nunique()), MAX_MARKER_GROUPS)
         return preflight.markers_need(adaptor, n_groups)
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block the markers on their estimate
         logger.warning("No memory estimate for markers of '%s': %s", column, e)
         return 0
@@ -212,6 +212,8 @@ def _markers_read_need(adaptor, column: str) -> tuple[int, int]:
     the computation itself (``_markers_need``); and the first of those alone."""
     try:
         copy = max(0, working_copy.copy_bytes(adaptor))
+    except preflight.HeaderBusy:  # the file is being saved: no estimate is not a 0 estimate
+        raise
     except Exception as e:  # never block the markers on their estimate
         logger.warning("No in-memory estimate for markers of '%s': %s", column, e)
         copy = 0
