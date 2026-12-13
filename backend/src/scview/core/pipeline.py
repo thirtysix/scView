@@ -642,11 +642,14 @@ def _run_ambient_correction(adata: ad.AnnData, params: PipelineParams) -> dict[s
     estimate) times each cell's UMIs is taken off, shared out by the soup profile the
     attached raw matrix gave. X holds the corrected counts the rest of the run uses; the
     originals stay in ``layers['counts_uncorrected']`` (reset to counts restores them).
-    An AmbientError (no raw matrix, no counts, no estimate) is the step's error."""
+    An AmbientError (no raw matrix, no counts, no estimate) is the step's error. Clusters made
+    for the estimate (none yet) leave out the immune receptor genes as the run's variable-gene
+    step does (``hvg_exclude_receptor``)."""
     if spatial.targeted_panel(adata):
         raise StepNotApplicable(targeted_panel.AMBIENT_SKIP)
     rho = params.ambient_rho
-    return ambient.run_correction(adata, None if rho is None or rho == "" else float(rho))
+    return ambient.run_correction(adata, None if rho is None or rho == "" else float(rho),
+                                  exclude_receptor=params.hvg_exclude_receptor)
 
 
 def _run_filtering(adata: ad.AnnData, params: PipelineParams) -> tuple[ad.AnnData, dict[str, Any]]:

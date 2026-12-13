@@ -391,6 +391,7 @@ def test_step_corrects_counts_keeps_originals_and_reset_restores():
     assert p["ambient_rho"] is None and p["samples"][0]["rho_source"] == "estimated"
     assert p["samples"][0]["raw_files"] == ["raw_feature_bc_matrix.h5"]
     assert p["clusters"] == "leiden" and p["quick_clusters"] is False
+    assert "hvg_exclude_receptor" not in p  # the dataset's own clusters: no variable genes chosen here
     # a second correction (X still corrected counts) starts from the originals: never twice
     once, _ = run_pipeline(_adata(0.2), ["ambient_correction"], PipelineParams(ambient_rho=0.2))
     again, res = run_pipeline(once, ["ambient_correction"], PipelineParams(ambient_rho=0.1))
@@ -410,6 +411,32 @@ def test_step_clusters_the_cells_itself_without_a_clustering():
     (h,) = [h for h in provenance.read_provenance(out)["history"] if h["step"] == "ambient_correction"]
     assert h["params"]["quick_clusters"] is True
     assert h["params"]["samples"][0]["rho"] == pytest.approx(0.2, abs=0.05)
+
+
+def test_quick_clusters_leave_out_the_receptor_genes_the_run_does():
+    """The correction step's own clusters choose their variable genes as the run's variable-gene
+    step does (``hvg_exclude_receptor``; matched by symbol column too) and record the rule."""
+    a = _adata(0.2)
+    del a.obs["leiden"]
+    del a.uns["scview_active_clustering"]
+    a.var["feature_name"] = [f"IGHV1-{i}" if i >= 1990 else f"S{i}" for i in range(a.n_vars)]
+    v = {f"G{i}" for i in range(1990, 2000)}
+
+    def params(**kw):
+        out, res = run_pipeline(a.copy(), ["ambient_correction"], PipelineParams(**kw))
+        assert res.errors == {}, res.errors
+        (h,) = [h for h in provenance.read_provenance(out)["history"] if h["step"] == "ambient_correction"]
+        return h["params"]
+
+    on = params()
+    assert on["quick_clusters"] is True and on["hvg_exclude_receptor"] == "vdj"
+    assert on["n_receptor_genes_left_out"] >= 9 and set(on["receptor_genes_left_out"]) <= v
+    assert on["samples"][0]["rho"] == pytest.approx(0.2, abs=0.05)
+    off = params(hvg_exclude_receptor="off")
+    assert off["hvg_exclude_receptor"] == "off"
+    assert off["receptor_genes_variable"] == on["n_receptor_genes_left_out"]
+    codes, rule = ambient.quick_clusters(a.X, var=a.var, exclude_receptor="vdj_constant")
+    assert codes.shape == (a.n_obs,) and rule["hvg_exclude_receptor"] == "vdj_constant"
 
 
 def test_step_without_a_raw_matrix_fails_and_normalization_is_skipped():

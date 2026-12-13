@@ -69,7 +69,9 @@ describe("ReferenceMappingCard", () => {
     expect(screen.getByText(/Needs about 1.0 GB, 5-20 s/)).toBeTruthy();
     fireEvent.click(screen.getByText("Map cells"));
     await screen.findByTestId("reference-mapping-result");
-    expect(runLabelTransfer.mock.calls[0]?.[1]).toEqual({ reference_id: "r", label_column: "cell_type", method: "projection", k: 15 });
+    expect(runLabelTransfer.mock.calls[0]?.[1]).toEqual({
+      reference_id: "r", label_column: "cell_type", method: "projection", k: 15, exclude_receptor: "vdj",
+    });
     expect(refresh).toHaveBeenCalledWith("q", "kang_transfer");
     expect(screen.getByText("absent from reference?")).toBeTruthy();
     const summary = screen.getByText(/median score/);
@@ -82,6 +84,27 @@ describe("ReferenceMappingCard", () => {
     expect(useSettingsStore.getState().colorBy).toBe("kang_unmapped");
     fireEvent.click(screen.getByText("Cross-check against clusters"));
     expect(onCrosscheck).toHaveBeenCalledWith(["kang_transfer", "leiden"]);
+  });
+
+  it("sends the chosen immune receptor rule and shows the run's sentence", async () => {
+    runLabelTransfer.mockResolvedValue({
+      ...RESULT, exclude_receptor: "off",
+      receptor_text: "12 immune receptor V, D or J genes are among the variable genes: B or T cells may cluster by receptor (clone) rather than by type.",
+    });
+    render(<ReferenceMappingCard datasetId="q" />);
+    fireEvent.change(await screen.findByLabelText("Reference dataset"), { target: { value: "r" } });
+    await waitFor(() => expect((screen.getByLabelText("Reference label column") as HTMLSelectElement).value).toBe("cell_type"));
+    const rule = screen.getByLabelText("Immune receptor genes") as HTMLSelectElement;
+    expect(rule.value).toBe("vdj");
+    expect([...rule.options].map((o) => o.textContent)).toEqual([
+      "Leave out V, D, J genes (default)", "Leave out V, D, J and constant genes", "Keep them",
+    ]);
+    fireEvent.change(rule, { target: { value: "off" } });
+    fireEvent.click(screen.getByText("Map cells"));
+    expect((await screen.findByTestId("reference-mapping-receptor")).textContent).toContain("12 immune receptor");
+    expect(runLabelTransfer.mock.calls[0]?.[1]).toMatchObject({ exclude_receptor: "off" });
+    const label = screen.getByText("Immune receptor genes");
+    expect(await hoverTip(label)).toContain("sharing its V gene");
   });
 
   it("shows a refusal and the last saved mapping", async () => {

@@ -266,6 +266,66 @@ def test_replay_without_the_record_is_a_comment():
     compile("\n".join(snippet.code), "step.py", "exec")
 
 
+def _with_v_genes(a: ad.AnnData, seed: int, n_v: int = 20) -> ad.AnnData:
+    """``a`` plus ``n_v`` heavy-chain V genes (IGHV1-1 ...): each cell expresses one of them
+    highly (its clone), so they are among the most variable genes."""
+    rng = np.random.default_rng(seed)
+    V = np.zeros((a.n_obs, n_v), dtype=np.float32)
+    V[np.arange(a.n_obs), rng.integers(0, n_v, a.n_obs)] = rng.poisson(30, a.n_obs)
+    out = ad.AnnData(sp.hstack([a.X, sp.csr_matrix(V)], format="csr"), obs=a.obs.copy(), obsm=dict(a.obsm))
+    out.var_names = list(a.var_names) + [f"IGHV1-{i + 1}" for i in range(n_v)]
+    return out
+
+
+def test_receptor_v_genes_are_left_out_of_the_variable_genes_by_default():
+    ref, q = _with_v_genes(_reference(), 5), _with_v_genes(_query(), 6)
+    p = _prepare(ref, q)
+    out = _map(p)  # the default rule: vdj
+    v = {g for g in p.genes if g.startswith("IGHV")}
+    assert len(v) == 20 and not v & set(out["hvg"]) and not v & set(out["novelty_genes"])
+    rec = out["receptor"]
+    left = set(rec["receptor_genes_left_out"])
+    assert rec["hvg_exclude_receptor"] == "vdj" and rec["n_receptor_genes_left_out"] == len(left) >= 15
+    assert left <= v and rec["n_variable_genes"] == len(out["hvg"])
+    s = lt.summarize(p, out, method="projection", prefix="ref_one")
+    assert s["exclude_receptor"] == "vdj" and s["receptor_text"].startswith("Immune receptor V, D and J genes left out")
+    lt.save(q, p, out, s)
+    prm = provenance.read_provenance(q)["history"][-1]["params"]
+    assert prm["hvg_exclude_receptor"] == "vdj" and prm["n_receptor_genes_left_out"] == len(left)
+    snippet = replay_script._label_transfer(prm, replay_script._Ctx(adata=q))
+    assert snippet.status == replay_script.EXACT
+    assert any("Immune receptor genes (V, D and J genes left out)" in line for line in snippet.code)
+    compile("\n".join(snippet.code), "step.py", "exec")
+    # Off: they may be chosen, and the record counts them.
+    events = list(lt.iter_transfer(p, method="projection", k=15, n_hvg=300, exclude_receptor="off"))
+    off = events[-1]["out"]
+    assert v & set(off["hvg"])
+    assert off["receptor"] == {"hvg_exclude_receptor": "off", "receptor_genes_variable": len(v & set(off["hvg"]))}
+    assert "among the variable genes" in lt.summarize(p, off, method="projection", prefix="x")["receptor_text"]
+    with pytest.raises(lt.LabelTransferError, match="hvg_exclude_receptor"):
+        list(lt.iter_transfer(p, method="projection", k=15, exclude_receptor="some"))
+
+
+def test_receptor_genes_are_found_by_symbol_and_constant_genes_only_when_asked():
+    names = ["ENSG1", "ENSG2", "ENSG3", "ENSG4"]
+    qvar = pd.DataFrame({"feature_name": ["IGKV3-15", "IGKC", "CD19", "TRBC1"]}, index=names)
+    rvar = pd.DataFrame(index=["TRAV1-2", "x2", "x3", "x4"])  # the reference names one by symbol
+    m = lt.GeneMatch(shared=names, ref_names=list(rvar.index), n_ref=4, n_query=4)
+    assert lt.receptor_positions(rvar, qvar, m, "vdj").tolist() == [0]
+    assert lt.receptor_positions(rvar, qvar, m, "vdj_constant").tolist() == [0, 1, 3]
+    qvar.loc["ENSG3", "feature_name"] = "IGHV3-23"
+    assert lt.receptor_positions(rvar, qvar, m, "vdj").tolist() == [0, 2]
+    rvar2 = pd.DataFrame(index=["TRAV1-2", "x2", "x3", "x4"])
+    assert lt.receptor_positions(rvar2, pd.DataFrame(index=names), m, "vdj").tolist() == [0]
+
+
+def test_a_record_before_the_rule_has_no_receptor_text():
+    p = _prepare(_reference(), _query())
+    out = _map(p)
+    out.pop("receptor")
+    assert lt.summarize(p, out, method="projection", prefix="r")["receptor_text"] == ""
+
+
 def test_slug():
     assert lt.slug("Kang PBMC (ctrl)") == "kang_pbmc_ctrl"
     assert lt.slug("  ") == "reference"

@@ -291,3 +291,33 @@ async def test_endpoint_ranks_branch_specific_genes(client, dataset_manager):
     assert (await client.post(url, json={**body, "rank_by": "nope"})).status_code == 422
     r = await client.post(url, json={"rank_by": "branch_specific"})
     assert r.status_code == 400 and "need a branch" in r.json()["detail"]
+
+
+def test_moments_of_a_sparse_matrix_are_read_in_row_blocks(monkeypatch):
+    """The whole-matrix form (a float64 copy, X.multiply(X), the transpose of X.T @ Q) rose 2.1-2.5x
+    the rows read on 66,833 atlas cells and was killed on all 647,366: the moments come from
+    row blocks of VALUE_BLOCK values, equal to the whole-matrix ones."""
+    import tracemalloc
+
+    from scview.core import pseudotime_genes as ptg
+
+    rng = np.random.default_rng(0)
+    X = sp.random(6000, 400, density=0.2, format="csr", dtype=np.float32, random_state=1)
+    X.data[::50] = 0.0  # an explicit zero is not "detected"
+    Q, _ = np.linalg.qr(rng.normal(size=(6000, 6)))
+    monkeypatch.setattr(ptg, "VALUE_BLOCK", 10_000, raising=False)
+    s1, s2, qtx, detected = ptg._moments(X, Q)
+    ref = sp.csr_matrix(X, dtype=np.float64)
+    np.testing.assert_allclose(s1, np.asarray(ref.sum(axis=0)).ravel(), rtol=1e-12)
+    np.testing.assert_allclose(s2, np.asarray(ref.multiply(ref).sum(axis=0)).ravel(), rtol=1e-12)
+    np.testing.assert_allclose(qtx, np.asarray((ref.T @ Q).T), rtol=1e-10, atol=1e-12)
+    assert (detected == np.bincount(ref.indices[ref.data != 0], minlength=400)).all()
+    dense_s1, dense_s2, dense_qtx, dense_det = ptg._moments(X.toarray(), Q)
+    np.testing.assert_allclose(s1, dense_s1, rtol=1e-6)
+    np.testing.assert_allclose(qtx, dense_qtx, atol=1e-6)
+    assert (detected == dense_det).all()
+    tracemalloc.start()
+    ptg._moments(X, Q)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < X.nnz * 3  # a float64 copy of the values alone is X.nnz * 8 bytes

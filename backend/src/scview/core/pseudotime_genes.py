@@ -56,6 +56,10 @@ DEFAULT_BINS = 40
 MAX_BINS = 100
 EDGE = 0.1  # a peak within this share of either end: "rising" / "falling"
 _CHUNK = 2048  # genes per block when the matrix is dense
+# Stored values per row block of a sparse matrix in ``_moments``. The whole-matrix form (a float64
+# copy, ``X.multiply(X)`` and the transpose of ``X.T @ Q``) rose 2.1-2.5x the rows read on 66,833
+# atlas cells (2.2-2.5 GB against 1.19 held); on all 647,366 the server was killed at the job's 30 GB.
+VALUE_BLOCK = 1 << 22
 
 METHOD = (
     f"natural cubic spline of pseudotime order ({N_KNOTS} knots), "
@@ -91,17 +95,28 @@ def natural_spline_basis(x: np.ndarray, knots: np.ndarray) -> np.ndarray:
 
 def _moments(X, Q: np.ndarray):
     """Per gene: sum, sum of squares, ``Q.T @ x`` (p x genes) and the number of
-    cells it is detected in."""
-    if sp.issparse(X):
-        X = sp.csr_matrix(X, dtype=np.float64)
-        detected = np.bincount(X.indices[X.data != 0], minlength=X.shape[1])
-        return (
-            np.asarray(X.sum(axis=0)).ravel(),
-            np.asarray(X.multiply(X).sum(axis=0)).ravel(),
-            np.asarray((X.T @ Q).T),
-            detected,
-        )
+    cells it is detected in. A sparse matrix is read in row blocks of ``VALUE_BLOCK``
+    stored values, each made float64 on its own: no copy of the whole matrix."""
     n_genes = X.shape[1]
+    if sp.issparse(X):
+        X = sp.csr_matrix(X)  # a CSR as it is (no copy)
+        s1, s2 = np.zeros(n_genes), np.zeros(n_genes)
+        qtx, detected = np.zeros((Q.shape[1], n_genes)), np.zeros(n_genes, dtype=np.int64)
+        indptr = np.asarray(X.indptr, dtype=np.int64)
+        r0 = 0
+        while r0 < X.shape[0]:
+            r1 = int(np.searchsorted(indptr, indptr[r0] + VALUE_BLOCK, side="right")) - 1
+            r1 = min(max(r1, r0 + 1), X.shape[0])
+            lo, hi = int(indptr[r0]), int(indptr[r1])
+            data = np.asarray(X.data[lo:hi], dtype=np.float64)
+            idx = X.indices[lo:hi]
+            s1 += np.bincount(idx, weights=data, minlength=n_genes)
+            s2 += np.bincount(idx, weights=data * data, minlength=n_genes)
+            detected += np.bincount(idx[data != 0], minlength=n_genes)
+            block = sp.csr_matrix((data, idx, indptr[r0:r1 + 1] - lo), shape=(r1 - r0, n_genes))
+            qtx += np.asarray(block.T @ Q[r0:r1]).T
+            r0 = r1
+        return s1, s2, qtx, detected
     s1, s2 = np.empty(n_genes), np.empty(n_genes)
     qtx, detected = np.empty((Q.shape[1], n_genes)), np.empty(n_genes, dtype=np.int64)
     for a in range(0, n_genes, _CHUNK):  # float64 copies of a block, not the whole matrix

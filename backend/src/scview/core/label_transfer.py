@@ -49,6 +49,18 @@ Being flagged does not mean a cell is a new type: low-quality cells, doublets an
 shift between the datasets flag too, and a type the reference lacks can pass
 unflagged when it resembles one it has.
 
+Immune receptor genes (``core/receptor_genes.py``, ``exclude_receptor``, the pipeline's
+``hvg_exclude_receptor`` modes, vdj by default) are left out of both datasets' variable genes
+after each is chosen, so out of the vote's space and the check's. Each B or T cell expresses its
+own receptor's V genes: among the variable genes they pull a query cell toward reference cells
+with the same V segment rather than the same type. Stephenson 2021 COVID PBMC, one half of the
+donors mapped onto the other (B cells 29k onto 38k, CD8 T 52k onto 50k, the authors' fine labels,
+2 donor splits for B): with the rule off a query cell's vote neighbours shared its dominant IGHV /
+TRBV gene 3-4x more often than chance (B 14-16% vs 4%), with vdj at chance; B label agreement
+rose 0.6-0.8 points (macro recall 1.1-1.5), CD8 (2 splits too) stayed within 0.15, and fewer cells
+were "not in reference" with projection (B 2.0 -> 1.5% and 4.0 -> 2.4%, CD8 2.3 -> 1.4% and
+4.7 -> 1.6%). Leaving out the constant genes too gained nothing.
+
 The functions in ``REPLAY_CODE`` use numpy, scipy, pandas, anndata, scanpy,
 scikit-learn and harmonypy only: the replay script (``core/replay_script.py``)
 copies them in, so it maps the cells as scView did.
@@ -68,7 +80,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core import provenance, working_copy
+from scview.core import provenance, receptor_genes, working_copy
 
 logger = logging.getLogger(__name__)
 
@@ -581,6 +593,9 @@ class Prepared:
     query_clusters: pd.Series | None
     cluster_column: str | None
     info: dict[str, Any] = field(default_factory=dict)  # reference id/name/path/mtime, sources
+    # Positions (in ``genes``) of the immune receptor genes each ``hvg_exclude_receptor`` mode
+    # leaves out of the variable genes, found by name or symbol column in either dataset.
+    receptor: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 def prepare(ref: ad.AnnData, query: ad.AnnData, *, label_column: str, ref_info: dict[str, Any],
@@ -618,13 +633,26 @@ def prepare(ref: ad.AnnData, query: ad.AnnData, *, label_column: str, ref_info: 
     clusters = None
     if cluster_column and cluster_column in query.obs.columns:
         clusters = query.obs[cluster_column].astype(str).copy()
+    receptor = {mode: receptor_positions(rvar, qvar, match, mode)
+                for mode in receptor_genes.MODES if mode != receptor_genes.OFF}
     return Prepared(ref_log=ref_log, query_log=query_log, genes=list(match.shared), ref_genes=list(match.ref_names),
                     ref_labels=labels[has].astype(str).to_numpy(), ref_umap=umap, query_clusters=clusters,
                     cluster_column=cluster_column if clusters is not None else None,
                     info={**ref_info, "label_column": label_column, "reference_source": rsource,
                           "query_source": qsource, "n_ref_genes": match.n_ref, "n_query_genes": match.n_query,
                           "renamed": match.renamed, "n_reference_cells": int(has.sum()),
-                          "n_reference_unlabelled": int((~has).sum())})
+                          "n_reference_unlabelled": int((~has).sum())},
+                    receptor=receptor)
+
+
+def receptor_positions(ref_var: pd.DataFrame, query_var: pd.DataFrame, match: GeneMatch, mode: str) -> np.ndarray:
+    """Positions in ``match.shared`` of the receptor genes ``mode`` names (core/receptor_genes.py),
+    by name or symbol column of either dataset (a CELLxGENE file named by Ensembl id is matched
+    by its symbols)."""
+    in_query = receptor_genes.receptor_gene_names([query_var], mode)
+    in_ref = receptor_genes.receptor_gene_names([ref_var], mode)
+    hit = [i for i, (q, r) in enumerate(zip(match.shared, match.ref_names)) if q in in_query or r in in_ref]
+    return np.asarray(hit, dtype=np.int64)
 
 
 def estimate_seconds(n_ref: int, n_query: int, method: str) -> float:
@@ -636,9 +664,34 @@ def estimate_seconds(n_ref: int, n_query: int, method: str) -> float:
     return round(secs, 1)
 
 
+def receptor_rule(p: Prepared, ref_hv: np.ndarray, query_hv: np.ndarray, mode: str
+                  ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """The variable-gene rule of ``mode`` (core/receptor_genes.py) on the reference's and the
+    query's variable genes (positions in ``p.genes``), applied after each was chosen, as the
+    pipeline's variable-gene step does: (reference genes kept, query genes kept, what to
+    record). With the rule off the record counts the V, D, J genes among them instead."""
+    mode = receptor_genes.check_mode(mode)
+    record: dict[str, Any] = {"hvg_exclude_receptor": mode}
+    both = np.union1d(ref_hv, query_hv)
+    if mode == receptor_genes.OFF:
+        seg = p.receptor.get(receptor_genes.VDJ, np.zeros(0, dtype=np.int64))
+        record["receptor_genes_variable"] = int(np.intersect1d(ref_hv, seg).size)
+        return ref_hv, query_hv, record
+    out = p.receptor.get(mode, np.zeros(0, dtype=np.int64))
+    left = np.intersect1d(both, out)
+    record["receptor_genes_left_out"] = [p.genes[i] for i in left[:receptor_genes.MAX_NAMES]]
+    record["n_receptor_genes_left_out"] = int(left.size)
+    ref_kept = np.setdiff1d(ref_hv, out)
+    record["n_variable_genes"] = int(ref_kept.size)
+    return ref_kept, np.setdiff1d(query_hv, out), record
+
+
 def iter_transfer(p: Prepared, *, method: str, k: int, n_hvg: int = N_HVG, n_pcs: int = N_PCS,
+                  exclude_receptor: str = receptor_genes.DEFAULT_MODE,
                   stop: Callable[[], bool] | None = None) -> Iterator[dict[str, Any]]:
-    """The run as events: ``progress`` per step, then ``mapped`` with the outcome."""
+    """The run as events: ``progress`` per step, then ``mapped`` with the outcome.
+    ``exclude_receptor``: the immune receptor genes left out of both datasets' variable genes
+    (``receptor_rule``)."""
     t0 = time.monotonic()
 
     def halt():
@@ -649,10 +702,15 @@ def iter_transfer(p: Prepared, *, method: str, k: int, n_hvg: int = N_HVG, n_pcs
         raise LabelTransferError(f"Unknown method '{method}': one of {', '.join(METHODS)}.")
     if not MIN_K <= k <= MAX_K:
         raise LabelTransferError(f"k must be between {MIN_K} and {MAX_K}.")
+    try:
+        mode = receptor_genes.check_mode(exclude_receptor)
+    except receptor_genes.ReceptorModeError as e:
+        raise LabelTransferError(str(e))
     k_used = int(min(k, p.ref_log.shape[0] - 1))
     yield {"type": "progress", "step": "genes", "message": "Choosing the variable genes"}
-    hv = lt_variable_genes(p.ref_log, n_hvg)
-    novelty = np.union1d(hv, lt_variable_genes(p.query_log, n_hvg))
+    hv, query_hv, receptor = receptor_rule(p, lt_variable_genes(p.ref_log, n_hvg),
+                                           lt_variable_genes(p.query_log, n_hvg), mode)
+    novelty = np.union1d(hv, query_hv)
     halt()
     yield {"type": "progress", "step": "space", "message": {
         METHOD_PROJECTION: "Fitting the reference's PCA, projecting this dataset, voting",
@@ -669,6 +727,7 @@ def iter_transfer(p: Prepared, *, method: str, k: int, n_hvg: int = N_HVG, n_pcs
     out["hvg"] = [p.genes[i] for i in hv]
     out["novelty_genes"] = [p.genes[i] for i in novelty]
     out["k"] = k_used
+    out["receptor"] = receptor
     out["seconds"] = round(time.monotonic() - t0, 1)
     yield {"type": "mapped", "out": out}
 
@@ -717,6 +776,8 @@ def summarize(p: Prepared, out: dict[str, Any], *, method: str, prefix: str) -> 
         "n_cells": int(len(label)),
         "n_shared_genes": len(p.genes),
         "n_hvg": len(out["hvg"]),
+        "exclude_receptor": (out.get("receptor") or {}).get("hvg_exclude_receptor", receptor_genes.OFF),
+        "receptor_text": receptor_genes.step_text(out.get("receptor") or {}),
         "n_pcs": N_PCS,
         "threshold": round(float(out["threshold"]), 4),
         "shift": round(float(out.get("shift", 1.0)), 3),
@@ -771,6 +832,7 @@ def save(adata: ad.AnnData, p: Prepared, out: dict[str, Any], summary: dict[str,
                 "outputs": list(summary["columns"].values()),
                 "unmapped_share": summary["unmapped_share"], "prefix": summary["prefix"],
                 "has_umap": out.get("umap") is not None,
+                **(out.get("receptor") or {}),
                 "genes": list(out["hvg"]), "novelty_genes": list(out["novelty_genes"]),
             },
             resources=resources,
