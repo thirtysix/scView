@@ -38,7 +38,7 @@ that way is marked "black-box" below. Agreement with R and the parts that differ
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import special
@@ -787,6 +787,16 @@ def _f_logpdf(q, d1, d2):
 
 
 @dataclass
+class QLTest:
+    """``glmQLFTest(fit, coef)`` of one more coefficient of the same fit, per gene."""
+
+    logFC: np.ndarray
+    F: np.ndarray
+    pvalue: np.ndarray
+    padj: np.ndarray
+
+
+@dataclass
 class QLResult:
     """Per gene (arrays of length G) unless noted."""
 
@@ -805,10 +815,13 @@ class QLResult:
     norm_factors: np.ndarray  # per sample
     fitted: np.ndarray  # samples x genes, at phi = psi / avg
     coefficients: np.ndarray  # p x genes, natural log scale, unshrunk
+    # ``also``: each further coefficient's own test from the same fit (X's column index)
+    also: dict[int, QLTest] = field(default_factory=dict)
 
 
 def glm_ql(counts: np.ndarray, X: np.ndarray, coef: int = -1, *, robust: bool = False,
-           lib_size: np.ndarray | None = None, norm_factors: np.ndarray | None = None) -> QLResult:
+           lib_size: np.ndarray | None = None, norm_factors: np.ndarray | None = None,
+           also: tuple[int, ...] = ()) -> QLResult:
     """edgeR v4 quasi-likelihood test of one coefficient: ``glmQLFit(y, X)`` (legacy=FALSE, NB
     dispersion from the most abundant genes, abundance trend) then ``glmQLFTest(fit, coef)``.
     ``robust`` as glmQLFit's: the prior is fitted robustly and outlier genes get a smaller prior
@@ -817,7 +830,8 @@ def glm_ql(counts: np.ndarray, X: np.ndarray, coef: int = -1, *, robust: bool = 
     ``counts`` is samples x genes (raw counts), ``X`` samples x coefficients of full column rank
     with at least two columns; ``coef`` indexes X's columns (Python order, -1 = last).
     ``lib_size`` defaults to the column sums and ``norm_factors`` to TMM, as
-    ``calcNormFactors(DGEList(t(counts)))``."""
+    ``calcNormFactors(DGEList(t(counts)))``. ``also``: further coefficients tested on the same
+    fit (one reduced fit each), in ``QLResult.also``; ``coef``'s own results do not change."""
     from scipy import stats
 
     C = np.asarray(counts, dtype=np.float64)
@@ -854,22 +868,32 @@ def glm_ql(counts: np.ndarray, X: np.ndarray, coef: int = -1, *, robust: bool = 
     else:
         s2_prior, d0 = fit_f_dist_unequal_df(s2, F, alc)
     s2_post = np.where(F > 0, (F * np.nan_to_num(s2) + d0 * s2_prior) / (F + d0), s2_prior)
-    keep = [j for j in range(p) if j != coef]
-    X0 = X[:, keep]
-    _b0, mu0 = glm_fit(C, X0, off, phi, design_groups(X0))
-    lr = nb_deviance(C, mu0, phi) - nb_deviance(C, mu, phi)
-    Fstat = np.maximum(lr, 0.0) / s2_post
     # capped at the pooled residual df of all genes (black-box: glmQLFTest's df.total)
     df_total = np.minimum(d0 + F, float(G * (n - p)))
-    pval = stats.f.sf(Fstat, 1, df_total)
+    dev_full = nb_deviance(C, mu, phi)
+
+    def f_test(j: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        keep = [i for i in range(p) if i != j]
+        X0 = X[:, keep]
+        _b0, mu0 = glm_fit(C, X0, off, phi, design_groups(X0))
+        Fstat = np.maximum(nb_deviance(C, mu0, phi) - dev_full, 0.0) / s2_post
+        pval = stats.f.sf(Fstat, 1, df_total)
+        padj = np.full(G, np.nan)
+        fin = np.isfinite(pval)
+        padj[fin] = stats.false_discovery_control(pval[fin], method="bh")
+        return Fstat, pval, padj
+
+    Fstat, pval, padj = f_test(coef)
     yp, offp = add_prior_count(C, lib, 0.125)
     bs, _ = glm_fit(yp, X, offp, phi, groups)
-    padj = np.full(G, np.nan)
-    fin = np.isfinite(pval)
-    padj[fin] = stats.false_discovery_control(pval[fin], method="bh")
+    more = {}
+    for j in dict.fromkeys(int(a) % p for a in also):
+        if j != coef:
+            Fj, pj, qj = f_test(j)
+            more[j] = QLTest(logFC=bs[j] / math.log(2.0), F=Fj, pvalue=pj, padj=qj)
     return QLResult(logFC=bs[coef] / math.log(2.0), F=Fstat, pvalue=pval, padj=padj, AveLogCPM=alc,
                     dispersion=psi, average_ql_dispersion=avg, df_prior=d0, s2_prior=s2_prior, s2_post=s2_post,
-                    df_resid=F, deviance_adj=D, norm_factors=nf, fitted=mu, coefficients=beta)
+                    df_resid=F, deviance_adj=D, norm_factors=nf, fitted=mu, coefficients=beta, also=more)
 
 
 # ---------------------------------------------------------------------------

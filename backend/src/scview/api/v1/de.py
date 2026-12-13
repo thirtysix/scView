@@ -178,6 +178,9 @@ class DETrendRequest(BaseModel):
     numeric_covariates: list[str] | None = Field(default=None, max_length=4)
     donor_key: str | None = None
     genes: list[str] | None = Field(default=None, max_length=50)
+    # "linear+quadratic": test a bend too (the quadratic term, same fit); the linear results
+    # do not change. As composition's ``trend``.
+    trend: Literal["linear", "linear+quadratic"] = "linear"
 
     _within = field_validator("within_value", mode="before")(lambda v: _within_input(v))
 
@@ -208,6 +211,19 @@ class DEGene(BaseModel):
     # activity is scored on it, GSEA ranks a cell-level result by it (p-values
     # saturate at 0 for strong genes).
     stat: float | None = None
+
+
+class DEBendGene(BaseModel):
+    """A gene's bend over ordered levels (``/de/trend`` with trend="linear+quadratic"): how far
+    the quadratic part of the fit puts the middle of the range above the straight line joining
+    the end levels, in log2 (+ = a peak, - = a dip; core/trend.py ``bend_unit``), its statistic
+    (same sign: moderated t, or signed sqrt F for edgeR QL), p and BH FDR over the bend tests."""
+
+    gene: str
+    bend: float
+    stat: float | None = None
+    pval: float
+    pval_adj: float
 
 
 class TranscriptomeSize(BaseModel):
@@ -349,8 +365,11 @@ class DEResponse(BaseModel):
     asked_genes: list[dict] | None = None
     # ``/de/trend``: a linear trend over ordered levels (core/pseudobulk.py pseudobulk_trend):
     # {"levels", "scores", "n_samples", "n_cells" (per level, in order), "paired", "effect"}.
-    # The genes' logfoldchange is then the log2 change per level step.
+    # The genes' logfoldchange is then the log2 change per level step. With a bend tested,
+    # also "test" ("linear+quadratic"), "bend_effect" and "n_bend_peak" / "n_bend_dip" (bend
+    # FDR < 0.05), and ``bend`` holds each tested gene's bend, in the order of ``genes``.
     trend: dict | None = None
+    bend: list[DEBendGene] | None = None
 
     @model_validator(mode="after")
     def _flag_sex_linked(self):
@@ -1386,8 +1405,9 @@ async def differential_expression_trend(
         raise HTTPException(status_code=400, detail=str(exc))
 
     large = bool(getattr(adaptor, "is_large", False))
+    with_bend = body.trend == "linear+quadratic"
     args = dict(scores=body.scores, donor_key=key, method=body.pb_method,
-                numeric_covariates=body.numeric_covariates, genes=body.genes)
+                numeric_covariates=body.numeric_covariates, genes=body.genes, bend=with_bend)
 
     def _run():
         if large or _streamed_counts(adata) is not None:
@@ -1412,6 +1432,11 @@ async def differential_expression_trend(
 
     genes = [DEGene(gene=g, logfoldchange=lf, pval=p, pval_adj=pa, stat=res.stats.get(g))
              for g, lf, p, pa in res.genes]
+    bends = None
+    if res.bend is not None:
+        bends = [DEBendGene(gene=g.gene, bend=b[0], stat=b[1] if np.isfinite(b[1]) else None, pval=b[2],
+                            pval_adj=b[3])
+                 for g in genes if (b := res.bend.get(g.gene)) is not None]
     sides = {lv: m for lv, m in zip(body.levels, masks)}
     warnings: list[str] = []
     rep = repeated_donors(obs, key, masks, body.donor_key, exclude=scoped, covariates=res.covariates,
@@ -1454,17 +1479,22 @@ async def differential_expression_trend(
         "within_value": body.within_value if scope else None, "replicate_key": key,
         "n_a": int(keep.sum()), "n_b": 0, "pb_method": res.method, "ruv_k": 0, "design": res.design,
         **({"covariates": res.covariates} if res.covariates else {}),
+        **({"trend": body.trend} if with_bend else {}),
     }
+    bend_counts = {}
+    if bends is not None:
+        sig = [b for b in bends if b.pval_adj < 0.05]
+        bend_counts = {"n_bend_peak": sum(b.bend > 0 for b in sig), "n_bend_dip": sum(b.bend < 0 for b in sig)}
     label = de_results.describe({**comparison, "method": "pseudobulk"})
     params = {**comparison, "method": "pseudobulk", "pb_label": label,
               "n_sig": int(sum(1 for g in res.genes if g[3] < 0.05)), "n_tested": res.n_genes_tested,
-              "n_samples": res.n_samples}
+              "n_samples": res.n_samples, **bend_counts}
     pseudobulk.remember(adaptor, params)
     result_id = de_results.remember(dataset_id, genes, method="pseudobulk",
                                     comparison={**comparison, "n_sig": params["n_sig"],
                                                 "n_tested": res.n_genes_tested, "pb_label": label,
-                                                "n_samples": res.n_samples},
-                                    adaptor=adaptor)
+                                                "n_samples": res.n_samples, **bend_counts},
+                                    adaptor=adaptor, bend=bends)
     within = f" ({body.within_text()})" if body.within_column else ""
     return DEResponse(
         n_selected=int(keep.sum()), n_rest=0,
@@ -1481,8 +1511,14 @@ async def differential_expression_trend(
         asked_genes=res.asked_genes if body.genes else None,
         trend={"levels": res.levels, "scores": res.scores, "n_samples": res.n_samples,
                "n_cells": res.n_cells, "n_donors": people, "paired": res.paired,
-               "effect": "log2 change per level step" if res.scores is None else "log2 change per unit of score"},
+               "effect": "log2 change per level step" if res.scores is None else "log2 change per unit of score",
+               **({"test": body.trend, "bend_effect": BEND_EFFECT, **bend_counts} if with_bend else {})},
+        bend=bends,
     )
+
+
+BEND_EFFECT = ("log2 height of the middle of the range over the straight line joining the first and last "
+               "levels (+ = a peak, or a rise that levels off; - = a dip, or a fall that levels off)")
 
 
 # --- Overlap of several kept DE results (an UpSet plot; core/de_overlap.py) ---

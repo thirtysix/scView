@@ -118,4 +118,43 @@ describe("DETrendPanel", () => {
     expect(screen.queryByTestId("de-trend-result")).toBeNull();
     expect(computeDETrend).toHaveBeenCalledTimes(1);
   });
+
+  it("tests a bend when asked: peak and dip counts, Bend columns, a gene past the bend test alone", async () => {
+    const withBend: DEResponse = {
+      ...RESULT,
+      genes: [...RESULT.genes, { gene: "PEAK1", logfoldchange: 0.02, pval: 0.8, pval_adj: 0.9 }],
+      bend: [
+        { gene: "UP1", bend: 0.1, stat: 0.5, pval: 0.6, pval_adj: 0.7 },
+        { gene: "DOWN1", bend: -0.2, stat: -1, pval: 0.3, pval_adj: 0.5 },
+        { gene: "FLAT", bend: 0.05, stat: 0.1, pval: 0.9, pval_adj: 0.95 },
+        { gene: "PEAK1", bend: 1.2, stat: 6, pval: 1e-7, pval_adj: 1e-5 },
+      ],
+      trend: { ...RESULT.trend!, test: "linear+quadratic", n_bend_peak: 1, n_bend_dip: 0 },
+    };
+    const t = trendRows(withBend);
+    expect([t.rising, t.falling, t.peak, t.dip]).toEqual([1, 1, 1, 0]);
+    expect(t.rows.map((g) => g.gene)).toEqual(["PEAK1", "UP1", "DOWN1"]);
+    computeDETrend.mockResolvedValue(withBend);
+    render(<DETrendPanel {...props} values={["low", "mid", "high"]} />);
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Compute trend" }));
+    await waitFor(() =>
+      expect(computeDETrend).toHaveBeenCalledWith("d1", expect.objectContaining({ trend: "linear+quadratic" })),
+    );
+    expect(await screen.findByText(/1 genes peak and 0 dip along the levels/)).toBeInTheDocument();
+    expect(screen.getByText("Bend FDR")).toBeInTheDocument();
+    expect(screen.getByText("PEAK1")).toBeInTheDocument();
+    expect(screen.getByText("1.200")).toBeInTheDocument();
+    // unticking hides the result until Compute trend runs again
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.queryByTestId("de-trend-result")).toBeNull();
+  });
+
+  it("sends no trend field and shows no Bend columns without the bend", async () => {
+    render(<DETrendPanel {...props} values={["low", "mid", "high"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compute trend" }));
+    expect(await screen.findByTestId("de-trend-result")).toBeInTheDocument();
+    expect(computeDETrend.mock.calls[0]![1]).not.toHaveProperty("trend");
+    expect(screen.queryByText("Bend FDR")).toBeNull();
+  });
 });
