@@ -1831,15 +1831,26 @@ async def composition_test(
     covariates: Annotated[list[str] | None, Field(max_length=4, description=(
         "Per-sample obs columns in the design before the condition (sex, batch; the animal column "
         "blocks on the animal when the condition varies within it, e.g. depot)."))] = None,
+    trend: Annotated[Literal["linear", "linear+quadratic"] | None, Field(description=(
+        "Ordered conditions (healthy < mild < severe): test each cell type's linear trend over "
+        "`conditions` IN THE ORDER GIVEN (R contr.poly coding; the first is the start), instead of "
+        "an F across them; linear+quadratic also tests a rise-then-fall. Each row then has "
+        "ratio_per_step (odds ratio per level step, logit) and points_per_step (change in mean "
+        "share, percentage points per step)."))] = None,
+    scores: Annotated[list[float] | None, Field(description=(
+        "With trend: one increasing number per level placing the levels (default 1, 2, 3 ...: "
+        "equal steps); effects are then per unit of score."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Do cell types make up different shares of the cells between conditions, with donors as
-    replicates (propeller-style: per-sample proportions, limma moderated t/F, BH FDR). Returns
-    the stored result_id; `comparison` names the conditions, subset and samples left out."""
+    replicates (propeller-style: per-sample proportions, limma moderated t/F, BH FDR), or a
+    trend over ordered conditions (`trend`). Returns the stored result_id; `comparison` names
+    the conditions, subset and samples left out."""
     body = {"condition_key": condition_key, "group_key": group_key, "sample_key": sample_key,
             "conditions": conditions, "reference": reference, "transform": transform, "paired": paired,
             "exclude_samples": exclude_samples, "within_column": within_column,
-            "within_value": within_value, "donor_key": donor_key, "covariates": covariates}
+            "within_value": within_value, "donor_key": donor_key, "covariates": covariates,
+            "trend": trend, "scores": scores}
     d = await _post(f"{_ds(dataset_id)}/composition/test", body)
     groups = [_flat(g) for g in d.pop("groups", []) or []]
     d.pop("samples", None)  # per-sample shares: in get_result's table
