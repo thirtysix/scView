@@ -467,8 +467,10 @@ def _gate_file(adata: ad.AnnData, gate: threading.RLock) -> None:
 
 
 # How long an in-place save waits for the other requests reading a backed dataset to end
-# before it saves by copying the file instead (``AnnDataAdaptor.closed_for_write``).
-IN_PLACE_WAIT_SECONDS = 10.0
+# before it saves by copying the file instead (``AnnDataAdaptor.closed_for_write``). Short:
+# the atlas's reads beside an edit take under 0.6 s, and a long one (a 37 s gene filter) is
+# not shortened by waiting, which only adds to the copy (10 s: 30-32 s per edit, Roihu).
+IN_PLACE_WAIT_SECONDS = 2.0
 
 
 # Adaptors still holding a backed object they no longer serve, its file open for the
