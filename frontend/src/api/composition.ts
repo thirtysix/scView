@@ -24,6 +24,11 @@ export interface CompositionRequest {
   donor_key?: string;
   /** Per-sample columns in the design before the condition (sex, batch, the animal). */
   covariates?: string[];
+  /** Ordered conditions: each group's linear trend over `conditions` in the order given
+   *  (the first as the start; leave `reference` out); "linear+quadratic" also tests a bend. */
+  trend?: "linear" | "linear+quadratic";
+  /** With a trend: one increasing number per condition (default 1, 2, 3 ...). */
+  scores?: number[];
 }
 
 export interface CompositionGroup {
@@ -41,6 +46,14 @@ export interface CompositionGroup {
   df_prior: number | null;
   /** Wilcoxon signed-rank + paired t on the raw shares (%) of the donors in both conditions; null unless paired with two. */
   paired_test: PairedTest | null;
+  /** Trend only (absent otherwise and from older servers): the odds ratio per level step
+   *  (logit; null on arcsin), the slope of the level means in percentage points per step,
+   *  and the quadratic term's t, p and FDR when asked. */
+  ratio_per_step?: number | null;
+  points_per_step?: number | null;
+  quad_stat?: number | null;
+  quad_pval?: number | null;
+  quad_fdr?: number | null;
 }
 
 export interface CompositionSample {
@@ -65,7 +78,7 @@ export interface CompositionResult {
   n_outliers: number;
   tested: boolean;
   design: "paired" | "unpaired" | null;
-  test: "moderated t" | "moderated F" | null;
+  test: "moderated t" | "moderated F" | "moderated t (linear trend)" | null;
   df_residual: number | null;
   /** Empirical-Bayes prior df (robust: the non-outliers'); null when tested means infinite. */
   df_prior: number | null;
@@ -94,6 +107,10 @@ export interface CompositionResult {
   covariate_notes?: string[];
   /** The stored result's id (Results). */
   result_id?: string | null;
+  /** Set for a trend over ordered conditions (absent from older servers). */
+  trend?: "linear" | "linear+quadratic" | null;
+  scores?: number[] | null;
+  n_significant_quadratic?: number | null;
 }
 
 /**

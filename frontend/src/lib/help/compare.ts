@@ -8,4 +8,16 @@ export const COMPARE_HELP: Record<string, string> = {
     "Neighbours per cell of the graph Milo builds its neighbourhoods on. Dataset's uses the dataset's own graph. A number builds a graph just for this run, so the dataset is not changed. A larger k makes bigger neighbourhoods: more cells per sample, more power, less detail. Milo's papers use 20 to 30.",
   "milo.graphPcs":
     "How many principal components that graph is built on. All uses every component the dataset's graph used. Fewer keeps the main structure and drops noise; set it to match a paper (for example 30).",
+  "trend.order":
+    "The levels in order, the first as the start: Healthy < Mild < Severe. The test asks whether a value rises or falls steadily along this order, with the donors as replicates. It starts from the column's saved order; use the arrows to change it here.",
+  "composition.order":
+    "Unordered compares the conditions as separate groups. Ordered (trend) treats them as steps on one scale, such as disease severity or dose, and tests each group for a steady rise or fall across them: one test, more power than comparing the levels in pairs.",
+  "composition.per-step":
+    "How much the share changes from one level to the next along the fitted line: the odds of a cell being of this type multiply by the first number each step, and the mean share moves by the second, in percentage points.",
+  "composition.quadratic":
+    "Also tests a bend: a share that rises and then falls (or the reverse) across the levels. Its FDR is shown beside the trend's.",
+  "de.order":
+    "Two groups compares A with B. Ordered (trend) tests, on donor pseudobulk, which genes rise or fall steadily across three or more levels of the column, such as disease severity or dose.",
+  "de.per-step":
+    "The log2 change in expression from one level to the next along the fitted line; 1 means a doubling per step. With scores, the change per unit of score.",
 };

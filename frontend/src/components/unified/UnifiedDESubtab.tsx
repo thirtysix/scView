@@ -24,6 +24,7 @@ import { DEMethodsAgreement } from "@/components/unified/DEMethodsAgreement";
 import { DeCompositionNote } from "@/components/unified/DeCompositionNote";
 import { DeOverlap } from "@/components/unified/DeOverlap";
 import { DEAudit } from "@/components/unified/DEAudit";
+import { DETrendPanel } from "@/components/unified/DETrendPanel";
 import { NumericReadings } from "@/components/unified/NumericReadings";
 import { PseudobulkDiagnostics, PseudobulkModelRows } from "@/components/unified/PseudobulkDiagnostics";
 import { describePbModel, pbMethodLabel } from "@/lib/pseudobulk";
@@ -125,6 +126,8 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
   const [methodsError, setMethodsError] = useState<string | null>(null);
   // The composition check's label column ("" = the active clustering); not a DE setting.
   const [compositionBy, setCompositionBy] = useState("");
+  // Between groups: two groups, or a trend over ordered levels (DETrendPanel, pseudobulk).
+  const [ordered, setOrdered] = useState(false);
 
   // The settings live in a store (they survive a tab switch; a session restores them).
   const mode = useDESettingsStore((s) => s.mode);
@@ -460,6 +463,34 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="w-12 font-medium text-slate-500">
+                  <Help id="de.order">Levels</Help>
+                </span>
+                <div className="flex min-w-0 flex-1 rounded border border-slate-300 bg-white p-0.5">
+                  {(
+                    [
+                      [false, "Two groups"],
+                      [true, "Ordered (trend)"],
+                    ] as const
+                  ).map(([o, label]) => (
+                    <button
+                      key={label}
+                      onClick={() => {
+                        setOrdered(o);
+                        setResult(null);
+                        setMethods(null);
+                      }}
+                      className={`flex-1 truncate rounded px-1.5 py-0.5 transition ${
+                        ordered === o ? "bg-slate-200 font-medium text-slate-800" : "text-slate-500 hover:text-slate-700"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {!ordered && (
+              <div className="flex items-center gap-1.5">
+                <span className="w-12 font-medium text-slate-500">
                   <Help id="de.groups">Groups</Help>
                 </span>
                 <select value={groupA} onChange={(e) => setGroupA(e.target.value)} className={selectCls}>
@@ -485,6 +516,7 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                   ))}
                 </select>
               </div>
+              )}
               <div className="flex items-center gap-1.5">
                 <span className="w-12 font-medium text-slate-500">
                   <Help id="de.within">Within</Help>
@@ -518,6 +550,7 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                   </select>
                 )}
               </div>
+              {!ordered && (
               <div className="flex items-center gap-1.5">
                 <span className="w-12 font-medium text-slate-500">
                   <Help id="de.test">Test</Help>
@@ -541,9 +574,10 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                   ))}
                 </div>
               </div>
-              {test !== "pseudobulk" && methodRow}
-              {test !== "pseudobulk" && minPctRow}
-              {test === "pseudobulk" && (
+              )}
+              {!ordered && test !== "pseudobulk" && methodRow}
+              {!ordered && test !== "pseudobulk" && minPctRow}
+              {(ordered || test === "pseudobulk") && (
                 <>
                   <div className="flex items-center gap-1.5">
                     <span className="w-12 font-medium text-slate-500">
@@ -562,12 +596,14 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                       ))}
                     </select>
                   </div>
-                  <PseudobulkModelRows
-                    pbMethod={pbMethod}
-                    ruvK={ruvK}
-                    onChange={update}
-                    selectCls={selectCls}
-                  />
+                  {!ordered && (
+                    <PseudobulkModelRows
+                      pbMethod={pbMethod}
+                      ruvK={ruvK}
+                      onChange={update}
+                      selectCls={selectCls}
+                    />
+                  )}
                   {covariateCols.length > 0 && (
                     <div className="flex items-start gap-1.5" data-testid="pb-covariates">
                       <span className="w-12 flex-shrink-0 pt-0.5 font-medium text-slate-500">
@@ -596,16 +632,34 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                       </div>
                     </div>
                   )}
-                  <p className="text-[10px] leading-snug text-slate-500">
-                    Sums each donor&apos;s raw counts per group and tests donors, not cells, with{" "}
-                    {pbMethodLabel(pbMethod)}, so p-values allow for donor-to-donor variation. Needs raw
-                    counts and at least 2 donors per group with 10+ cells each.
-                  </p>
-                  {result?.method === "pseudobulk" && (
+                  {!ordered && (
+                    <p className="text-[10px] leading-snug text-slate-500">
+                      Sums each donor&apos;s raw counts per group and tests donors, not cells, with{" "}
+                      {pbMethodLabel(pbMethod)}, so p-values allow for donor-to-donor variation. Needs raw
+                      counts and at least 2 donors per group with 10+ cells each.
+                    </p>
+                  )}
+                  {!ordered && result?.method === "pseudobulk" && (
                     <PseudobulkDiagnostics hetero={result.heteroscedasticity} ruv={result.ruv} />
                   )}
                 </>
               )}
+              {ordered && datasetId && (
+                <DETrendPanel
+                  datasetId={datasetId}
+                  datasetName={dataset?.name}
+                  column={splitBy}
+                  values={splitValues}
+                  withinCol={withinCol}
+                  withinVal={withinVal}
+                  replicateKey={replicateKey}
+                  covariates={usedCovariates}
+                  selectCls={selectCls}
+                  onGeneClick={onGeneClick}
+                  onScoreGeneSet={onScoreGeneSet}
+                />
+              )}
+              {!ordered && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500">
                   Up = higher in <span className="font-semibold text-slate-700">{groupA}</span>
@@ -625,6 +679,7 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
                   Compute DE
                 </button>
               </div>
+              )}
             </>
           )}
         </div>
@@ -660,7 +715,7 @@ export function UnifiedDESubtab({ onGeneClick, onScoreGeneSet }: Props) {
       )}
 
       {/* Each side's cluster/state mix, before the DE is run */}
-      {mode === "groups" && splitCols.length > 0 && (
+      {mode === "groups" && !ordered && splitCols.length > 0 && (
         <DeCompositionNote
           datasetId={datasetId}
           params={{
