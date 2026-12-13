@@ -17,6 +17,14 @@ named genes detected in >= 10% of cells. A list that does not beat ``NULL_QUANTI
 flagged; a list with fewer than ``MIN_NAMED`` named genes is not judged. Every list with a named
 gene also gets its best database type (``best``), judged or not.
 
+Lists of ``MIN_NAMED_WEAK`` to ``MIN_NAMED`` - 1 named genes get the same bar (``short_cut``) for the weak
+match only (v1.01, ``weak_match``), never for ``flagged`` (the AI's note and the benchmarks keep 10). QA
+round 13 (B cells of a COVID PBMC atlas, PanglaoDB alone): the marker-score annotator called a B-cell clone
+"T memory cells" on LEF1 + TRAC, 9 named genes, best p 1e-2.25 against a 1e-3.25 bar for random lists of 9,
+with no qualifier because 9 was too few to judge. Of the 17 labels of that run 5 rested on fewer than 10
+named genes; the bar marks 2 of them (that one, and "B cells memory" on 70% naive B cells) and none of
+Kang's (research/v101/honesty).
+
 Sweep (research/batch42/random-markers/, 2026-11-10): T4 shuffled lists 15/15 flagged; 0 of ~270
 clean groups (T4 backgrounds, author and Leiden clusters of 6 datasets, doublets, low quality).
 """
@@ -35,6 +43,7 @@ logger = logging.getLogger(__name__)
 N_NULL = 500
 NULL_QUANTILE = 0.90
 MIN_NAMED = 10
+MIN_NAMED_WEAK = 2  # the weak match judges lists down to this many named genes (``short_cut``)
 POOL_MIN_DETECTED = 0.10
 SEED = 0
 NOTE = "markers do not beat 9 of 10 random gene lists of the same size against the marker databases"
@@ -54,8 +63,9 @@ class RandomCheck:
     too_few_named: list[str] = field(default_factory=list)
     skipped: str | None = None  # why nothing was checked
     best: dict[str, str] = field(default_factory=dict)  # group -> best database type (any named gene)
-    # group -> {named, best_type, best_log10p, null_cut (judged lists only)}: every list with a named
-    # gene, flagged or not (core/cluster_evidence.py says it in words)
+    # group -> {named, best_type, best_log10p, null_cut (judged lists only), short_cut (lists of
+    # MIN_NAMED_WEAK to MIN_NAMED - 1 named genes)}: every list with a named gene, flagged or not
+    # (core/cluster_evidence.py says it in words)
     scores: dict[str, dict] = field(default_factory=dict)
     # the dataset's tissue when it restricted the types ({organs, from}); None: every type
     tissue: dict | None = None
@@ -165,35 +175,46 @@ def check(adata, marker_map: dict[str, list[str]], db=None, tissue: str = "") ->
         out.best = {g: idx.types[b] for g, b in zip(named, b_all)}
         out.scores = {g: {"named": len(queries[g]), "best_type": idx.types[b], "best_log10p": round(float(sc), 2)}
                       for g, sc, b in zip(named, s_all, b_all)}
-    if not judged:
-        return out
-    groups = list(judged)
-    s, best = idx.best(_rows([judged[g] for g in groups], idx.U))
     rng = np.random.default_rng(SEED)
     cut: dict[int, float] = {}
-    for g, score, b in zip(groups, s, best):
-        n = len(judged[g])
-        if n > len(pool):
-            continue
+
+    def bar(n: int) -> float:
         if n not in cut:
             draws = [list(rng.choice(pool, n, replace=False)) for _ in range(N_NULL)]
             cut[n] = float(np.quantile(idx.best(_rows(draws, idx.U))[0], NULL_QUANTILE))
-        out.checked += 1
-        out.scores[g]["null_cut"] = round(cut[n], 2)
-        if score <= cut[n]:
-            out.flagged[g] = {"named": n, "best_type": idx.types[b], "best_log10p": round(float(score), 2),
-                              "null_cut": round(cut[n], 2)}
+        return cut[n]
+
+    if judged:
+        groups = list(judged)
+        s, best = idx.best(_rows([judged[g] for g in groups], idx.U))
+        for g, score, b in zip(groups, s, best):
+            n = len(judged[g])
+            if n > len(pool):
+                continue
+            out.checked += 1
+            out.scores[g]["null_cut"] = round(bar(n), 2)
+            if score <= cut[n]:
+                out.flagged[g] = {"named": n, "best_type": idx.types[b], "best_log10p": round(float(score), 2),
+                                  "null_cut": round(cut[n], 2)}
+    # Short lists after the judged ones, so the judged lists' random draws are the ones they always had
+    for g in out.too_few_named:
+        n = len(queries[g])
+        if MIN_NAMED_WEAK <= n <= len(pool):
+            out.scores[g]["short_cut"] = round(bar(n), 2)
     return out
 
 
 def weak_match(check: RandomCheck | None, group: str) -> dict | None:
-    """The evidence when ``group``'s list was judged and its best match is weak: it does not beat 9 of
-    10 random lists (``random`` True), or beats them by less than ``CLEAR_MARGIN``. None otherwise,
-    and for lists with too few named genes to judge."""
+    """The evidence when ``group``'s best match is weak: it does not beat 9 of 10 random lists
+    (``random`` True), or beats them by less than ``CLEAR_MARGIN``. Lists of ``MIN_NAMED_WEAK`` named
+    genes up are judged here (``short`` True below ``MIN_NAMED``; ``null_cut`` is then their
+    ``short_cut``). None otherwise, and for lists with fewer named genes."""
     sc = (check.scores.get(str(group)) if check is not None else None) or {}
-    if sc.get("null_cut") is None:
+    short = sc.get("null_cut") is None
+    cut = sc.get("short_cut") if short else sc["null_cut"]
+    if cut is None:
         return None
-    flagged = str(group) in check.flagged
-    if not flagged and sc["best_log10p"] - sc["null_cut"] >= CLEAR_MARGIN:
+    below = str(group) in check.flagged or (short and sc["best_log10p"] <= cut)
+    if not below and sc["best_log10p"] - cut >= CLEAR_MARGIN:
         return None
-    return {**sc, "random": flagged}
+    return {**sc, "null_cut": cut, "random": below, "short": short}

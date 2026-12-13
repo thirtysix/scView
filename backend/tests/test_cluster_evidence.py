@@ -378,6 +378,26 @@ def test_a_match_just_past_the_random_bar_is_called_weak():
     assert not clear.fired and clear.text.endswith("(1 in 10 reach 1e-2.5).")
 
 
+def test_a_short_marker_list_is_held_to_the_random_bar():
+    """QA round 13: "T memory cells" from 9 database genes on a B-cell clone; the line said only "too few to
+    compare with random genes", so the label read as unquestioned."""
+    check = MR.RandomCheck(sources=["PanglaoDB"], scores={
+        "5": {"named": 9, "best_type": "T memory cells", "best_log10p": 2.25, "short_cut": 3.25},
+        "9": {"named": 7, "best_type": "B cells memory", "best_log10p": 3.61, "short_cut": 3.31},
+        "4": {"named": 2, "best_type": "B cells", "best_log10p": 3.23, "short_cut": 1.96},
+        "1": {"named": 1, "best_type": "B cells", "best_log10p": 2.0}})
+    tmem = CE.markers_line("5", check, True)
+    assert tmem.fired and tmem.text == (
+        "Only 9 of its markers are in PanglaoDB, and they do not beat 9 of 10 random lists of 9 database genes: "
+        "best p 1e-2.2 (T memory cells), while 1 in 10 random lists reach 1e-3.2. A label from them is a guess.")
+    bmem = CE.markers_line("9", check, True)
+    assert bmem.fired and bmem.text.endswith("(1 in 10 reach 1e-3.3), but by less than 10-fold: a weak match.")
+    b = CE.markers_line("4", check, True)
+    assert not b.fired and b.text == ("Only 2 of its markers are in PanglaoDB; their best match, B cells at p "
+                                      "1e-3.2, beats 9 of 10 random lists of 2 database genes (1 in 10 reach 1e-2.0).")
+    assert CE.markers_line("1", check, True).text.endswith("too few to compare with random genes (that needs 2).")
+
+
 def test_marker_lines_name_the_one_database_and_the_report_names_the_unused(markers, monkeypatch):
     """QA round 13 (bug 12): only PanglaoDB answered on the node, and the evidence said "the marker
     databases" and nothing about the three it did not use."""

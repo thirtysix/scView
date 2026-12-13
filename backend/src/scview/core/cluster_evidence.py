@@ -157,9 +157,22 @@ def markers_line(group: str, check: marker_randomness.RandomCheck | None, has_li
     best, kind, n = sc["best_log10p"], sc["best_type"], sc["named"]
     cut = sc.get("null_cut")
     if cut is None:
-        return Line(kind="markers", text=(
-            f"Only {n} of its markers are in {where} (best match {kind}, p {p_text(best)}): too few "
-            f"to compare with random genes (that needs {marker_randomness.MIN_NAMED})."))
+        short = sc.get("short_cut")
+        if short is None:
+            return Line(kind="markers", text=(
+                f"Only {n} of its markers are in {where} (best match {kind}, p {p_text(best)}): too few "
+                f"to compare with random genes (that needs {marker_randomness.MIN_NAMED_WEAK})."))
+        # 2-9 database genes (v1.01): the weak-match bar only; a label on such a list was named with no doubt
+        weak = marker_randomness.weak_match(check, group)
+        head = f"Only {n} of its markers are in {where}"
+        if weak and weak["random"]:
+            return Line(kind="markers", fired=True, text=(
+                f"{head}, and they do not beat 9 of 10 random lists of {n} database genes: best p {p_text(best)} "
+                f"({kind}), while 1 in 10 random lists reach {p_text(short)}. A label from them is a guess."))
+        return Line(kind="markers", fired=weak is not None, text=(
+            f"{head}; their best match, {kind} at p {p_text(best)}, beats 9 of 10 random lists of {n} database "
+            f"genes (1 in 10 reach {p_text(short)})"
+            + (", but by less than 10-fold: a weak match." if weak else ".")))
     # The bar is the 90th percentile of random lists: "beats 9 of 10", never "better than random".
     if group in check.flagged:
         return Line(kind="markers", fired=True, text=(
