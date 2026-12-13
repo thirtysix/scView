@@ -2199,6 +2199,7 @@ CHECK_QC_NOTES = "QC notes for the model"
 CHECK_DAMAGED = "damaged-cluster check"
 CHECK_RANDOM = "random-marker check"
 CHECK_QUALIFIERS = "label qualifiers"
+CHECK_ABSENT = "absent-marker check"
 
 
 def check_skipped(what: str, exc: BaseException | str) -> None:
@@ -2715,7 +2716,9 @@ def weak_match_text(weak: dict[str, dict], target: str) -> str:
 
 
 def _label_notes(fit: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """{cluster: note} for ``label_qualifiers.apply`` from what the annotator recorded."""
+    """{cluster: note} for ``label_qualifiers.apply`` from what the annotator recorded. A cluster with
+    two notes (a weak match and an absent marker) gets both, joined: "weak marker match; absent marker
+    MS4A1 detected"."""
     from scview.core.label_qualifiers import type_words
 
     fit = fit or {}
@@ -2725,7 +2728,72 @@ def _label_notes(fit: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     notes.update({str(g): {"note": f"{type_words(w.get('best_type', ''))} markers", "kind": "immature_markers",
                            "label": w.get("label"), "evidence": w.get("evidence")}
                   for g, w in (fit.get(IMMATURE_MARKERS) or {}).items() if isinstance(w, dict)})
+    for g, w in (fit.get(ABSENT_MARKER) or {}).items():
+        if not isinstance(w, dict) or not w.get("note"):
+            continue
+        n = notes.get(str(g))
+        absent = {k: w[k] for k in ("types", "genes", "shares", "evidence", "table_version") if k in w}
+        if n is not None and n.get("label") in (None, w.get("label")):
+            notes[str(g)] = {**n, "note": f"{n['note']}; {w['note']}", "kind": f"{n.get('kind')}+{ABSENT_KIND}",
+                             "absent": absent}
+        else:
+            notes[str(g)] = {"note": w["note"], "kind": ABSENT_KIND, "label": w.get("label"),
+                             "evidence": w.get("evidence"), "absent": absent}
     return notes
+
+
+# The annotation step's record of labelled clusters in which a gene their type lacks is detected in most cells
+# ({cluster: {label, types, genes, shares, note, evidence}}, v1.02; ``core/absent_markers.py``, its table
+# ``absent_markers.json``). QA round 13: "Plasma cells" on switched-memory and naive B cells (MS4A1 in 97% of
+# the cluster), a call no marker-database signal could tell apart. Their label gets the note in <target>_qualified;
+# any annotator (marker score, CellTypist, AI) on cluster-level labels.
+ABSENT_MARKER = "annotation_absent_marker"
+ABSENT_KIND = "absent_marker"
+
+
+def _absent_markers(adata: ad.AnnData, groupby: str, target: str) -> dict[str, dict[str, Any]]:
+    """{cluster: record} for the clusters whose label an absent marker contradicts (cluster-level labels
+    only). Reads a few genes: from the gene store in a large run, else ``.raw`` / X / counts. Best effort:
+    a check that fails is named in the result and qualifies nothing."""
+    from scview.core import absent_markers, label_qualifiers
+    from scview.core.marker_db import _species
+
+    try:
+        labels = label_qualifiers.cluster_labels(adata, groupby, target)
+        if not labels:
+            return {}
+        backend = _LARGE.get()
+        if backend is not None:  # X on disk: the gene store's columns (log-normalised)
+            def read(genes):
+                return backend.gene_columns(genes).toarray()
+            names = adata.var_names
+        else:
+            got = absent_markers.adata_reader(adata)
+            if got is None:
+                return {}
+            read, names = got
+        found = absent_markers.check(labels, adata.obs[groupby].astype(str).to_numpy(), read, names,
+                                     _species(adata, None)[0], absent_markers.ontology_on_disk())
+    except Exception as exc:  # noqa: BLE001 - a note only
+        logger.warning("Absent-marker check skipped: %s", exc, exc_info=True)
+        check_skipped(CHECK_ABSENT, exc)
+        return {}
+    return {g: {"label": e["label"], "types": e["types"], "genes": absent_markers.detected_genes(e),
+                "shares": {x["gene"]: x["share"] for x in e["genes"] if x["detected"]},
+                "note": absent_markers.note(e), "evidence": absent_markers.evidence(e),
+                "table_version": absent_markers.version()}
+            for g, e in absent_markers.contradicted(found).items()}
+
+
+def absent_marker_text(found: dict[str, dict], target: str) -> str:
+    """The run result's caution for labels an absent marker contradicts."""
+    from scview.core.absent_markers import MIN_SHARE
+
+    shown = [f"{g} ({(w or {}).get('label', '?')}: {(w or {}).get('evidence', '')})" for g, w in list(found.items())[:5]]
+    return (f"Absent marker detected for cluster{'s' if len(found) > 1 else ''} {'; '.join(shown)}"
+            f"{'; ...' if len(found) > 5 else ''}. A gene the named type lacks is in at least "
+            f"{round(100 * MIN_SHARE)}% of the cluster's cells, so the cluster may be another type or a mixture; "
+            f"{target}_qualified marks it '(absent marker ... detected)'.")
 
 
 def _marker_set_mapping(adata: ad.AnnData, groupby: str) -> dict[str, str]:
@@ -2805,6 +2873,9 @@ def _annotate(adata: ad.AnnData, params: PipelineParams, method: str, fell_back:
     # Marker genes for the new column, so enrichment and the marker plots can use it
     # straight away. The default rank_genes_groups stays on the clustering.
     _markers_for_column(adata, target)
+    # A gene the labelled type lacks, in most of the cluster's cells (core/absent_markers.py, v1.02)
+    if groupby and (absent := _absent_markers(adata, groupby, target)):
+        fit = {**(fit or {}), ABSENT_MARKER: absent}
     # A shared or mixture label gets the genes that set its cluster apart, in
     # <target>_qualified beside it (core/label_qualifiers.py).
     from scview.core import label_qualifiers
@@ -2951,13 +3022,16 @@ def _note_caution(result: PipelineResult, step: str, ret: Any) -> None:
     """A step's recorded note the run's result shows beside it (``PipelineResult.cautions``)."""
     if isinstance(ret, dict) and (ret.get("annotation_fallback_note") or ret.get(CHECKS_SKIPPED)
                                   or ret.get(CNV_SUGGEST) or ret.get(MARKER_DB_UNUSED) or ret.get(WEAK_MATCH)
-                                  or ret.get(IMMATURE_MARKERS) or ret.get(LLM_DB_UNUSED)):
+                                  or ret.get(IMMATURE_MARKERS) or ret.get(LLM_DB_UNUSED)
+                                  or ret.get(ABSENT_MARKER)):
         parts = [str(ret["annotation_fallback_note"])] if ret.get("annotation_fallback_note") else []
         if ret.get(MARKER_DB_UNUSED):  # marker-score labels made without some of the databases
             parts.append(marker_db_unused_text(dict(ret[MARKER_DB_UNUSED]), list(ret.get("databases") or [])))
         if ret.get(WEAK_MATCH):  # marker-score labels on a weak marker match
             target = str(ret.get("annotation_target") or "cell_type")
             parts.append(weak_match_text(dict(ret[WEAK_MATCH]), target))
+        if ret.get(ABSENT_MARKER):  # labels whose type lacks a gene most of the cluster's cells have
+            parts.append(absent_marker_text(dict(ret[ABSENT_MARKER]), str(ret.get("annotation_target") or "cell_type")))
         if ret.get(IMMATURE_MARKERS):  # AI labels of a mature type on markers of a progenitor type
             parts.append(immature_text(dict(ret[IMMATURE_MARKERS]),
                                        str(ret.get("annotation_target") or "cell_type")))

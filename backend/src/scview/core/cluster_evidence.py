@@ -21,6 +21,8 @@ flags, ``pipeline.decide_clusters``) and this module only says why, never as a p
 - copy number (v0.92): the share of the cluster's cells in CNV-high clusters of the saved
   copy-number result (``cnv.high_groups``), when there is one; a mostly CNV-high cluster is never
   labelled by scView, and its one-donor line says tumour cells are private to a patient;
+- absent markers (v1.02): a label of the grouping (any annotation step's ``<target>_qualified`` record)
+  whose type lacks a gene most of the cluster's cells detect (``core/absent_markers.py``);
 - the decision: what the latest AI annotation of the grouping recorded, else what it would decide.
 
 Reads stored results only (markers, cluster QC, the databases and ontology on disk: never
@@ -76,7 +78,7 @@ _DAMAGE = ("low_quality", "high_mito")
 
 
 class Line(BaseModel):
-    kind: Literal["markers", "qc", "doublet", "content", "makeup", "cnv", "typing", "decision"]
+    kind: Literal["markers", "qc", "doublet", "content", "makeup", "cnv", "typing", "absent", "decision"]
     text: str
     fired: bool = False  # this is why a rule fired
 
@@ -437,6 +439,28 @@ def typing_line(shares: list[tuple[str, float]], nested: bool) -> Line | None:
 # The decision
 
 
+def absent_lines(adata, column: str) -> dict[str, list[Line]]:
+    """{group: lines} for the labels of ``column``'s groups that an absent marker contradicts, from every
+    annotation's qualifier record grouped by ``column`` (``label_qualifiers``: entries with ``absent``)."""
+    from scview.core import label_qualifiers
+
+    out: dict[str, list[Line]] = {}
+    for key in sorted(str(k) for k in adata.uns.keys()):
+        if not key.endswith(label_qualifiers.RECORD_SUFFIX):
+            continue
+        target = key[: -len(label_qualifiers.RECORD_SUFFIX)]
+        rec = label_qualifiers.read(adata, target)
+        if not rec or rec.get("groupby") != column or target not in adata.obs.columns:
+            continue
+        for g, e in (rec.get("clusters") or {}).items():
+            absent = e.get("absent") if isinstance(e, dict) else None
+            if isinstance(absent, dict) and absent.get("evidence"):
+                out.setdefault(str(g), []).append(Line(kind="absent", fired=True, text=(
+                    f"Labelled {e.get('label')} in '{target}', but {absent['evidence']}: its cells may be another "
+                    "type or a mixture.")))
+    return out
+
+
 def recorded_annotation(adata, column: str) -> dict | None:
     """The latest AI annotation step on ``column``: {target, mapping, record} (None: none, or the
     grouping's latest annotation was another method)."""
@@ -610,6 +634,11 @@ def build(adata, column: str, report: cluster_qc.ClusterQCReport, db=None, index
                          "clusters they read more certain than they are.")
 
     rows = {r.group: r for r in report.clusters}
+    try:
+        absent = absent_lines(adata, column)
+    except Exception as exc:  # noqa: BLE001 - a line only
+        logger.info("Evidence: absent-marker lines skipped: %s", exc)
+        absent = {}
     for r in report.clusters:
         g = r.group
         ev = ClusterEvidence(group=g, n_cells=r.n_cells, flags=list(r.flags))
@@ -626,6 +655,7 @@ def build(adata, column: str, report: cluster_qc.ClusterQCReport, db=None, index
             shares, nested = type_shares(type_candidates(scorer, markers[g], index, names), hier)
             if (t := typing_line(shares, nested)) is not None:
                 ev.lines.append(t)
+        ev.lines += absent.get(g, [])
         line, label, recorded = decision_line(g, rec, rules, check)
         if line is not None:
             ev.lines.append(line)
@@ -646,7 +676,8 @@ def _key(adata, column: str, db, index) -> tuple:
     mkey = resolve_markers_key(adata.uns, column)
     return ("evidence", column, labels, mkey, id(adata.uns.get(mkey)) if mkey else 0,
             id(adata.uns.get(provenance.UNS_KEY)), id(adata.uns.get("scview_cnv")),  # cnv.UNS_KEY
-            tuple(map(str, adata.obs.columns)), id(db), id(index))
+            tuple(map(str, adata.obs.columns)), id(db), id(index),
+            tuple(id(v) for k, v in adata.uns.items() if str(k).endswith("_qualifiers")))  # absent-marker lines
 
 
 def _on_disk():

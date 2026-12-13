@@ -359,14 +359,18 @@ async def marker_db_check(
     database), p, overlapping genes, and the 3 best database types for its cells (of the
     dataset's tissue and of every tissue, when the tissue is known: ``tissue`` says which).
     Downloads the databases on first use. Changes nothing."""
-    adata = (await _adaptor(dm, dataset_id)).adata
+    adaptor = await _adaptor(dm, dataset_id)
+    adata = adaptor.adata
     if body.column not in adata.obs.columns:
         raise HTTPException(status_code=404, detail=f"Column '{body.column}' not found.")
+    # A large dataset's X is on disk by rows: the absent-marker genes come from its gene store
+    absent_reader = ((lambda genes: adaptor.get_expression(genes, "X")), adata.var_names) \
+        if getattr(adaptor, "is_large", False) else None
 
     def _run():
         db = mdb.get_db(_marker_db_dest(settings), auto_download=settings.MARKER_DB_AUTO_DOWNLOAD,
                         retry=body.retry)
-        return mdb.check(adata, body.column, body.species, db, tissue=body.tissue)
+        return mdb.check(adata, body.column, body.species, db, tissue=body.tissue, absent_reader=absent_reader)
 
     try:
         # a download on first use, markers when none are stored: off the loop
