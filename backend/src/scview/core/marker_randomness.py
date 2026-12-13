@@ -59,6 +59,8 @@ class RandomCheck:
     scores: dict[str, dict] = field(default_factory=dict)
     # the dataset's tissue when it restricted the types ({organs, from}); None: every type
     tissue: dict | None = None
+    # the databases the lists were scored against ("PanglaoDB", ...); empty: not recorded
+    sources: list[str] = field(default_factory=list)
 
     def record(self) -> dict:
         return {"flagged": sorted(self.flagged), "checked": self.checked,
@@ -139,7 +141,8 @@ def check(adata, marker_map: dict[str, list[str]], db=None, tissue: str = "") ->
         return RandomCheck(skipped="marker databases not downloaded")
     species, _ = mdb._species(adata, None)
     names = mdb.measured_genes(adata)
-    sdb = db.species(species, db.view("annotate", species))
+    view = db.view("annotate", species)
+    sdb = db.species(species, view)
     keep, tissue_info = mdb.tissue_types(db, sdb, adata, tissue)
     idx = _Index(sdb, names, keep)
     if not idx.types:
@@ -152,7 +155,7 @@ def check(adata, marker_map: dict[str, list[str]], db=None, tissue: str = "") ->
     else:
         pool = list(idx.col.values())
 
-    out = RandomCheck(tissue=tissue_info if keep is not None else None)
+    out = RandomCheck(tissue=tissue_info if keep is not None else None, sources=mdb.used_labels(view))
     queries = {g: idx.query(genes) for g, genes in marker_map.items()}
     judged = {g: q for g, q in queries.items() if len(q) >= MIN_NAMED}
     out.too_few_named = sorted(g for g in queries if g not in judged)

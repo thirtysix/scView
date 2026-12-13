@@ -1167,6 +1167,24 @@ def unused(job: str, species: str, db: MarkerDB | None, dest: Path | None = None
     return out
 
 
+def used_labels(parts) -> list[str]:
+    """The sources behind ``parts`` (views' part names), each once: "CellMarker 3.0" for its curated rows too."""
+    return list(dict.fromkeys(PART_LABELS.get(b, b) for b in (p.removesuffix("_curated") for p in parts)))
+
+
+def unused_note(unused_: dict[str, str], used: list[str], subject: str) -> str | None:
+    """The one sentence for sources a job could not use (v1.01: the database check and the cluster evidence
+    say it as the marker-score annotator's caution does since v0.97). QA round 13: CellMarker and ACT timed
+    out on a batch node and ``marker_db_check`` and ``cluster_evidence`` said nothing. None when every
+    source was there."""
+    if not unused_:
+        return None
+    names = "; ".join(f"{label} ({why})" for label, why in unused_.items())
+    rest = (f"{subject} rest on {' and '.join([', '.join(used[:-1]), used[-1]] if len(used) > 1 else used)}"
+            f"{' alone' if len(used) == 1 else ''}" if used else f"{subject} rest on no database")
+    return f"Marker databases not used: {names}. So {rest}."
+
+
 # ---------------------------------------------------------------------------
 # Group markers
 # ---------------------------------------------------------------------------
@@ -1407,6 +1425,12 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
     kidney = "kidney" in tissue_info.get("organs", ())
     labels = [_label_row(sc_, sc_suggest, g, markers.get(g, []), suggest_names, kidney) for g in groups]
     counts = Counter(r["verdict"] for r in labels)
+    # Sources the verdicts or the suggestions would use that are not on disk, and why
+    try:
+        missing = {**unused("verdict", sp, db), **unused("suggest", sp, db)}
+    except Exception as exc:  # noqa: BLE001 - a note only
+        logger.info("Marker database check: unused sources not read: %s", exc)
+        missing = {}
     return {
         "column": column,
         "species": sp,
@@ -1419,6 +1443,9 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
         "cellmarker": SOURCES[db.cellmarker].label if db.cellmarker else None,
         "verdict_sources": db.labels(verdict_from),
         "suggestion_sources": db.labels(suggest_from),
+        "unused": missing,
+        "unused_note": unused_note(missing, used_labels([*verdict_from, *suggest_from]),
+                                   "the verdicts and suggestions"),
         "tissue": tissue_info,
         "sources": [s for s in status(db.dest)["sources"] if s["downloaded"] and s["needed"]],
         "params": {"top_db_genes": TOP_DB, "group_markers": N_MARKERS, "min_db_genes": MIN_DB_GENES,

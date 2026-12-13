@@ -376,3 +376,31 @@ def test_a_match_just_past_the_random_bar_is_called_weak():
         "(1 in 10 reach 1e-2.5), but by less than 10-fold: a weak match.")
     clear = CE.markers_line("5", check, True)
     assert not clear.fired and clear.text.endswith("(1 in 10 reach 1e-2.5).")
+
+
+def test_marker_lines_name_the_one_database_and_the_report_names_the_unused(markers, monkeypatch):
+    """QA round 13 (bug 12): only PanglaoDB answered on the node, and the evidence said "the marker
+    databases" and nothing about the three it did not use."""
+    from scview.core import marker_db as mdb
+
+    check = MR.RandomCheck(sources=["PanglaoDB"], scores={
+        "5": {"named": 9, "best_type": "T memory cells", "best_log10p": 4.2}})
+    assert CE.markers_line("5", check, True).text.startswith("Only 9 of its markers are in PanglaoDB (best match")
+    assert "are in PanglaoDB, so" in CE.markers_line("6", check, True).text
+    check.sources = ["PanglaoDB", "CellMarker 3.0"]
+    assert "are in the marker databases (best" in CE.markers_line("5", check, True).text
+
+    class _Panglao(_FakeDB):
+        def view(self, job, species):
+            return ["panglao"]
+
+    monkeypatch.setattr(mdb, "unused", lambda job, species, db, dest=None: {
+        "CellMarker 3.0": "timed out", "ACT": "timed out"})
+    rep = CE.build(_adata(), "cell_type", _report(), _Panglao(), _index())
+    assert ("Marker databases not used: CellMarker 3.0 (timed out); ACT (timed out). So the marker lines rest "
+            "on PanglaoDB alone.") in rep.notes
+    lines, _ = CE.grounding_block(rep)
+    assert any("Marker databases not used" in ln for ln in lines)  # the co-pilot reads it too
+    monkeypatch.setattr(mdb, "unused", lambda job, species, db, dest=None: {})
+    rep = CE.build(_adata(), "cell_type", _report(), _Panglao(), _index())
+    assert not any("not used" in n for n in rep.notes)

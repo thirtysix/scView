@@ -1242,7 +1242,7 @@ async def marker_db_check(
     database types the group's top 25 markers fit best, of the dataset's tissue and of every tissue
     when the tissue is known ('tissue' in the reply says which). Changes nothing in the dataset. The
     databases are downloaded on first use (about a minute); after that cluster_evidence also
-    compares markers with them."""
+    compares markers with them. unused_note names any database that could not be used, and why."""
     d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",
                     {"column": column, "species": species, "retry": retry, "tissue": tissue})
     n = clamp(limit)
@@ -1259,7 +1259,7 @@ async def marker_db_check(
               for r in d.get("labels") or []]
     return dumps({"dataset_id": dataset_id,
                   **pick(d, "column", "species", "species_note", "verdict_counts", "cellmarker",
-                         "verdict_sources", "suggestion_sources", "tissue", "note"),
+                         "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note"),
                   "match_kinds": HOW_TEXT,
                   "labels": table(labels, ["label", "verdict_text", "match", "db_type", "cl_id", "p", "overlap",
                                            "n_db_genes", "markers", "suggestions"], n)}, _max_chars(2 * n))

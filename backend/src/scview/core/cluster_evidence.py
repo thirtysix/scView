@@ -125,20 +125,40 @@ def is_curated(labels: list[str]) -> bool:
     return not all(_NUMBERS.match(str(v)) for v in labels)
 
 
+def databases_text(check: marker_randomness.RandomCheck | None) -> str:
+    """The source the lists were scored against when there is one ("PanglaoDB": QA round 13 read "the
+    marker databases" for PanglaoDB alone), else "the marker databases"."""
+    srcs = check.sources if check is not None else []
+    return srcs[0] if len(srcs) == 1 else "the marker databases"
+
+
+def _unused_note(adata, db, check: marker_randomness.RandomCheck) -> str | None:
+    """The databases the marker lines could not use, and why (``marker_db.unused_note``); best effort."""
+    from scview.core import marker_db as mdb
+
+    try:
+        return mdb.unused_note(mdb.unused("annotate", mdb._species(adata, None)[0], db), check.sources,
+                               "the marker lines")
+    except Exception as exc:  # noqa: BLE001 - a note only
+        logger.info("Evidence: unused marker databases not read: %s", exc)
+        return None
+
+
 def markers_line(group: str, check: marker_randomness.RandomCheck | None, has_list: bool) -> Line | None:
     if check is None:
         return None
     if not has_list:
         return Line(kind="markers", text="No stored markers pass the marker filters, so they cannot be compared.")
     sc = check.scores.get(group)
+    where = databases_text(check)
     if not sc:
-        return Line(kind="markers", text="None of its markers are in the marker databases, so they cannot be "
+        return Line(kind="markers", text=f"None of its markers are in {where}, so they cannot be "
                                          "compared with random genes.")
     best, kind, n = sc["best_log10p"], sc["best_type"], sc["named"]
     cut = sc.get("null_cut")
     if cut is None:
         return Line(kind="markers", text=(
-            f"Only {n} of its markers are in the marker databases (best match {kind}, p {p_text(best)}): too few "
+            f"Only {n} of its markers are in {where} (best match {kind}, p {p_text(best)}): too few "
             f"to compare with random genes (that needs {marker_randomness.MIN_NAMED})."))
     # The bar is the 90th percentile of random lists: "beats 9 of 10", never "better than random".
     if group in check.flagged:
@@ -529,6 +549,8 @@ def build(adata, column: str, report: cluster_qc.ClusterQCReport, db=None, index
     else:
         try:
             check = marker_randomness.check(adata, markers, db)
+            if note := _unused_note(adata, db, check):
+                out.notes.append(note)
             if check.tissue:
                 out.notes.append(f"Marker databases: only the cell types of {', '.join(check.tissue['organs'])} "
                                  f"and those found in every tissue are compared (the tissue from "
