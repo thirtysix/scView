@@ -13,7 +13,9 @@ quadratic column, tested on request.
 
 Effects are given per level step: the slope of the least-squares line through the level
 means on the test's scale, ``coefficient / ||scores - mean||`` (the linear column is
-``(scores - mean) / ||scores - mean||``). With scores given, per unit of score.
+``(scores - mean) / ||scores - mean||``). With scores given, per unit of score. A bend
+(the quadratic column) is given as the height of the middle of the range over the straight
+line joining the end levels (``bend_unit``): positive for a peak, negative for a dip.
 """
 
 from __future__ import annotations
@@ -64,6 +66,19 @@ def per_step(coef: np.ndarray | float, scores: np.ndarray) -> np.ndarray | float
     """The linear column's coefficient as a slope per level step (per unit of score)."""
     x = np.asarray(scores, dtype=np.float64)
     return np.asarray(coef) / float(np.sqrt(((x - x.mean()) ** 2).sum()))
+
+
+def bend_unit(scores: np.ndarray) -> float:
+    """The factor taking the quadratic column's coefficient to the bend's size: how far the
+    quadratic part of the fit puts the middle of the score range above the straight line
+    joining the first and last levels (negative: below). The quadratic column is
+    ``c2 x^2 + c1 x + c0`` of the scores; its height at the mid-range over that line is
+    ``-c2 (x_last - x_first)^2 / 4`` (the linear terms cancel), so a peak (a rise, then a
+    fall) is positive. On the test's scale: log2 for pseudobulk DE."""
+    x = np.asarray(scores, dtype=np.float64)
+    q = contr_poly(x)[:, 1]
+    c2 = float(np.polyfit(x - x.mean(), q, 2)[0])
+    return -c2 * float(x[-1] - x[0]) ** 2 / 4.0
 
 
 def line_slope(level_means: Sequence[float | None], scores: np.ndarray) -> float | None:

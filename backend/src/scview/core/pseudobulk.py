@@ -752,7 +752,12 @@ TREND_METHODS = ("voom", "edger_ql")
 @dataclass
 class TrendDEResult:
     """A pseudobulk trend over ordered levels (``pseudobulk_trend``). ``genes`` rows are
-    (gene, log2 change per level step, p, adjusted p) of the linear term."""
+    (gene, log2 change per level step, p, adjusted p) of the linear term. ``bend`` (when the
+    quadratic term was tested) maps a gene to (bend in log2, statistic, p, adjusted p): the
+    bend is how far the quadratic part puts the middle of the range above the line joining
+    the end levels (``trend.bend_unit``; positive = a peak, negative = a dip), the statistic
+    has its sign (R's .Q t, or signed sqrt F, times -1) and the FDR is over the bend tests
+    alone."""
 
     genes: list[tuple[str, float, float, float]]
     levels: list[str]
@@ -772,6 +777,7 @@ class TrendDEResult:
     warnings: list[str] = field(default_factory=list)
     gene_filter: dict | None = None
     asked_genes: list[dict] = field(default_factory=list)
+    bend: dict[str, tuple[float, float, float, float]] | None = None
 
 
 def check_trend_method(method: str) -> None:
@@ -795,6 +801,7 @@ def pseudobulk_trend(
     covariates: pd.DataFrame | None = None,
     numeric_covariates: list[str] | None = None,
     genes: list[str] | None = None,
+    bend: bool = False,
 ) -> TrendDEResult:
     """A linear trend over ordered ``levels`` on per-donor pseudobulk sums: one sample per
     (donor, level), the levels coded as R's ``contr.poly`` of their ``scores`` (core/trend.py:
@@ -803,7 +810,8 @@ def pseudobulk_trend(
     (QL F-test of it). ``level_of_cell``: each cell's level index (-1: not compared);
     ``donors`` each cell's donor (missing = left out). The log2 change is per level step
     (per unit of score). The gene filter takes the smallest level's samples, as edgeR's
-    filterByExpr does with a group."""
+    filterByExpr does with a group. ``bend``: test the quadratic term too, on the same fit
+    (the linear results do not change)."""
     from scview.core import trend as tr
     from scview.core import voom as vm
 
@@ -877,18 +885,34 @@ def pseudobulk_trend(
             f"{len(C)} pseudobulk samples leave no residual degrees of freedom for {k} levels"
             + (" and these covariates." if cov_used else "."))
     lib = C.sum(axis=1)
+    # the quadratic column: first of poly[:, 1:], just before the linear one
+    quad = X.shape[1] - (k - 1) if bend else None
     if method == "edger_ql":
-        rows_out, stat = _run_edger_ql(C, X, gene_list)
+        rows_out, stat, quad_rows = _edger_ql_tests(C, X, gene_list, quad)
     else:
         try:
             eff_lib = lib * vm.norm_factors(C, "TMM", lib)
         except vm.VoomError as exc:
             raise PseudobulkError(str(exc)) from exc
-        rows_out, stat = _run_voom(C, X, None, eff_lib, gene_list)
+        rows_out, stat, quad_rows = _voom_rows(C, X, None, eff_lib, gene_list, quad)
+    rows_out = _ranked(rows_out, stat)
     unit = float(tr.per_step(1.0, x))  # the linear column's coefficient -> change per step
     rows_out = [(g, lfc * unit, p, q) for g, lfc, p, q in rows_out]
     gene_filter, asked_genes = gene_fates(P, gene_names, genes_idx, {g[0]: g[1:] for g in rows_out}, n_smallest,
                                           s_key, sample_donor, names, genes)
+    bends = None
+    if quad_rows is not None:
+        b_unit = tr.bend_unit(x)
+        # sign: + = a peak, for the bend and its statistic alike (R's .Q coefficient is
+        # negative for a peak, as b_unit is)
+        b_sign = float(np.sign(b_unit))
+        q_rows, q_stat = quad_rows
+        bends = {g: (c * b_unit, b_sign * q_stat[g] if g in q_stat else float("nan"), p, q)
+                 for g, c, p, q in q_rows}
+        for rec in asked_genes:
+            if rec.get("status") == "tested" and rec["gene"] in bends:
+                eff, _st, bp, bq = bends[rec["gene"]]
+                rec.update(bend=eff, bend_pval=bp, bend_pval_adj=bq)
     terms = (["donor"] if paired else []) + cov_used + [f"{tr.order_text(levels)} (ordered)"]
     return TrendDEResult(
         genes=rows_out, levels=list(levels), scores=[float(v) for v in x] if scores is not None else None,
@@ -900,7 +924,7 @@ def pseudobulk_trend(
         covariates=cov_used, covariate_notes=cov_notes,
         numeric_readings={n: numeric_reading(t, cov_values[n], u) for n, (t, u) in cov_texts.items()
                           if n in cov_used},
-        gene_filter=gene_filter, asked_genes=asked_genes,
+        gene_filter=gene_filter, asked_genes=asked_genes, bend=bends,
     )
 
 
@@ -950,42 +974,84 @@ def _run_edger_ql(C: np.ndarray, X: np.ndarray, gene_names: list[str]
     statistic as sign(log2FC) * sqrt(F) (F has one numerator df, so this is the
     t-like signed form the tables and GSEA rank by): edgeR v4's QL F-test of the
     design's last column (core/edger_ql.py)."""
+    rows, stat, _bend = _edger_ql_tests(C, X, gene_names, None)
+    return _ranked(rows, stat), stat
+
+
+Rows = list[tuple[str, float, float, float]]
+
+
+def _edger_ql_tests(C: np.ndarray, X: np.ndarray, gene_names: list[str], bend: int | None
+                    ) -> tuple[Rows, dict[str, float], tuple[Rows, dict[str, float]] | None]:
+    """The QL F-test of the design's last column (rows, signed sqrt F), and with ``bend``
+    (a column index) the same fit's test of that column too."""
     from scview.core import edger_ql
 
     try:
-        res = edger_ql.glm_ql(C, X, coef=-1)
+        res = edger_ql.glm_ql(C, X, coef=-1, also=() if bend is None else (bend,))
     except ValueError as exc:
         raise PseudobulkError(str(exc)) from exc
-    ok = np.isfinite(res.logFC) & np.isfinite(res.pvalue)
-    padj = np.where(np.isfinite(res.padj), res.padj, 1.0)
-    rows = [(gene_names[i], float(res.logFC[i]), float(res.pvalue[i]), float(padj[i]))
-            for i in np.flatnonzero(ok)]
-    signed = np.sign(res.logFC) * np.sqrt(np.maximum(res.F, 0.0))
+    rows, stat = _ql_rows(res.logFC, res.F, res.pvalue, res.padj, gene_names)
+    if bend is None:
+        return rows, stat, None
+    q = res.also[bend % X.shape[1]]
+    return rows, stat, _ql_rows(q.logFC, q.F, q.pvalue, q.padj, gene_names)
+
+
+def _ql_rows(lfc: np.ndarray, F: np.ndarray, p: np.ndarray, padj: np.ndarray, gene_names: list[str]
+             ) -> tuple[Rows, dict[str, float]]:
+    ok = np.isfinite(lfc) & np.isfinite(p)
+    padj = np.where(np.isfinite(padj), padj, 1.0)
+    rows = [(gene_names[i], float(lfc[i]), float(p[i]), float(padj[i])) for i in np.flatnonzero(ok)]
+    signed = np.sign(lfc) * np.sqrt(np.maximum(F, 0.0))
     stat = {gene_names[i]: float(signed[i]) for i in np.flatnonzero(ok & np.isfinite(signed))}
-    return _ranked(rows, stat), stat
+    return rows, stat
 
 
 def _voom_test(C: np.ndarray, X: np.ndarray, group: np.ndarray | None, lib: np.ndarray):
     """The moderated t-test of the design's last column under voom (``group``
     None) or voomByGroup (a trend per value of ``group``)."""
+    return _voom_tests(C, X, group, lib, None)[0]
+
+
+def _voom_tests(C: np.ndarray, X: np.ndarray, group: np.ndarray | None, lib: np.ndarray,
+                bend: int | None):
+    """(the moderated t-test of the design's last column, the same fit's test of column
+    ``bend`` or None): one voom and one weighted fit; eBayes's prior is the fit's, so it
+    is the same for both."""
     from scview.core import voom as vm
 
     E, w = vm.voom(C, X, group=group, lib_size=lib)
-    return vm.ebayes(vm.lm_fit_weighted(E, X, w), X.shape[1] - 1)
+    fit = vm.lm_fit_weighted(E, X, w)
+    return vm.ebayes(fit, X.shape[1] - 1), None if bend is None else vm.ebayes(fit, bend % X.shape[1])
 
 
 def _run_voom(C: np.ndarray, X: np.ndarray, group: np.ndarray | None, lib: np.ndarray,
-              gene_names: list[str]) -> tuple[list[tuple[str, float, float, float]], dict[str, float]]:
+              gene_names: list[str]) -> tuple[Rows, dict[str, float]]:
     """(gene, log2FC, p, adjusted p) per gene, strongest up first, and each gene's
     moderated t."""
-    from scipy import stats
+    rows, stat, _bend = _voom_rows(C, X, group, lib, gene_names, None)
+    return _ranked(rows, stat), stat
 
+
+def _voom_rows(C: np.ndarray, X: np.ndarray, group: np.ndarray | None, lib: np.ndarray,
+               gene_names: list[str], bend: int | None
+               ) -> tuple[Rows, dict[str, float], tuple[Rows, dict[str, float]] | None]:
+    """``_run_voom``'s rows and moderated t (unranked), and with ``bend`` (a column index)
+    those of that column's test on the same fit."""
     from scview.core.voom import VoomError
 
     try:
-        eb = _voom_test(C, X, group, lib)
+        eb, eb_bend = _voom_tests(C, X, group, lib, bend)
     except VoomError as exc:
         raise PseudobulkError(str(exc)) from exc
+    rows, stat = _t_rows(eb, gene_names)
+    return rows, stat, None if eb_bend is None else _t_rows(eb_bend, gene_names)
+
+
+def _t_rows(eb, gene_names: list[str]) -> tuple[Rows, dict[str, float]]:
+    from scipy import stats
+
     ok = np.isfinite(eb.logfc) & np.isfinite(eb.p)
     padj = np.ones(len(eb.p))
     if ok.any():
@@ -993,7 +1059,7 @@ def _run_voom(C: np.ndarray, X: np.ndarray, group: np.ndarray | None, lib: np.nd
     rows = [(gene_names[i], float(eb.logfc[i]), float(eb.p[i]), float(padj[i]))
             for i in np.flatnonzero(ok)]
     stat = {gene_names[i]: float(eb.t[i]) for i in np.flatnonzero(ok & np.isfinite(eb.t))}
-    return _ranked(rows, stat), stat
+    return rows, stat
 
 
 def _heteroscedasticity(C: np.ndarray, X: np.ndarray, cond: np.ndarray, lib: np.ndarray,
