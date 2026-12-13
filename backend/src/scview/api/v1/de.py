@@ -63,7 +63,7 @@ ProteinLayer = Literal["protein", "protein_counts"]
 class _Selection(BaseModel):
     """The selected cells: ``indices``, or ``n_cells`` + ``bitmask`` (base64, cell i at bit i % 8
     of byte i // 8: ``selection_facts.decode_cells``), as ``POST /labels`` takes them. A list of
-    indices over ~65,000 cells passed the 512 KB JSON cap (v1.01 atlas check: a 121,283-cell
+    indices over ~65,000 cells passed the 512 KB JSON cap (v1.01 atlas check: a 121,261-cell
     group refused); its bitmask over 647,366 cells is 108 KB."""
 
     indices: list[int] | None = None  # cell indices forming the "selection" group

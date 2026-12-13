@@ -1,5 +1,5 @@
 """A cell-level DE selection as n_cells + bitmask (v1.01): MCP differential_expression with column +
-group or a filter sent every index, and a 121,283-cell group of the atlas passed the 512 KB JSON
+group or a filter sent every index, and a 121,261-cell group of the atlas passed the 512 KB JSON
 cap ("Request body too large"). /de and /de/methods take the bitmask /labels takes since v0.96."""
 
 from __future__ import annotations
