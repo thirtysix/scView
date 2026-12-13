@@ -277,3 +277,41 @@ def test_a_large_run_reads_the_genes_from_its_gene_store(monkeypatch):
         pipeline._LARGE.reset(token)
     assert asked and set(asked[0]) <= set(a.var_names)
     assert set(found) == {"1"} and found["1"]["genes"] == ["MS4A1"]
+
+
+def test_a_backed_csc_matrix_is_sampled_by_columns_not_read_whole(tmp_path, monkeypatch):
+    # cutting the first rows of a CSC on disk reads every column (sparse_sums.csc_on_disk)
+    from scview.core import sparse_sums
+
+    rng = np.random.default_rng(0)
+    X = sp.random(300, 40, density=0.3, format="csc", dtype=np.float32, random_state=rng)
+    a = ad.AnnData(X=X, var=pd.DataFrame(index=[f"g{i}" for i in range(40)]))
+    path = tmp_path / "csc.h5ad"
+    a.write_h5ad(path)
+    backed = ad.read_h5ad(path, backed="r")
+    seen = []
+    real = sparse_sums.first_columns
+
+    def spy(M, n):
+        seen.append(n)
+        return real(M, n)
+
+    monkeypatch.setattr(sparse_sums, "first_columns", spy)
+    try:
+        assert am._non_negative(backed.X) is True
+    finally:
+        backed.file.close()
+    assert seen, "a backed CSC was sampled by its rows"
+
+
+def test_evidence_drops_an_absent_line_once_the_group_holds_other_cells():
+    n = 200
+    a = ad.AnnData(X=sp.csr_matrix(np.ones((n, 3), dtype=np.float32)))
+    a.obs["leiden"] = pd.Categorical(np.repeat(["0", "1"], n // 2))
+    a.obs["cell_type"] = pd.Categorical(np.repeat(["Plasma cells", "T cells"], n // 2))
+    notes = {"0": {"note": "absent marker MS4A1 detected", "kind": "absent_marker", "label": "Plasma cells",
+                   "evidence": "x", "absent": {"evidence": "MS4A1 in 97% of its cells; plasma cells lack it"}}}
+    label_qualifiers.apply(a, "leiden", "cell_type", notes=notes)
+    assert "0" in cluster_evidence.absent_lines(a, "leiden")
+    a.obs["leiden"] = pd.Categorical(np.repeat(["1", "0"], n // 2))  # cluster 0 is now the T cells
+    assert "0" not in cluster_evidence.absent_lines(a, "leiden")

@@ -452,8 +452,12 @@ def absent_lines(adata, column: str) -> dict[str, list[Line]]:
         rec = label_qualifiers.read(adata, target)
         if not rec or rec.get("groupby") != column or target not in adata.obs.columns:
             continue
+        # a record outlives label edits and moved cells: only groups still carrying the judged label
+        labels = label_qualifiers.cluster_labels(adata, column, target) or {}
         for g, e in (rec.get("clusters") or {}).items():
             absent = e.get("absent") if isinstance(e, dict) else None
+            if labels.get(str(g)) != e.get("label"):
+                continue
             if isinstance(absent, dict) and absent.get("evidence"):
                 out.setdefault(str(g), []).append(Line(kind="absent", fired=True, text=(
                     f"Labelled {e.get('label')} in '{target}', but {absent['evidence']}: its cells may be another "

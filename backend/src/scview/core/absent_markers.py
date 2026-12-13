@@ -174,14 +174,11 @@ def measured(names: Sequence[str], genes: Sequence[str]) -> dict[str, str]:
 
 
 def _non_negative(M) -> bool:
-    if sp.issparse(M):
-        sample = M.data[:200_000]
-    else:  # dense, or on disk: the first rows
-        head = M[:1000]
-        if hasattr(head, "to_memory"):
-            head = head.to_memory()
-        sample = head.data if sp.issparse(head) else np.asarray(head)
-    return sample.size == 0 or float(np.min(sample)) >= 0
+    """No negative value in a sample of ``M``: activity's rule, which samples a backed CSC by its first
+    columns (cutting its first rows would read the whole matrix, ``sparse_sums.csc_on_disk``)."""
+    from scview.core.activity import _non_negative as sample_non_negative
+
+    return sample_non_negative(M)
 
 
 def matrix_source(adata) -> tuple[Any, pd.Index, str] | None:
