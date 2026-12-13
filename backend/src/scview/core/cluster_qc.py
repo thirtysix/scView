@@ -46,6 +46,7 @@ from scview.core import (
     haemoglobin,
     marker_selection,
     qc_drivers,
+    receptor_genes,
     spatial,
     stress,
     targeted_panel,
@@ -213,6 +214,18 @@ FLAG_HELP = {
         "cells of a type that is split by sex (or by donor), not a type of its own. Compare its "
         "make-up by sex or donor before naming it."
     ),
+    "receptor_split": (
+        "Immune receptor V genes (IGHV, IGKV, IGLV, TRAV, TRBV ...) lead its markers, and they were among the "
+        "variable genes the clustering used. Each B or T cell expresses the V genes its own receptor uses, so "
+        "cells of one type can be split by receptor (clone) rather than by type or state. Re-run the variable "
+        "genes with immune receptor genes left out (the default since 1.01) before naming it."
+    ),
+    "receptor_clone": (
+        "Immune receptor V genes (IGHV, IGKV, IGLV, TRAV, TRBV ...) lead its markers although the clustering "
+        "did not use them, or most of its cells are from one donor: many of its cells share a receptor, the "
+        "sign of an expanded clone (a reactive, memory or malignant clone). A real population, but one "
+        "person's clone, not a cell type: check it in the other donors."
+    ),
 }
 
 
@@ -245,6 +258,8 @@ class ClusterQC(BaseModel):
     low_content_shared: list[int] = []  # low_content: [its markers among that cluster's, its markers]
     noncoding_markers: list[str] = []  # small RNAs / pseudogenes / unnamed genes among its top markers
     sex_markers: list[str] = []  # sex-linked genes among its top SEX_TOP markers
+    # receptor_split / receptor_clone: the immune receptor V, D, J genes among its top RECEPTOR_TOP markers
+    receptor_markers: list[str] = []
     # one_donor: the donor holding most of its cells, that share, and the donor's share of all cells
     top_donor: str | None = None
     top_donor_share: float | None = None
@@ -523,6 +538,7 @@ def cluster_qc(
     if len(order) >= MIN_GROUPS:
         _flag_marker_makeup(adata, column, rows, small_cut)
     donor_column = _flag_one_donor(adata, column, rows)
+    _flag_receptor(adata, column, rows)
 
     names = {"genes": "median_genes", "counts": "median_counts", "pct_mt": "median_pct_mt",
              "pct_ribo": "median_pct_ribo", "doublet": "doublet_fraction",
@@ -654,6 +670,58 @@ def _flag_one_donor(adata, column: str, rows: list[ClusterQC]) -> str | None:
             f"who holds {f['sample_share_of_data']:.0%} of all cells. Check it in the other donors before "
             "calling it a cell type or a state of the condition.")
     return col
+
+
+# receptor_split / receptor_clone: RECEPTOR_MIN or more immune receptor V, D, J genes among a cluster's
+# top RECEPTOR_TOP markers (marker_selection.group_markers, pseudogenes and unnamed genes kept: many V
+# genes are pseudogenes or ORFs). Fitted on QA round 13's B-cell subset of Stephenson 2021 (see
+# research/v101/vgenes/notes.md).
+RECEPTOR_TOP = 5
+RECEPTOR_MIN = 2
+
+
+def _flag_receptor(adata, column: str, rows: list[ClusterQC]) -> None:
+    """``receptor_split`` / ``receptor_clone`` from the stored markers (none without them). A split
+    when the clustering's variable genes held receptor genes (``receptor_genes.clustered_on``), a
+    clone when they did not, when the grouping is not scView's clustering, or when the cluster is
+    mostly one donor (``one_donor``, set before). Never fails the table."""
+    try:
+        top = marker_selection.group_markers(adata, column, n=RECEPTOR_TOP, skip_unnamed=False,
+                                               skip_pseudogenes=False)
+        names = receptor_genes.segment_symbols(adata)
+        used = receptor_genes.clustered_on(adata, column)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("cluster QC: no markers for the receptor check: %s", exc)
+        return
+    for row in rows:
+        hits = [names[g] for g in top.get(row.group, [])[:RECEPTOR_TOP] if g in names]
+        if len(hits) < RECEPTOR_MIN:
+            continue
+        row.receptor_markers = hits
+        shown = ", ".join(hits)
+        if "one_donor" in row.flags and row.top_donor_share is not None:
+            row.flags.append("receptor_clone")
+            row.reasons.append(
+                f"Likely one donor's clone: receptor V genes lead its markers ({shown}) and "
+                f"{row.top_donor_share:.0%} of its cells are from {row.top_donor}. An expanded clone of that "
+                "person (reactive, memory or malignant), not a split of a cell type.")
+        elif used == receptor_genes.YES:
+            row.flags.append("receptor_split")
+            row.reasons.append(
+                f"Split by immune receptor V genes: they lead its markers ({shown}) and were among the variable "
+                "genes. Cells of one type can split by the receptor each clone uses; consider re-running the "
+                "variable genes with immune receptor genes left out (the default since 1.01).")
+        elif used == receptor_genes.NO:
+            row.flags.append("receptor_clone")
+            row.reasons.append(
+                f"Clonal: receptor V genes lead its markers ({shown}) although they were not among the "
+                "variable genes, so many of its cells share a receptor: an expanded clone or clonal family "
+                "more likely than a cell type of its own.")
+        else:  # a grouping scView's clustering did not make (an author's labels)
+            row.flags.append("receptor_clone")
+            row.reasons.append(
+                f"Clonal: receptor V genes lead its markers ({shown}): many of its cells share a receptor, "
+                "an expanded clone or clonal family.")
 
 
 def _one_sample(adata, column: str) -> OneSampleNote | None:

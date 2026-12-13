@@ -69,6 +69,8 @@ FLAG_WORDS = {
     "noncoding_markers": "non-coding markers",
     "sex_markers": "sex genes lead its markers",
     "one_donor": "mostly one donor",
+    "receptor_split": "split by immune receptor V genes",
+    "receptor_clone": "clonal (immune receptor V genes lead)",
 }
 _DAMAGE = ("low_quality", "high_mito")
 
@@ -230,6 +232,15 @@ def makeup_line(row: cluster_qc.ClusterQC, cnv_high: bool = False) -> Line | Non
     if "noncoding_markers" in row.flags and row.noncoding_markers:
         parts.append(f"Its top markers are mostly non-coding or unnamed ({', '.join(row.noncoding_markers[:6])}): "
                      "little to name a cell type by, typical of a technical cluster.")
+    v = ", ".join(row.receptor_markers)
+    if "receptor_split" in row.flags and v:
+        parts.append(f"Split by immune receptor V genes ({v} lead its markers, and they were among the variable "
+                     "genes): cells of one type split by the receptor each clone uses. Consider re-running with "
+                     "V genes left out of the variable genes before naming it.")
+    elif "receptor_clone" in row.flags and v:
+        parts.append(f"Receptor V genes lead its markers ({v}): "
+                     + ("likely that donor's expanded clone." if "one_donor" in row.flags else
+                        "many of its cells share a receptor, an expanded clone or clonal family."))
     return Line(kind="makeup", fired=True, text=" ".join(parts)) if parts else None
 
 

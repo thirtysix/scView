@@ -182,3 +182,61 @@ def step_text(params: dict[str, Any]) -> str:
     n = params.get("n_variable_genes")
     tail = f"; {int(n):,} variable genes kept" if n is not None else ""
     return f"Immune receptor {what} genes left out of the variable genes: {k} ({shown}){tail}."
+
+
+def segment_symbols(adata) -> dict[str, str]:
+    """Gene name -> symbol for every V, D, J segment gene of ``adata`` (var and raw.var); the name
+    itself when it is the symbol (a dataset named by Ensembl id reads its symbol columns)."""
+    out: dict[str, str] = {}
+    tables = [adata.var]
+    if getattr(adata, "raw", None) is not None:
+        tables.append(adata.raw.var)
+    for var in tables:
+        names = pd.Index(var.index).astype(str)
+        own = pd.Series(names).str.match(RECEPTOR_SEGMENT_PATTERN, flags=re.IGNORECASE).to_numpy(dtype=bool)
+        for name in names[own]:
+            out.setdefault(name, name)
+        for col in RECEPTOR_SYMBOL_COLUMNS:
+            if col not in var.columns:
+                continue
+            vals = var[col].astype(str)
+            hit = vals.str.match(RECEPTOR_SEGMENT_PATTERN, flags=re.IGNORECASE).to_numpy(dtype=bool)
+            for name, sym in zip(names[hit], vals[hit]):
+                out.setdefault(name, sym)
+    return out
+
+
+YES, NO, UNKNOWN = "yes", "no", "unknown"
+
+
+def clustered_on(adata, column: str) -> str:
+    """Whether the clustering ``column`` was made on variable genes that held V, D, J genes:
+    "yes", "no", or "unknown" for a column scView's clustering did not make (an author's labels).
+    A sub-clustering reads its own record (off: the group's genes may have held them); the
+    pipeline's clustering reads var's variable genes, else the variable-gene record."""
+    from scview.core import provenance
+
+    prov = provenance.read_provenance(adata)
+    history = [h for h in prov.get("history", []) if isinstance(h, dict)]
+    if column.endswith("_sub"):
+        sub = next((h.get("params") or {} for h in reversed(history)
+                    if h.get("step") == "subcluster" and (h.get("params") or {}).get("target") == column), None)
+        if sub is None:
+            return UNKNOWN
+        return NO if recorded_mode(sub) != OFF else YES
+    current = (prov.get("current") or {}).get("clustering") or {}
+    ours = (column.startswith("scview_") or column == adata.uns.get("scview_active_clustering")
+            or column == current.get("column"))
+    if not ours:
+        return UNKNOWN
+    if "highly_variable" in adata.var.columns:
+        hv = adata.var["highly_variable"].to_numpy(dtype=bool)
+        seg = adata.var_names.astype(str).isin(sorted(segment_symbols(adata)))
+        return YES if (hv & seg).any() else NO
+    hvg = next((h.get("params") or {} for h in reversed(history) if h.get("step") == "highly_variable_genes"),
+               None)
+    if hvg is None:
+        return UNKNOWN
+    if recorded_mode(hvg) != OFF:
+        return NO
+    return YES if int(hvg.get("receptor_genes_variable", 1) or 0) else NO
