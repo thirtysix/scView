@@ -3379,6 +3379,12 @@ def _receptor_mode(p: dict) -> str:
     return receptor_genes.recorded_mode(p)
 
 
+def _receptor_label(mode: str) -> str:
+    from scview.core import receptor_genes
+
+    return receptor_genes.LABELS.get(mode, mode)
+
+
 def _subcluster(p: dict, ctx: _Ctx) -> Snippet:
     from scview.core import subcluster as sub
 
@@ -4227,12 +4233,17 @@ def _label_transfer(p: dict, ctx: _Ctx) -> Snippet:
         status = APPROXIMATE
         notes.append("scView trained CellTypist on every shared gene; here on the recorded variable "
                      "genes only, so a few labels can differ.")
+    receptor = _receptor_mode(p) if "hvg_exclude_receptor" in p else "off"
+    left = ("# Immune receptor genes "
+            f"({comment_text(_receptor_label(receptor), 60)}): the recorded genes are those scView used, "
+            "without them." if receptor != "off" else None)
     code = [
         f"# Reference mapping onto {comment_text(p.get('reference'), 80)} (its column "
         f"{comment_text(label, 60)}), {comment_text(lt.METHOD_TEXT.get(method, method), 60)}, k={k}.",
         "# NOTE: scView read counts from the dataset or its source files; this reads them (or",
         "# log-normalised values) from the reference file and the data at this point.",
         *[f"# NOTE: {n}" for n in notes],
+        *([left] if left else []),
         "MAP_GENES = [",
         *_packed([repr(str(g)) for g in genes]),
         "]",

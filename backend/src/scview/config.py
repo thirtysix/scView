@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     # listing record {version_id}.json): an import of such a version copies it from there
     # instead of downloading (batch runs on nodes without internet). Empty: always download.
     PUBLIC_IMPORT_LOCAL_DIR: str = ""
+    # Discover search by author name: the authors of each collection's DOI are fetched from
+    # Crossref (only Discover's DOIs are sent) and kept in DATA_DIR/public_import
+    # (core/paper_authors.py). false: never asked. Never asked with PUBLIC_IMPORT_LOCAL_DIR set.
+    CROSSREF_LOOKUP: bool = True
+    # Optional contact address for Crossref's "polite pool" (sent as its mailto parameter).
+    # Empty (default): nothing is sent; the lookup uses the public pool.
+    CROSSREF_MAILTO: str = ""
     # The MCP server at /mcp (scview/mcp/): an AI agent's tools over these routes. Unset:
     # on in private mode, off in public mode (an agent can run anything the UI can).
     MCP_ENABLED: bool | None = None

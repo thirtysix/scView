@@ -91,6 +91,20 @@ export interface DEResponse {
   /** Set by POST /de/trend: the levels in order, their scores, donor samples and cells per
    *  level; logfoldchange is then the log2 change per level step (per unit of score). */
   trend?: DETrend | null;
+  /** POST /de/trend with trend "linear+quadratic": each tested gene's bend, in the order of
+   *  `genes` (absent otherwise, and from older servers). */
+  bend?: DEBendGene[] | null;
+}
+
+/** A gene's bend over ordered levels: `bend` is the log2 height of the middle of the range
+ *  over the straight line joining the end levels (+ = a peak, - = a dip); `stat` has its sign;
+ *  `pval_adj` is the FDR over the bend tests alone. */
+export interface DEBendGene {
+  gene: string;
+  bend: number;
+  stat: number | null;
+  pval: number;
+  pval_adj: number;
 }
 
 /** The pseudobulk model (backend core/pseudobulk.py): DESeq2, limma-voom,
@@ -290,6 +304,12 @@ export interface DETrend {
   n_donors: number;
   paired: boolean;
   effect: string;
+  /** With a bend tested: "linear+quadratic", the bend's unit and the genes that peak or dip
+   *  at bend FDR < 0.05. */
+  test?: "linear+quadratic";
+  bend_effect?: string;
+  n_bend_peak?: number;
+  n_bend_dip?: number;
 }
 
 /** A linear trend over ordered values of one column, on donor pseudobulk sums. */
@@ -305,6 +325,8 @@ export interface DETrendRequest {
   pb_method?: "voom" | "edger_ql";
   covariates?: string[];
   genes?: string[];
+  /** "linear+quadratic" also tests a bend (the quadratic term); the linear results do not change. */
+  trend?: "linear" | "linear+quadratic";
 }
 
 /** Pseudobulk trend (POST /de/trend): stored like other DE results (result_id). */

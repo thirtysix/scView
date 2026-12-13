@@ -35,6 +35,7 @@ async def test_reference_check_then_run_saves_the_columns(client, dataset_manage
     info = (await client.get(f"{API}/datasets/{did}/label-transfer")).json()
     assert info["available"] is True and info["saved"] == [] and info["running"] is False
     assert info["methods"] == list(lt.METHODS) and info["k"] == lt.DEFAULT_K
+    assert info["exclude_receptor"] == "vdj" and info["exclude_receptor_modes"] == ["off", "vdj", "vdj_constant"]
 
     r = await client.get(f"{API}/datasets/{did}/label-transfer/reference/{ref}")
     assert r.status_code == 200, r.text
@@ -47,7 +48,7 @@ async def test_reference_check_then_run_saves_the_columns(client, dataset_manage
     events = await _run(client, did, reference_id=ref, label_column="cell_type", name="Blood ref")
     kinds = [e for e, _ in events]
     assert kinds[0] == "start" and kinds[-2:] == ["result", "complete"], events[-1]
-    assert events[0][1]["prefix"] == "blood_ref"
+    assert events[0][1]["prefix"] == "blood_ref" and events[0][1]["exclude_receptor"] == "vdj"
     assert {d["step"] for e, d in events if e == "progress"} >= {"read", "prepared", "genes", "space"}
     res = events[-2][1]
     assert res["columns"] == {"label": "blood_ref_transfer", "score": "blood_ref_transfer_score",
@@ -69,6 +70,7 @@ async def test_reference_check_then_run_saves_the_columns(client, dataset_manage
     step = provenance.read_provenance(adata)["history"][-1]
     assert step["step"] == "label_transfer" and step["params"]["reference_id"] == ref
     assert step["params"]["reference_file"] == "data.h5ad" and step["params"]["reference_mtime"] > 0
+    assert step["params"]["hvg_exclude_receptor"] == "vdj"
     assert replay_script.describe(adata)[-1]["status"] == replay_script.EXACT
     info = (await client.get(f"{API}/datasets/{did}/label-transfer")).json()
     assert [s["prefix"] for s in info["saved"]] == ["blood_ref"]
@@ -91,6 +93,9 @@ async def test_refusals(client, dataset_manager):
     r = await client.post(f"{API}/datasets/{did}/label-transfer/run-stream",
                           json={"reference_id": ref, "label_column": "cell_type", "k": 1})
     assert r.status_code == 422
+    r = await client.post(f"{API}/datasets/{did}/label-transfer/run-stream",
+                          json={"reference_id": ref, "label_column": "cell_type", "exclude_receptor": "clones"})
+    assert r.status_code == 400 and "hvg_exclude_receptor" in r.json()["detail"]
     events = await _run(client, did, reference_id=ref, label_column="n_counts")
     assert events[-1][0] == "error" and "numbers" in events[-1][1]["error"]
     assert (await client.get(f"{API}/datasets/{did}/label-transfer/reference/{did}")).status_code == 400

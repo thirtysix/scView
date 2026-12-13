@@ -154,6 +154,8 @@ _RESULT_FACET_HINTS = {
         # a trend over ordered conditions (composition and pseudobulk DE, v1.01)
         "trend", "dose-response", "dose response", "ordered", "severity", "rises with", "falls with",
         "rise with", "fall with", "per step", "along the levels",
+        # its bend (the quadratic term, pseudobulk DE v1.02)
+        "bend", "quadratic", "rise then fall", "rises then falls", "peaks at", "u-shaped", "u shaped", "dips",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",
@@ -176,7 +178,10 @@ _RESULT_FACET_HINTS = {
            "donor-specific", "from one patient",
            # two or more libraries of one sample (core/library_concordance.py)
            "libraries", "this library", "that library", "library concordance", "concordance",
-           "sequenced twice", "technical replicate", "sample swap", "swapped sample"),
+           "sequenced twice", "technical replicate", "sample swap", "swapped sample",
+           # a label whose type lacks a gene most of the cluster's cells detect (core/absent_markers.py, v1.02)
+           "absent marker", "absent gene", "negative marker", "should not express", "shouldn't express",
+           "should lack", "lacks the gene"),
 }
 
 

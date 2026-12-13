@@ -35,6 +35,23 @@ def _no_ortholog_fetch(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_crossref(monkeypatch):
+    """The Discover search asks Crossref for the papers' authors (core/paper_authors.py):
+    tests never reach it (every request fails as offline); a test that wants replies patches
+    ``paper_authors.new_client`` itself."""
+    import httpx
+
+    from scview.core import paper_authors
+
+    def offline(request):
+        raise httpx.ConnectError("tests make no Crossref request")
+
+    monkeypatch.setattr(paper_authors, "new_client",
+                        lambda: httpx.Client(transport=httpx.MockTransport(offline)))
+    monkeypatch.setattr(paper_authors, "_stores", {})
+
+
+@pytest.fixture(autouse=True)
 def _results_store_in_tmp(tmp_path: Path):
     """Every test's results store in its own tmp dir, never DATA_DIR, with its
     background writes finished before the next test points the store elsewhere."""

@@ -442,9 +442,9 @@ async def close_dataset(dataset_id: DatasetId) -> str:
 async def search_public_datasets(
     query: Annotated[str | None, Field(description=(
         "Words (not a phrase), each anywhere in the title, collection name, the collection's "
-        "description (its abstract) or Discover's publication label (its first author, year, journal); "
-        "a DOI or a Discover id or link is matched whole. With no dataset holding them all, those with "
-        "the most."))] = None,
+        "description (its abstract) or Discover's publication label, or at a word start in the paper's "
+        "author names (any author, from Crossref; 'Stephenson', 'Stephenson E') or title; a DOI or a "
+        "Discover id or link is matched whole. With no dataset holding them all, those with the most."))] = None,
     organism: Annotated[str | None, Field(description="e.g. Homo sapiens")] = None,
     tissue: Annotated[str | None, Field(description="e.g. blood")] = None,
     disease: Annotated[str | None, Field(description="e.g. COVID-19")] = None,
@@ -477,9 +477,16 @@ async def search_public_datasets(
         for k in ("organism", "tissue", "disease", "assay"):
             if isinstance(e.get(k), list):
                 e[k] = e[k][:5]
+        paper = r.get("paper") if isinstance(r.get("paper"), dict) else None
+        if paper and paper.get("line"):
+            e["paper"] = paper["line"]  # "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
+        if r.get("matched_by"):
+            e["matched_by"] = r["matched_by"]
         out.append(e)
     total = int(d.get("total", d.get("n_total", len(out))) or 0)
     res: dict[str, Any] = {"n_total": total, "offset": offset, "fetched_at": d.get("fetched_at")}
+    if d.get("authors_note"):  # author names not (all) searched: one sentence, not an error
+        res["authors_note"] = d["authors_note"]
     if d.get("partial"):
         res["partial"] = {**d["partial"], "note": "No dataset has every word: these have the most."}
     if d.get("matched"):
@@ -1376,7 +1383,9 @@ async def marker_db_check(
     database types the group's top 25 markers fit best, of the dataset's tissue and of every tissue
     when the tissue is known ('tissue' in the reply says which). Changes nothing in the dataset. The
     databases are downloaded on first use (about a minute); after that cluster_evidence also
-    compares markers with them. unused_note names any database that could not be used, and why."""
+    compares markers with them. unused_note names any database that could not be used, and why.
+    absent_text: genes the label's type lacks (a curated table with sources, e.g. MS4A1 for plasma
+    cells) read in the label's cells; one detected in at least half of them contradicts the label."""
     d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",
                     {"column": column, "species": species, "retry": retry, "tissue": tissue})
     n = clamp(limit)
@@ -1393,10 +1402,12 @@ async def marker_db_check(
               for r in d.get("labels") or []]
     return dumps({"dataset_id": dataset_id,
                   **pick(d, "column", "species", "species_note", "verdict_counts", "cellmarker",
-                         "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note"),
+                         "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note",
+                         "absent_markers"),
                   "match_kinds": HOW_TEXT,
                   "labels": table(labels, ["label", "verdict_text", "match", "db_type", "cl_id", "p", "overlap",
-                                           "n_db_genes", "markers", "suggestions"], n)}, _max_chars(2 * n))
+                                           "n_db_genes", "absent_text", "markers", "suggestions"], n)},
+                 _max_chars(2 * n))
 
 
 MARKER_DB_MARKERS_SHOWN = 10  # of the group's 25 markers the check used
@@ -1710,6 +1721,13 @@ async def differential_expression(
     scores: Annotated[list[float] | None, Field(max_length=12, description=(
         "With levels: one increasing number per level placing it (default 1, 2, 3 ...: equal steps); "
         "log2 change per unit of score."))] = None,
+    trend: Annotated[Literal["linear", "linear+quadratic"], Field(description=(
+        "With levels: linear+quadratic also tests a BEND (a rise then a fall, or the reverse: the "
+        "quadratic term, same fit; the linear results do not change). `bend` then lists the genes that "
+        "peak / dip at bend FDR <= padj_max: bend = log2 height of the middle of the range over the "
+        "straight line joining the first and last levels (+ = peak; a rise that levels off also bends +, "
+        "so check per_donor_expression). Use it when a response peaks mid-way (an interferon response "
+        "at moderate severity)."))] = "linear",
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Differential expression: A vs B of one column (optionally within one cell type), a
@@ -1742,12 +1760,15 @@ async def differential_expression(
                 trend_note = "method: pseudobulk (a trend over levels is tested on donor pseudobulk sums)"
             body = {"split_by": column, "levels": levels, "scores": scores, "within_column": within_column,
                     "within_value": within_value, "replicate_key": replicate_key, "pb_method": pb_method,
-                    "covariates": covariates, "numeric_covariates": numeric_covariates, "donor_key": donor_key}
+                    "covariates": covariates, "numeric_covariates": numeric_covariates, "donor_key": donor_key,
+                    "trend": trend}
             if asked:
                 body["genes"] = asked
             r = await _post(f"{_ds(dataset_id)}/de/trend", body)
         elif scores is not None:
             raise ToolError("scores place the levels of a trend: give `levels` too.")
+        elif trend != "linear":
+            raise ToolError("trend='linear+quadratic' is a bend over ordered levels: give `levels` too.")
         elif group_a is not None or group_b is not None:
             if not (column and group_a and group_b):
                 raise ToolError("Between groups needs column, group_a and group_b.")
@@ -1824,6 +1845,8 @@ async def differential_expression(
                            f"{' < '.join(r['trend']['levels'])}, down = falls")
             if trend_note:
                 out["note_method"] = trend_note
+            if r.get("bend") is not None:
+                out["bend"] = _bend_table(r["bend"], padj_max, n)
         if r.get("numeric_readings"):  # how each numeric covariate's text was read
             out["numeric_readings"] = {
                 name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
@@ -1874,9 +1897,23 @@ async def differential_expression(
             "replicate_key": replicate_key, "covariates": covariates, "donor_key": donor_key,
             "numeric_covariates": numeric_covariates, "layer": layer, "min_pct": min_pct, "genes": genes,
             "filter": filter.model_dump() if filter is not None else None,
-            "levels": levels, "scores": scores}
+            "levels": levels, "scores": scores, "trend": trend}
     return await jobs.quick_or_job("differential_expression", dataset_id, reply,
                                    10**9 if genes else _max_chars(limit), body=call, exclusive=False)
+
+
+def _bend_table(rows: list[dict[str, Any]], padj_max: float, n: int) -> dict[str, Any]:
+    """A trend's bend genes at bend FDR <= padj_max: those that peak, then those that dip, the
+    largest bend first."""
+    sig = [b for b in rows if b.get("pval_adj") is not None and b["pval_adj"] <= padj_max]
+    peak = sorted((b for b in sig if b["bend"] > 0), key=lambda b: -b["bend"])
+    dip = sorted((b for b in sig if b["bend"] < 0), key=lambda b: b["bend"])
+    cols = ["gene", "bend", "pval_adj", "pval"]
+    return {"rule": f"bend FDR <= {padj_max}; bend = log2 height of the middle levels over the line joining "
+                    "the end levels (+ = peak, - = dip; a rise or fall that levels off bends too); no |bend| floor",
+            "n_peak": len(peak), "n_dip": len(dip), "columns": cols,
+            "peak": [[num(b.get(c)) for c in cols] for b in peak[:n]],
+            "dip": [[num(b.get(c)) for c in cols] for b in dip[:n]]}
 
 
 ASKED_CHARS = 6000  # asked genes' rows with every sample's counts up to this size; summarised above it
@@ -2041,7 +2078,8 @@ async def composition_test(
         "`conditions` IN THE ORDER GIVEN (R contr.poly coding; the first is the start), instead of "
         "an F across them; linear+quadratic also tests a rise-then-fall. Each row then has "
         "ratio_per_step (odds ratio per level step, logit) and points_per_step (change in mean "
-        "share, percentage points per step)."))] = None,
+        "share, percentage points per step); with linear+quadratic also quad_stat (the bend's "
+        "moderated t: + = a peak mid-way, - = a dip), quad_pval, quad_fdr."))] = None,
     scores: Annotated[list[float] | None, Field(description=(
         "With trend: one increasing number per level placing the levels (default 1, 2, 3 ...: "
         "equal steps); effects are then per unit of score."))] = None,

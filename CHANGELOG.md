@@ -6,6 +6,42 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
+### Added
+- Annotation labels are checked against genes their cell type lacks: a curated table of 24 types, each row with
+  its published source. A cluster called "Plasma cells" in which 98% of cells detect MS4A1 (CD20, which plasma
+  cells lose) now reads "Plasma cells (absent marker MS4A1 detected)" in the qualified labels, and the annotation
+  caution and Cluster evidence name the gene, its share and the source (QA round 13: class-switched memory B
+  cells called plasma cells). The rule: a group of 20+ cells where 50% or more detect a gene its type lacks. It
+  applies to every annotator; the marker database check (REST + MCP) gains an absent-marker column.
+- Discover import: search by author name. The authors of each study come from Crossref, fetched once per DOI in
+  the background (8 requests for all 395 papers) and kept on disk; a first or last author's name ranks that
+  study first. Rows show the authors, journal and year, and why each one matched ("first author: Stephenson E").
+  `CROSSREF_LOOKUP=false` turns it off; `CROSSREF_MAILTO` is optional and empty by default; with
+  `PUBLIC_IMPORT_LOCAL_DIR` set no Crossref request is made. MCP `search_public_datasets` results carry `paper`
+  and `matched_by`.
+- Pseudobulk DE trend: "Also test a bend" tests the quadratic term on the same fit (limma-voom moderated t, edgeR
+  QL F) and finds genes that peak or dip mid-way along ordered levels (atlas CD14 monocytes: ISG15 and IFI44L
+  peak at moderate severity, bend FDR < 0.01, linear adj. p 0.087 and 0.73). The bend is in log2: how far the
+  middle levels sit above the line joining the end levels. Matches R limma 3.68.1 and edgeR 4.10.0 (`lev.Q`);
+  linear results do not change. MCP `differential_expression(trend="linear+quadratic")`.
+
+### Changed
+- Reference mapping leaves immune receptor V, D and J genes out of its variable genes by default (choose on the
+  card: vdj | vdj_constant | off; recorded in History and the replay script). On the COVID PBMC atlas B-cell
+  accuracy rose 0.6-0.8 points and fewer cells were called "not in reference". Ambient correction's quick
+  clusters follow the same rule (no measurable change to the contamination estimate).
+- Composition trend: the bend's statistic (`quad_stat`) is now signed like the DE bend, + for a peak mid-way
+  and - for a dip (it was R's `.Q` t, negative for a peak). The p values and FDR do not change.
+- The activity, TF motif and pseudotime-gene memory estimate leaves 8% or more headroom on row-stored data
+  (factor 1.05 -> 1.12).
+
+### Fixed
+- Genes along pseudotime no longer run a server out of memory on large datasets kept on disk: on a 647,000-cell
+  atlas the request was killed at 30 GB, and now holds about 10.9 GB (moments and row reads in blocks; rows of a
+  dataset on disk are read a block at a time for the marker panel, communication and Moran's I too).
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

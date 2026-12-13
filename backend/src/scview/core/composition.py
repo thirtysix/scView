@@ -88,7 +88,8 @@ class GroupResult:
     # A trend over ordered conditions (``trend``): stat / pval / fdr above are the linear
     # term's; the change per level step as an odds ratio (logit: the fitted line through the
     # level means) and in percentage points of the mean shares (descriptive, unadjusted);
-    # the quadratic term's moderated t, p and FDR when asked.
+    # the quadratic term's moderated t, p and FDR when asked (t signed as a bend: + = a peak,
+    # the opposite of R's .Q t; since v1.02, as pseudobulk DE's bend).
     ratio_per_step: float | None = None
     points_per_step: float | None = None
     quad_stat: float | None = None
@@ -800,8 +801,10 @@ def composition_test(
         if trend == "linear+quadratic":
             quad = moderated_test(Y, X, [2], robust=robust)
             qfdr = _bh(quad.pval)
+            # signed like the bend in pseudobulk DE: + = a peak (R's .Q t is negative for one)
+            sign = float(np.sign(trend_coding.bend_unit(level_x)))
             for gi, gr in enumerate(result.groups):
-                gr.quad_stat, gr.quad_pval = _finite(quad.stat[gi]), _finite(quad.pval[gi])
+                gr.quad_stat, gr.quad_pval = _finite(sign * quad.stat[gi]), _finite(quad.pval[gi])
                 gr.quad_fdr = _finite(qfdr[gi])
             result.n_significant_quadratic = int(np.nansum(qfdr < FDR))
     result.tested = True

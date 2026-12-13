@@ -18,6 +18,8 @@ export const QC_HELP: Record<string, string> = {
     "What leads the cluster's marker list. Sex genes (XIST, Y genes) first: cells of one sex or donor split from their type. Mostly small RNAs, pseudogenes or unnamed genes: a technical cluster more likely than a cell type. A caution, not a label.",
   "evidence.cnv":
     "The share of the cluster's cells in CNV-high clusters of the saved copy-number result (Unified View > Copy number). Mostly CNV-high marks likely tumour cells: scView never labels such a cluster Low-quality cells. Inferred from expression, not a diagnosis.",
+  "evidence.absent":
+    "A gene the label's cell type lacks, by its textbook definition (plasma cells lose MS4A1, T cells have no CD19), is in at least half of the cluster's cells. The cluster may be another type, a mixture, or the label may rest on genes two types share. The genes and their sources are a small curated table.",
   "clusterqc.mito_cells":
     "Share of the cluster's cells with any mitochondrial read. In nuclei the median cell has none, so a median of 0% hides contamination; a cluster where far more nuclei carry mito reads has cytoplasm or whole cells in it. Hover a value for its mean share of reads.",
   "evidence.types":
@@ -42,6 +44,8 @@ export const QC_HELP: Record<string, string> = {
     "The import is refused when fewer of the table's labelled rows than this name a cell here, since a table whose names are written differently would label almost nothing. Lower it only when the table also holds cells of other datasets.",
   "evidence.decision":
     "The label scView gave the cluster itself, without asking the AI, or would give it in an AI annotation. Fixed rules on the numbers above, not a model.",
+  "mapping.receptor-genes":
+    "B and T cells each express the V genes of their own receptor (IGHV, IGKV, TRBV ...). Among the variable genes they pull a cell toward reference cells sharing its V gene, not its type. Leaving out the V, D and J genes of both datasets is the default; constant genes (IGHM, IGKC, TRAC) stay unless you choose otherwise.",
   "run.receptor-genes":
     "B and T cells each express the V genes of their own receptor (IGHV, IGKV, TRBV ...). When they are among the variable genes, clusters of one cell type can split by clone. Leaving out the V, D and J genes is the default; constant genes (IGHM, IGKC, TRAC) carry isotype and lineage and stay unless you choose otherwise.",
 };

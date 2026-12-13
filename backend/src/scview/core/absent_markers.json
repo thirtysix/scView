@@ -1,0 +1,75 @@
+{
+  "version": "2026-12-13",
+  "about": "Genes a cell type does not express (or barely), from the protein definitions of flow cytometry and of the plasma-cell program. Each type lists only genes whose absence is textbook (a lineage gate or a defining loss), never ambient-prone genes (haemoglobin, immunoglobulins, LYZ, S100A8/9). Red cells and platelets are left out: they hold little RNA of their own, so their droplets often carry a leukocyte's (PTPRC in 30-85% of the authors' platelet and red-cell groups of a PBMC atlas). A label matches a type by name, by Cell Ontology term, or as a descendant term; core/absent_markers.py reads it.",
+  "sources": {
+    "maecker2012": {
+      "citation": "Maecker HT, McCoy JP, Nussenblatt R. Standardizing immunophenotyping for the Human Immunology Project. Nat Rev Immunol 12:191-200 (2012)",
+      "doi": "10.1038/nri3158"
+    },
+    "nutt2015": {
+      "citation": "Nutt SL, Hodgkin PD, Tarlinton DM, Corcoran LM. The generation of antibody-secreting plasma cells. Nat Rev Immunol 15:160-171 (2015)",
+      "doi": "10.1038/nri3795"
+    },
+    "cossarizza2021": {
+      "citation": "Cossarizza A et al. Guidelines for the use of flow cytometry and cell sorting in immunological studies (third edition). Eur J Immunol 51:2708-3145 (2021)",
+      "doi": "10.1002/eji.202170126"
+    },
+    "hermiston2003": {
+      "citation": "Hermiston ML, Xu Z, Weiss A. CD45: a critical regulator of signaling thresholds in immune cells. Annu Rev Immunol 21:107-137 (2003)",
+      "doi": "10.1146/annurev.immunol.21.120601.140946"
+    }
+  },
+  "types": [
+    {"type": "T cell", "cl": "CL:0000084", "human": ["CD19", "MS4A1", "CD14"], "mouse": ["Cd19", "Ms4a1", "Cd14"],
+     "sources": ["maecker2012"], "why": "T cells are gated CD3+ CD19- CD20- CD14-"},
+    {"type": "B cell", "cl": "CL:0000236", "human": ["CD3E", "CD3D", "CD14"], "mouse": ["Cd3e", "Cd3d", "Cd14"],
+     "sources": ["maecker2012"], "why": "B cells are gated CD3- CD14- CD19+ CD20+"},
+    {"type": "Natural killer cell", "cl": "CL:0000623", "aliases": ["NK cell"],
+     "human": ["CD3D", "CD19", "MS4A1", "CD14"], "mouse": ["Cd3d", "Cd19", "Ms4a1", "Cd14"],
+     "sources": ["maecker2012"], "why": "NK cells are gated CD3- CD19- CD14- CD56+; CD3E is left out: NK cells carry cytoplasmic CD3E (CD56-bright NK cells detect its RNA in 66% of cells)"},
+    {"type": "Monocyte", "cl": "CL:0000576", "human": ["CD3E", "CD3D", "CD19", "MS4A1"],
+     "mouse": ["Cd3e", "Cd3d", "Cd19", "Ms4a1"],
+     "sources": ["maecker2012"], "why": "monocytes are gated CD3- CD19- CD20- (CD14 and CD16 set their subsets)"},
+    {"type": "Dendritic cell", "cl": "CL:0000451", "human": ["CD3E", "CD19", "MS4A1"], "mouse": ["Cd3e", "Cd19", "Ms4a1"],
+     "sources": ["maecker2012"], "why": "dendritic cells are gated lineage-negative (CD3, CD19, CD20) HLA-DR+"},
+    {"type": "Plasmacytoid dendritic cell", "cl": "CL:0000784", "human": ["CD3E", "CD19", "MS4A1", "CD14"],
+     "mouse": ["Cd3e", "Cd19", "Ms4a1", "Cd14"],
+     "sources": ["maecker2012"], "why": "pDCs are gated lineage-negative (CD3, CD14, CD19, CD20) HLA-DR+ CD123+"},
+    {"type": "Plasma cell", "cl": "CL:0000786", "human": ["MS4A1", "PAX5"], "mouse": ["Ms4a1", "Pax5"],
+     "sources": ["nutt2015"], "why": "BLIMP1 represses PAX5 and the B-cell program: plasma cells lose CD20 (MS4A1)"},
+    {"type": "Plasmablast", "cl": "CL:0000980", "human": ["MS4A1"], "mouse": ["Ms4a1"],
+     "sources": ["nutt2015", "maecker2012"], "why": "plasmablasts are gated CD19+ CD20- CD27hi CD38hi"},
+    {"type": "Macrophage", "cl": "CL:0000235", "human": ["CD3E", "CD19", "MS4A1"], "mouse": ["Cd3e", "Cd19", "Ms4a1"],
+     "sources": ["cossarizza2021"], "why": "myeloid cells are gated CD3- CD19- (lineage-negative for T and B cells)"},
+    {"type": "Neutrophil", "cl": "CL:0000775", "human": ["CD3E", "CD19", "MS4A1"], "mouse": ["Cd3e", "Cd19", "Ms4a1"],
+     "sources": ["cossarizza2021"], "why": "granulocytes are gated CD3- CD19-"},
+    {"type": "Eosinophil", "cl": "CL:0000771", "human": ["CD3E", "CD19", "MS4A1"], "mouse": ["Cd3e", "Cd19", "Ms4a1"],
+     "sources": ["cossarizza2021"], "why": "granulocytes are gated CD3- CD19-"},
+    {"type": "Basophil", "cl": "CL:0000767", "human": ["CD3E", "CD19", "MS4A1"], "mouse": ["Cd3e", "Cd19", "Ms4a1"],
+     "sources": ["cossarizza2021"], "why": "basophils are gated lineage-negative (CD3, CD19, CD20)"},
+    {"type": "Mast cell", "cl": "CL:0000097", "human": ["CD3E", "CD19", "MS4A1"], "mouse": ["Cd3e", "Cd19", "Ms4a1"],
+     "sources": ["cossarizza2021"], "why": "mast cells are gated lineage-negative (CD3, CD19, CD20) KIT+ FCER1A+"},
+    {"type": "Endothelial cell", "cl": "CL:0000115", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Epithelial cell", "cl": "CL:0000066", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Fibroblast", "cl": "CL:0000057", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Hepatocyte", "cl": "CL:0000182", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Keratinocyte", "cl": "CL:0000312", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Neuron", "cl": "CL:0000540", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Astrocyte", "cl": "CL:0000127", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Oligodendrocyte", "cl": "CL:0000128", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Smooth muscle cell", "cl": "CL:0000192", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Cardiac muscle cell", "cl": "CL:0000746", "aliases": ["Cardiomyocyte"], "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"},
+    {"type": "Adipocyte", "cl": "CL:0000136", "human": ["PTPRC"], "mouse": ["Ptprc"],
+     "sources": ["hermiston2003"], "why": "CD45 (PTPRC) is limited to haematopoietic cells"}
+  ]
+}

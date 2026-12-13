@@ -158,6 +158,10 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "Between groups: genes that rise or fall along three or more ordered levels of a column (the order set "
      "with arrows, from the column's saved order), on donor pseudobulk with limma-voom or edgeR QL; log2FC is "
      "the change per level step; a picked gene's donors plotted per level"),
+    ("Unified View > DE > Ordered (trend) > Also test a bend", "bend, peak, rise then fall, quadratic",
+     "the trend's quadratic term too: genes that peak or dip mid-way along the levels (an interferon response "
+     "at moderate severity), Bend in log2 = how far the middle levels sit above the line joining the end "
+     "levels, Bend FDR; the linear results do not change"),
     ("Unified View > Activity > TFs (CollecTRI)", "", "transcription factor activity"),
     ("Unified View > Activity > Pathways (PROGENy)", "", "pathway activity"),
     ("Unified View > Activity > Cytokine response", "CytoSig", "CytoSig cytokine response per group"),

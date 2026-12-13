@@ -1,0 +1,422 @@
+{
+ "status": "ok",
+ "message-type": "work-list",
+ "message-version": "1.0.0",
+ "message": {
+  "total-results": 5,
+  "items": [
+   {
+    "DOI": "10.1038/s41588-023-01435-6",
+    "author": [
+     {
+      "given": "Abhishek",
+      "family": "Sampath Kumar",
+      "sequence": "first"
+     },
+     {
+      "given": "Luyi",
+      "family": "Tian",
+      "sequence": "additional"
+     },
+     {
+      "given": "Adriano",
+      "family": "Bolondi",
+      "sequence": "additional"
+     },
+     {
+      "given": "Amèlia Aragonés",
+      "family": "Hernández",
+      "sequence": "additional"
+     },
+     {
+      "given": "Robert",
+      "family": "Stickels",
+      "sequence": "additional"
+     },
+     {
+      "given": "Helene",
+      "family": "Kretzmer",
+      "sequence": "additional"
+     },
+     {
+      "given": "Evan",
+      "family": "Murray",
+      "sequence": "additional"
+     },
+     {
+      "given": "Lars",
+      "family": "Wittler",
+      "sequence": "additional"
+     },
+     {
+      "given": "Maria",
+      "family": "Walther",
+      "sequence": "additional"
+     },
+     {
+      "given": "Gabriel",
+      "family": "Barakat",
+      "sequence": "additional"
+     },
+     {
+      "given": "Fei",
+      "family": "Chen",
+      "sequence": "additional"
+     },
+     {
+      "given": "Alexander",
+      "family": "Meissner",
+      "sequence": "additional"
+     }
+    ],
+    "title": [
+     "Spatiotemporal transcriptomic maps of whole mouse embryos at the onset of organogenesis"
+    ],
+    "container-title": [
+     "Nature Genetics"
+    ],
+    "short-container-title": [
+     "Nat Genet"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2023,
+       7
+      ]
+     ]
+    }
+   },
+   {
+    "DOI": "10.1038/s41591-021-01329-2",
+    "author": [
+     {
+      "name": "Cambridge Institute of Therapeutic Immunology and Infectious Disease-National Institute of Health Research (CITIID-NIHR) COVID-19 BioResource Collaboration",
+      "sequence": "first"
+     },
+     {
+      "given": "Emily",
+      "family": "Stephenson",
+      "sequence": "first"
+     },
+     {
+      "given": "Gary",
+      "family": "Reynolds",
+      "sequence": "additional"
+     },
+     {
+      "given": "Rachel A.",
+      "family": "Botting",
+      "sequence": "additional"
+     },
+     {
+      "given": "Fernando J.",
+      "family": "Calero-Nieto",
+      "sequence": "additional"
+     },
+     {
+      "given": "Michael D.",
+      "family": "Morgan",
+      "sequence": "additional"
+     },
+     {
+      "given": "Zewen Kelvin",
+      "family": "Tuong",
+      "sequence": "additional"
+     },
+     {
+      "given": "Karsten",
+      "family": "Bach",
+      "sequence": "additional"
+     },
+     {
+      "given": "Waradon",
+      "family": "Sungnak",
+      "sequence": "additional"
+     },
+     {
+      "given": "Kaylee B.",
+      "family": "Worlock",
+      "sequence": "additional"
+     },
+     {
+      "given": "Berthold",
+      "family": "Göttgens",
+      "sequence": "additional"
+     },
+     {
+      "given": "Muzlifah",
+      "family": "Haniffa",
+      "sequence": "additional"
+     }
+    ],
+    "title": [
+     "Single-cell multi-omics analysis of the immune response in COVID-19"
+    ],
+    "container-title": [
+     "Nature Medicine"
+    ],
+    "short-container-title": [
+     "Nat Med"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2021,
+       4,
+       20
+      ]
+     ]
+    }
+   },
+   {
+    "DOI": "10.1002/hep4.1854",
+    "author": [
+     {
+      "given": "Tallulah S.",
+      "family": "Andrews",
+      "sequence": "first"
+     },
+     {
+      "given": "Jawairia",
+      "family": "Atif",
+      "sequence": "additional"
+     },
+     {
+      "given": "Jeff C.",
+      "family": "Liu",
+      "sequence": "additional"
+     },
+     {
+      "given": "Catia T.",
+      "family": "Perciani",
+      "sequence": "additional"
+     },
+     {
+      "given": "Xue‐Zhong",
+      "family": "Ma",
+      "sequence": "additional"
+     },
+     {
+      "given": "Cornelia",
+      "family": "Thoeni",
+      "sequence": "additional"
+     },
+     {
+      "given": "Michal",
+      "family": "Slyper",
+      "sequence": "additional"
+     },
+     {
+      "given": "Gökcen",
+      "family": "Eraslan",
+      "sequence": "additional"
+     },
+     {
+      "given": "Asa",
+      "family": "Segerstolpe",
+      "sequence": "additional"
+     },
+     {
+      "given": "Justin",
+      "family": "Manuel",
+      "sequence": "additional"
+     },
+     {
+      "given": "Gary D.",
+      "family": "Bader",
+      "sequence": "additional"
+     },
+     {
+      "given": "Sonya A.",
+      "family": "MacParland",
+      "sequence": "additional"
+     }
+    ],
+    "title": [
+     "Single‐Cell, Single‐Nucleus, and Spatial RNA Sequencing of the Human Liver Identifies Cholangiocyte and Mesenchymal Heterogeneity"
+    ],
+    "container-title": [
+     "Hepatology Communications"
+    ],
+    "short-container-title": [
+     "Hepatol Commun"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2021,
+       11,
+       18
+      ]
+     ]
+    }
+   },
+   {
+    "DOI": "10.1002/mco2.71022",
+    "author": [
+     {
+      "given": "Ashraf",
+      "family": "Zaman",
+      "sequence": "first"
+     },
+     {
+      "given": "Emily",
+      "family": "Holton",
+      "sequence": "additional"
+     },
+     {
+      "given": "Madhavi",
+      "family": "Pandya",
+      "sequence": "additional"
+     },
+     {
+      "given": "Genevieve",
+      "family": "Shillington",
+      "sequence": "additional"
+     },
+     {
+      "given": "Cecile",
+      "family": "Escher",
+      "sequence": "additional"
+     },
+     {
+      "given": "Kavitha Krishna",
+      "family": "Sudhakar",
+      "sequence": "additional"
+     },
+     {
+      "given": "Agota",
+      "family": "Tuzesi",
+      "sequence": "additional"
+     },
+     {
+      "given": "Ashish",
+      "family": "Mehta",
+      "sequence": "additional"
+     },
+     {
+      "given": "Eric",
+      "family": "Lam",
+      "sequence": "additional"
+     },
+     {
+      "given": "Rachael",
+      "family": "Zekanovic",
+      "sequence": "additional"
+     },
+     {
+      "given": "Walter",
+      "family": "Muskovic",
+      "sequence": "additional"
+     },
+     {
+      "given": "Joseph E.",
+      "family": "Powell",
+      "sequence": "additional"
+     }
+    ],
+    "title": [
+     "A State‐Resolved Single‐Cell and Spatial Atlas Reveals\n                    <i>IDH</i>\n                    ‐Associated Differences in Malignant and Immune Architecture in Diffuse Glioma"
+    ],
+    "container-title": [
+     "MedComm"
+    ],
+    "short-container-title": [
+     "MedComm"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2026,
+       10
+      ]
+     ]
+    }
+   },
+   {
+    "DOI": "10.1038/s41586-025-09113-9",
+    "author": [
+     {
+      "name": "The Tabula Microcebus Consortium",
+      "sequence": "first"
+     },
+     {
+      "given": "Antoine",
+      "family": "de Morree",
+      "sequence": "additional"
+     },
+     {
+      "given": "Iwijn",
+      "family": "De Vlaminck",
+      "sequence": "additional"
+     },
+     {
+      "given": "Liza",
+      "family": "Shapiro",
+      "sequence": "additional"
+     },
+     {
+      "given": "Andriamahery",
+      "family": "Razafindrakoto",
+      "sequence": "additional"
+     },
+     {
+      "given": "Hajanirina Noëline",
+      "family": "Ravelonjanahary",
+      "sequence": "additional"
+     },
+     {
+      "given": "Patricia",
+      "family": "Wright",
+      "sequence": "additional"
+     },
+     {
+      "given": "Anne D.",
+      "family": "Yoder",
+      "sequence": "additional"
+     },
+     {
+      "given": "Cathy V.",
+      "family": "Williams",
+      "sequence": "additional"
+     },
+     {
+      "given": "Robert",
+      "family": "Schopler",
+      "sequence": "additional"
+     },
+     {
+      "given": "Stephen R.",
+      "family": "Quake",
+      "sequence": "additional"
+     },
+     {
+      "given": "Mark A.",
+      "family": "Krasnow",
+      "sequence": "additional"
+     }
+    ],
+    "title": [
+     "A molecular cell atlas of mouse lemur, an emerging model primate"
+    ],
+    "container-title": [
+     "Nature"
+    ],
+    "short-container-title": [
+     "Nature"
+    ],
+    "issued": {
+     "date-parts": [
+      [
+       2025,
+       7,
+       30
+      ]
+     ]
+    }
+   }
+  ],
+  "items-per-page": 10
+ }
+}

@@ -592,6 +592,24 @@ def test_check_gives_each_label_its_verdict_and_suggestions(installed):
     assert res["suggestion_sources"] == ["PanglaoDB", "CellMarker 2.0"]
 
 
+def test_the_check_reads_the_genes_each_labelled_type_lacks(installed):
+    """v1.02 (QA round 13): "Plasma cells" on B cells. Its cells detect MS4A1, which plasma cells lose: the
+    label is contradicted; "B" lacks CD3E / CD3D / CD14 as B cells do; a name no type matches is not judged."""
+    a = _cells(extra={"Plasma cells": ["MS4A1", "JCHAIN", "MZB1", "XBP1"]})
+    res = mdb.check(a, "lab", "human", mdb.load(installed))
+    by = {r["label"]: r for r in res["labels"]}
+    plasma = by["Plasma cells"]["absent_markers"]
+    assert plasma["contradicted"] and [x["gene"] for x in plasma["genes"] if x["detected"]] == ["MS4A1"]
+    assert plasma["not_measured"] == [] and plasma["sources"][0]["doi"] == "10.1038/nri3795"
+    assert by["Plasma cells"]["absent_text"].startswith("MS4A1 in 100% of cells (plasma cells lack it)")
+    assert not by["B"]["absent_markers"]["contradicted"]
+    b = by["B"]["absent_markers"]
+    assert [x["gene"] for x in b["genes"]] == ["CD3E", "CD3D"] and b["not_measured"] == ["CD14"]
+    assert by["B"]["absent_text"].endswith("under the 50% bar (B cells lack it)")  # background counts here
+    assert by["Zorblax"]["absent_markers"] is None and by["Zorblax"]["absent_text"] == ""
+    assert res["absent_markers"]["n_contradicted"] == 1 and res["absent_markers"]["rule"]["min_share"] == 0.5
+
+
 def test_the_check_says_which_databases_it_could_not_use_and_why(installed, tmp_path, raw):
     """QA round 13: on a batch node CellMarker 3.0 / 2.0 and ACT timed out; the check's reply said
     verdict_sources ["PanglaoDB"] and nothing about the three it did not use."""

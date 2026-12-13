@@ -11,12 +11,14 @@ import {
 } from "@/api/labelTransfer";
 import { Caption } from "@/components/common/Caption";
 import { HoverTip } from "@/components/common/InfoTip";
+import { Help } from "@/components/common/Help";
 import { useDatasetRefresh } from "@/hooks/useDatasetRefresh";
 import { aboutGb, METHOD_LABELS, referenceChoices, unmappedLevel } from "@/lib/labelTransfer";
 import { useDatasetStore } from "@/stores/datasetStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useViewStore } from "@/stores/viewStore";
 import { errorMessage } from "@/lib/errorMessage";
+import { RECEPTOR_GENES_OPTION_LABELS } from "@/lib/pipelineParams";
 
 const pct = (v: number) => `${(100 * v).toFixed(v < 0.1 ? 1 : 0)}%`;
 
@@ -48,6 +50,7 @@ export function ReferenceMappingCard({
   const [column, setColumn] = useState("");
   const [method, setMethod] = useState<LabelTransferMethod>("projection");
   const [k, setK] = useState(15);
+  const [receptor, setReceptor] = useState("vdj");
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState("");
   const [result, setResult] = useState<LabelTransferSummary | null>(null);
@@ -65,6 +68,7 @@ export function ReferenceMappingCard({
         if (!live || !i?.methods) return;
         setInfo(i);
         setK(i.k);
+        setReceptor(i.exclude_receptor ?? "vdj");
         setResult(i.saved[i.saved.length - 1] ?? null);
       })
       .catch(() => {}); // an older backend without the route: the card stays hidden
@@ -104,7 +108,7 @@ export function ReferenceMappingCard({
     try {
       const r = await runLabelTransfer(
         datasetId,
-        { reference_id: refId, label_column: column, method, k },
+        { reference_id: refId, label_column: column, method, k, exclude_receptor: receptor },
         { onProgress: setProgress, signal: abort.current.signal },
       );
       setResult(r);
@@ -209,6 +213,22 @@ export function ReferenceMappingCard({
                 aria-label="Neighbours"
               />
             </label>
+            <label className="flex items-center gap-1">
+              <Help id="mapping.receptor-genes">Immune receptor genes</Help>
+              <select
+                className="rounded border px-1 py-0.5"
+                value={receptor}
+                disabled={running}
+                onChange={(e) => setReceptor(e.target.value)}
+                aria-label="Immune receptor genes"
+              >
+                {(info.exclude_receptor_modes ?? ["vdj", "vdj_constant", "off"]).map((m) => (
+                  <option key={m} value={m}>
+                    {RECEPTOR_GENES_OPTION_LABELS[m] ?? m}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
           {check && !check.ok && <p className="text-amber-700">{check.reason}</p>}
           {check?.ok && (
@@ -248,6 +268,11 @@ export function ReferenceMappingCard({
                   not in reference
                 </HoverTip>
               </p>
+              {result.receptor_text && (
+                <p className="text-slate-500" data-testid="reference-mapping-receptor">
+                  {result.receptor_text}
+                </p>
+              )}
               {(result.shift ?? 1) >= SHIFT_NOTE && (
                 <p className="text-amber-700" data-testid="reference-mapping-shift">
                   This dataset sits {result.shift!.toFixed(1)}x farther from the reference than its own cells do (another

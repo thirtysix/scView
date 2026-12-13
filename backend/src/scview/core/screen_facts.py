@@ -137,13 +137,17 @@ def _de_lines(adaptor, result_id: str) -> tuple[list[str], str]:
         up = up[np.argsort(-lfc[up], kind="stable")][:TOP_GENES]
         down = down[np.argsort(lfc[down], kind="stable")][:TOP_GENES]
         n_up, n_down = int((ok & (lfc > 0)).sum()), int((ok & (lfc < 0)).sum())
-        return [
+        lines = [
             f"\n## The DE result on screen [{TAG}]",
             f"- {r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {n_up} genes rise and {n_down} "
             f"fall along the levels (linear trend, adjusted p < {SIG_PADJ:g}) [{TAG}]",
             f"- Rising most (log2FC per step): {genes(up)} [{TAG}]",
             f"- Falling most (log2FC per step): {genes(down)} [{TAG}]",
-        ], f"{r.label}: {n_up} rise, {n_down} fall"
+        ]
+        bend = getattr(r, "bend", None)  # results stored before v1.02 have none
+        if bend is not None:
+            lines += _bend_lines(bend)
+        return lines, f"{r.label}: {n_up} rise, {n_down} fall"
     n_up, n_down = int((ok & (lfc >= SIG_LFC)).sum()), int((ok & (lfc <= -SIG_LFC)).sum())
     sig = (f"{n_up} genes up and {n_down} down in {a} (adjusted p < {SIG_PADJ:g}, |log2FC| >= "
            f"{SIG_LFC:g})" if r.pvals_adj is not None else
@@ -158,6 +162,26 @@ def _de_lines(adaptor, result_id: str) -> tuple[list[str], str]:
         lines.append(f"- {r.n_skipped:,} genes were not tested (detected in too few cells of either "
                      f"group) [{TAG}]")
     return lines, f"{r.label}: {n_up} up, {n_down} down"
+
+
+def _bend_lines(bend: dict) -> list[str]:
+    """A trend's bend (the quadratic term): genes that peak or dip along the levels at bend FDR
+    < SIG_PADJ, by the size of the bend (log2 height of the mid-range over the end line)."""
+    eff = np.asarray(bend["bend"], dtype=np.float64)
+    q = np.asarray(bend["pvals_adj"], dtype=np.float64)
+    ok = np.isfinite(q) & (q < SIG_PADJ)
+    peak, dip = np.flatnonzero(ok & (eff > 0)), np.flatnonzero(ok & (eff < 0))
+
+    def shown(idx) -> str:
+        return ", ".join(f"{bend['genes'][i]} ({eff[i]:+.2f})" for i in idx[:TOP_GENES]) or "none"
+
+    return [
+        f"- Bend tested (the middle levels above or below the line joining the end levels; above is a peak or "
+        f"a rise that levels off, check a gene's donors per level): {len(peak)} genes "
+        f"peak and {len(dip)} dip (bend FDR < {SIG_PADJ:g}) [{TAG}]",
+        f"- Peaking most (log2 above the line): {shown(peak[np.argsort(-eff[peak], kind='stable')])} [{TAG}]",
+        f"- Dipping most (log2 below the line): {shown(dip[np.argsort(eff[dip], kind='stable')])} [{TAG}]",
+    ]
 
 
 def _enrichment_lines(adaptor, column: str, group: str) -> tuple[list[str], str]:

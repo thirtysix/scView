@@ -59,6 +59,10 @@ class StoredResult:
     created_at: float = field(default_factory=time.time)  # epoch seconds
     # What was compared (mode, groups, column, within, method, replicate key).
     comparison: dict[str, Any] = field(default_factory=dict)
+    # A trend with its bend tested (/de/trend, trend="linear+quadratic"): "genes", "bend" (log2,
+    # + = a peak), "stats", "pvals", "pvals_adj". Kept beside the linear arrays, never in them:
+    # GSEA, enrichment, activity, overlap and the co-pilot read the linear statistic.
+    bend: dict[str, np.ndarray] | None = None
 
     @property
     def score_metric(self) -> str:
@@ -117,8 +121,9 @@ def describe(comparison: dict[str, Any]) -> str:
         if isinstance(within, list):
             within = ", ".join(map(str, within))
         scope = within if comparison.get("within_column") and within is not None else "All cells"
-        return (f"{scope}: trend over {order_text(comparison.get('levels') or [], comparison.get('scores'))} "
-                f"({method})")
+        bend = " + bend" if comparison.get("trend") == "linear+quadratic" else ""
+        return (f"{scope}: trend{bend} over "
+                f"{order_text(comparison.get('levels') or [], comparison.get('scores'))} ({method})")
     if comparison.get("mode") != "groups":
         return f"DE result ({method})"
     within = comparison.get("within_value")
@@ -136,12 +141,14 @@ def remember(
     n_skipped: int = 0,
     comparison: dict[str, Any] | None = None,
     adaptor: Any = None,
+    bend: Iterable[Any] | None = None,
 ) -> str:
     """Keep a DE result's genes (objects with gene, logfoldchange, pval, and
     optionally pval_adj and stat), the prefilter that chose them and what was
     compared; returns the id to ask for them by. Also kept in the results store
     (with the data's fingerprint when the adaptor is given), so the id still
-    works after a restart."""
+    works after a restart. ``bend``: a trend's bend rows (objects with gene, bend, stat, pval,
+    pval_adj), kept as ``StoredResult.bend``."""
     rows = list(genes)
     comparison = {**(comparison or {}), "method": method}
     adj = None
@@ -162,6 +169,7 @@ def remember(
         pvals_adj=adj,
         label=describe(comparison),
         comparison=comparison,
+        bend=_bend_arrays(bend) if bend is not None else None,
     )
     result_id = uuid.uuid4().hex
     with _lock:
@@ -171,6 +179,17 @@ def remember(
     results_store.keep(dataset_id, KIND, stored, key=stored.label, label=stored.label,
                        params=comparison, result_id=result_id, adaptor=adaptor)
     return result_id
+
+
+def _bend_arrays(rows: Iterable[Any]) -> dict[str, np.ndarray]:
+    rows = list(rows)
+    return {
+        "genes": np.array([str(b.gene) for b in rows], dtype=str),
+        "bend": np.array([b.bend for b in rows], dtype=np.float64),
+        "stats": np.array([np.nan if b.stat is None else b.stat for b in rows], dtype=np.float64),
+        "pvals": np.array([b.pval for b in rows], dtype=np.float64),
+        "pvals_adj": np.array([b.pval_adj for b in rows], dtype=np.float64),
+    }
 
 
 def _put(result_id: str, stored: StoredResult) -> None:

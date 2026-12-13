@@ -71,7 +71,7 @@ def test_trend_matches_limma(tag, tr, cov, scores):
         row = ref.loc[g.group]
         assert g.stat == pytest.approx(row.tL, rel=1e-6)
         assert g.pval == pytest.approx(row.pL, rel=1e-6)
-        assert g.quad_stat == pytest.approx(row.tQ, rel=1e-6)
+        assert g.quad_stat == pytest.approx(-row.tQ, rel=1e-6)  # + = a peak: R's .Q t flipped
         assert g.quad_pval == pytest.approx(row.pQ, rel=1e-6)
         if np.isfinite(row.dfp):
             assert g.df_prior == pytest.approx(row.dfp, rel=1e-6)
