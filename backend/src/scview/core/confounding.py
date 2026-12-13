@@ -373,6 +373,25 @@ _NOT_REGION_WORDS = frozenset(("in", "donor", "patient", "individual", "subject"
 REGION_MAX_LEVELS = 50
 
 
+# A "site" may be a part of the body (BiopsySite, anatomical_site) or the place the samples came from
+# (QA round 13: the 'Site' of a COVID-19 cohort holds three hospitals and a lab, and a warning called it
+# "a region or tissue difference"). Only a name with a body word is said as a region or tissue.
+_BODY_WORDS = (REGION_WORDS - {"site"}) | frozenset(("biopsy", "body", "brain"))
+_CENTRE_WORDS = frozenset(("centre", "center", "centres", "centers", "hospital", "hospitals", "clinic",
+                           "clinics", "institution", "institute", "collection", "cohort", "lab", "laboratory"))
+
+
+def place_difference(name: str) -> str:
+    """What a difference along a region-like column is, in words: "a region or tissue difference" for a
+    part of the body, "a difference between centres" for a hospital or centre, else the column's name."""
+    words = set(name_words(str(name).removesuffix("_ontology_term_id")))
+    if words & _BODY_WORDS:
+        return "a region or tissue difference"
+    if words & _CENTRE_WORDS:
+        return "a difference between centres"
+    return f"a '{name}' difference"
+
+
 def is_region_column(name: str) -> bool:
     """An obs column named for where the cells were taken (REGION_WORDS), not a technology,
     batch or protocol column (those have their own checks)."""
@@ -446,7 +465,7 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
         others = [h["column"] for h in hits[1:]]
         also = f", and so {'do' if len(others) > 1 else 'does'} {_shown(others)}" if others else ""
         out.append(f"'{first['column']}' lines up with the compared groups ({split}){also}: "
-                   f"{differs} here may be a region or tissue difference, and this comparison "
+                   f"{differs} here may be {place_difference(first['column'])}, and this comparison "
                    f"cannot separate the two; only data with each '{first['column']}' value on "
                    "both sides can.")
     keep = pd.notna(side_of)
@@ -489,7 +508,7 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
             out.append(
                 f"'{col}' {word} {_shown(levels)} {'is' if len(levels) == 1 else 'are'} only in {k} "
                 f"({share:.0%} of its cells, from {n_with} of its {n_side} '{sample_key}' values): "
-                f"{differs} between the sides may be a region or tissue difference "
+                f"{differs} between the sides may be {place_difference(col)} "
                 f"({_shown(levels)} vs other '{col}'), not {versus}. To check, compare within one "
                 f"'{col}' value, or leave those cells out.")
             done.add(col)

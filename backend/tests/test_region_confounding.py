@@ -58,6 +58,25 @@ def test_region_on_one_side_names_the_value_side_and_donors():
     assert REGION in w[0] and "compare within one 'tissue' value" in w[0]
 
 
+def test_a_site_that_is_a_centre_is_not_called_a_region_or_tissue():
+    """QA round 13: a COVID-19 cohort's 'Site' (hospitals and a lab) was "a region or tissue difference".
+    A name with a body word keeps that wording; a bare site or a centre is said by what it is."""
+    from scview.core.confounding import place_difference
+
+    a = _atlas(MALE[:4])
+    a.obs["Site"] = a.obs["tissue"].cat.rename_categories({"ganglionic eminence": "centreA", "cortex": "centreB"})
+    a.obs = a.obs.drop(columns=["tissue"])
+    w = region_warnings(a.obs, _sides(a.obs, "sex", "male", "female"), skip=["sex"], sample_key="donor",
+                        what="pseudobulk")
+    assert len(w) == 1 and REGION not in w[0], w
+    assert "may be a 'Site' difference ('centreA' vs other 'Site')" in w[0]
+    for name in ("tissue", "BiopsySite", "anatomical_site", "brain_region", "body_site", "tissue_ontology_term_id"):
+        assert place_difference(name) == "a region or tissue difference", name
+    for name in ("hospital_site", "collection_site", "centre_site"):
+        assert place_difference(name) == "a difference between centres", name
+    assert place_difference("Site") == "a 'Site' difference"
+
+
 def test_balanced_region_is_quiet():
     a = _atlas([MALE[0], MALE[1], FEMALE[0], FEMALE[1]])
     assert technology_warnings(a.obs, _sides(a.obs), skip=["cond"], sample_key="donor") == []
