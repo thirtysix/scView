@@ -144,15 +144,18 @@ class Lognorm:
 
     def rows(self, keep: np.ndarray):
         """The cells ``keep`` (a mask, or ascending positions) in memory: ``whole()[keep]``,
-        with only those rows read (the shifted log is per cell)."""
-        from scview.core.working_copy import read_rows
+        with only those rows read (the shifted log is per cell). A backed matrix is read a block
+        at a time (``read_rows_in_blocks``): anndata's masked read held a CSR's rows ~1.85 times
+        while it joined them (atlas, genes along pseudotime on 66,833 of 647,366 cells: rise
+        1.30-1.42 GB against 1.26 held)."""
+        from scview.core.working_copy import read_rows_in_blocks
 
         keep = np.asarray(keep)
         if keep.dtype != bool:
             mask = np.zeros(self.M.shape[0], dtype=bool)
             mask[keep] = True
             keep = mask
-        return self._log(read_rows(self.M, keep) if self.on_disk else self.M[keep])
+        return self._log(read_rows_in_blocks(self.M, keep) if self.on_disk else self.M[keep])
 
     def blocks(self, rows: int = _ROWS):
         """(first cell, the next ``rows`` cells in memory), every cell in order: a backed
@@ -214,7 +217,9 @@ def lognorm_matrix(adata, read: bool = False):
 def lognorm_bytes(adaptor, n_rows: int | None = None) -> int:
     """Memory ``lognorm_matrix(read=True)`` adds on a backed dataset (``n_rows``: of
     ``Lognorm.rows`` of that many cells), from the file header: the rows read, and when they
-    are counts the shifted log's float64 copy. 0 when the matrix is in memory."""
+    are counts the shifted log's float64 copy. 0 when the matrix is in memory. Some of the
+    rows keep int32 indices when the file stores int64 (atlas, 66,833 of 647,366 cells: held
+    1.26 GB for a 0.70-0.74 GB rise with the stored int64)."""
     from scview.core import preflight
 
     adata = adaptor.adata
@@ -227,6 +232,13 @@ def lognorm_bytes(adaptor, n_rows: int | None = None) -> int:
     if mm is None or not mm.n_cells:
         return 0
     n = int(adata.n_obs if n_rows is None else n_rows)
+    if mm.sparse and n < mm.n_cells:  # Lognorm.rows: indices as scipy picks them, not as stored
+        from dataclasses import replace
+
+        from scview.core.working_copy import _index_dtype
+
+        sub = int(mm.nnz * n / mm.n_cells)
+        mm = replace(mm, index_dtype=np.dtype(_index_dtype(sub, max(mm.n_genes, n))).name)
     need = preflight.rows_bytes(mm, n)
     if choice.counts:  # the shifted log's one float64 CSR copy: values and indices
         need += preflight.SHIFTED_LOG_BYTES_PER_VALUE * int(mm.nnz * min(1.0, n / mm.n_cells))

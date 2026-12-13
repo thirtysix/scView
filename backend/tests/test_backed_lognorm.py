@@ -569,6 +569,55 @@ def test_spatial_read_estimate_counts_the_section_only(tmp_path, monkeypatch):
     assert whole > section > 0 and sa.read_bytes(adaptor, None, "counts") == 0
 
 
+def test_rows_of_a_backed_matrix_are_read_a_block_at_a_time(tmp_path, monkeypatch):
+    """Genes along pseudotime on one cell type of the backed atlas (66,833 of 647,366 cells) rose
+    1.30-1.42 GB against 1.26 held: anndata's masked read held the rows ~1.85 times while it
+    joined them. ``Lognorm.rows`` reads a block of the file at a time, into the result."""
+    import tracemalloc
+
+    rng = np.random.default_rng(0)
+    X = sp.random(12_000, 400, density=0.15, format="csr", dtype=np.float32, random_state=2)
+    X.data = np.log1p(X.data * 5).astype(np.float32)
+    a = ad.AnnData(X, obs=pd.DataFrame(index=[f"c{i}" for i in range(X.shape[0])]),
+                   var=pd.DataFrame(index=[f"g{j}" for j in range(X.shape[1])]))
+    path = tmp_path / "d.h5ad"
+    a.write_h5ad(path)
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    monkeypatch.setattr(working_copy, "BLOCK_VALUES", 20_000)
+    choice = activity.lognorm_source(AnnDataAdaptor(str(path)).adata)
+    keep = np.flatnonzero(rng.random(X.shape[0]) < 0.4)
+    tracemalloc.start()
+    got = choice.rows(keep)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert (got != X[keep]).nnz == 0
+    held = got.data.nbytes + got.indices.nbytes + got.indptr.nbytes
+    assert peak < 1.3 * held
+
+
+def test_rows_read_are_counted_with_the_index_type_they_keep(tmp_path, monkeypatch):
+    """A file storing int64 indices (the atlas): rows read keep scipy's int32, so the estimate
+    of some rows counts 4 bytes an index (held 1.26 GB for a 0.70-0.74 GB rise before); all
+    rows are read as stored."""
+    X = sp.random(5000, 300, density=0.1, format="csr", dtype=np.float32, random_state=3)
+    X.data = np.log1p(X.data * 5).astype(np.float32)
+    X.indices, X.indptr = X.indices.astype(np.int64), X.indptr.astype(np.int64)
+    a = ad.AnnData(X, obs=pd.DataFrame(index=[f"c{i}" for i in range(X.shape[0])]),
+                   var=pd.DataFrame(index=[f"g{j}" for j in range(X.shape[1])]))
+    path = tmp_path / "d.h5ad"
+    a.write_h5ad(path)
+    monkeypatch.setattr(anndata_adaptor, "BACKED_MIN_BYTES", 0)
+    adaptor = AnnDataAdaptor(str(path))
+    keep = np.flatnonzero(np.arange(X.shape[0]) % 4 == 0)
+    got = activity.lognorm_source(adaptor.adata).rows(keep)
+    read = got.data.nbytes + got.indices.nbytes + got.indptr.nbytes
+    assert got.indices.dtype == np.int32
+    assert activity.lognorm_bytes(adaptor, len(keep)) == pytest.approx(read, rel=0.02)
+    whole = activity.lognorm_matrix(adaptor.adata, read=True)[0]
+    assert activity.lognorm_bytes(adaptor) == pytest.approx(
+        whole.data.nbytes + whole.indices.nbytes + whole.indptr.nbytes, rel=0.02)
+
+
 @pytest.mark.parametrize("csc", [False, True])
 def test_scoring_counts_the_layout_and_a_fixed_part(monkeypatch, csc):
     """TF / pathway activity, TF motifs and genes along pseudotime: the read, its CSR
