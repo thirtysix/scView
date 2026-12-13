@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 
 from scview.core.memory_budget import mark_running, mark_stopped, read_budget, unclean_restart
@@ -75,16 +77,96 @@ async def test_endpoint(client):
 
 
 def test_run_marker_recognises_a_killed_backend(tmp_path):
-    marker, boot = tmp_path / "running", tmp_path / "boot_id"
+    marker, boot, legacy = tmp_path / "running", tmp_path / "boot_id", tmp_path / "legacy"
+    stat = _stat(tmp_path, booted=time.time() + 3600)  # this machine booted after every run here
     boot.write_text("boot-a\n")
-    assert mark_running(marker, boot) is None  # first start
-    assert mark_running(marker, boot) is not None  # killed: no mark_stopped in between
+    assert mark_running(marker, boot, legacy, stat) is None  # first start
+    assert mark_running(marker, boot, legacy, stat) is not None  # killed: no mark_stopped in between
     assert unclean_restart()["previous_start"]
     mark_stopped(marker)
     assert not marker.exists()
-    assert mark_running(marker, boot) is None  # clean shutdown before
+    assert mark_running(marker, boot, legacy, stat) is None  # clean shutdown before
     boot.write_text("boot-b\n")
-    assert mark_running(marker, boot) is None  # the computer restarted, not the backend
+    assert mark_running(marker, boot, legacy, stat) is None  # the computer restarted, not the backend
+
+
+def _stat(tmp_path, booted: float):
+    p = tmp_path / f"stat-{booted:.0f}"
+    p.write_text(f"cpu  1 2 3\nbtime {booted:.0f}\nprocesses 9\n")
+    return p
+
+
+def test_run_marker_outlives_a_new_tmp(tmp_path):
+    """QA round 13: on a batch node every job has its own /tmp, so a marker there never saw the kill.
+    In DATA_DIR it does: the killed server's marker is read by the next one, whatever its /tmp."""
+    data, boot = tmp_path / "data", tmp_path / "boot_id"
+    data.mkdir()
+    boot.write_text("boot-a\n")
+    stat = _stat(tmp_path, booted=time.time() - 86400)
+    first_tmp, second_tmp = tmp_path / "tmp1", tmp_path / "tmp2"
+    first_tmp.mkdir()
+    second_tmp.mkdir()
+    marker = data / ".scview-running"
+    assert mark_running(marker, boot, first_tmp / "scview-running", stat) is None
+    # killed: no mark_stopped; the next server has a fresh /tmp
+    assert mark_running(marker, boot, second_tmp / "scview-running", stat) is not None
+    mark_stopped()
+    assert not marker.exists()
+    assert mark_running(marker, boot, second_tmp / "scview-running", stat) is None  # after a clean stop
+
+
+def test_run_marker_another_node_vs_a_reboot(tmp_path):
+    """Another boot id is a restarted computer only when that computer booted after the killed run started;
+    a run that started well after this machine booted ran on another machine (a batch job's earlier node)."""
+    marker, boot, legacy = tmp_path / "running", tmp_path / "boot_id", tmp_path / "legacy"
+    boot.write_text("node-1\n")
+    mark_running(marker, boot, legacy, _stat(tmp_path, booted=time.time() - 86400))
+    boot.write_text("node-2\n")
+    # node 2 has been up for a day: the previous run (started a moment ago) was on node 1, and was killed
+    assert mark_running(marker, boot, legacy, _stat(tmp_path, booted=time.time() - 86400)) is not None
+    boot.write_text("node-1-rebooted\n")
+    # this machine booted after the previous run started: a reboot, not a kill
+    assert mark_running(marker, boot, legacy, _stat(tmp_path, booted=time.time() + 5)) is None
+    # no boot time to read: another boot id stays a restart, as before
+    boot.write_text("node-3\n")
+    assert mark_running(marker, boot, legacy, tmp_path / "no-stat") is None
+
+
+def test_run_marker_reads_the_old_tmp_marker_once(tmp_path):
+    """A server killed under an earlier version left /tmp/scview-running: the first start of this version
+    reads it, removes it and writes its own marker in DATA_DIR."""
+    data, boot, legacy = tmp_path / "data", tmp_path / "boot_id", tmp_path / "scview-running"
+    data.mkdir()
+    boot.write_text("boot-a\n")
+    legacy.write_text(json.dumps({"started_at": "2026-12-01T10:00:00+00:00", "boot_id": "boot-a"}))
+    stat = _stat(tmp_path, booted=0)
+    got = mark_running(data / ".scview-running", boot, legacy, stat)
+    assert got is not None and got["previous_start"] == "2026-12-01T10:00:00+00:00"
+    assert not legacy.exists() and (data / ".scview-running").exists()
+
+
+def test_run_marker_default_place_is_data_dir(tmp_path, monkeypatch):
+    from scview.config import get_settings
+
+    data, boot, legacy = tmp_path / "data", tmp_path / "boot_id", tmp_path / "legacy"
+    data.mkdir()
+    boot.write_text("boot-a\n")
+    monkeypatch.setenv("DATA_DIR", str(data))
+    get_settings.cache_clear()
+    try:
+        mark_running(None, boot, legacy, _stat(tmp_path, booted=0))
+        assert (data / ".scview-running").exists() and not legacy.exists()
+        mark_stopped()
+        assert not (data / ".scview-running").exists()
+        # DATA_DIR that cannot be written (missing here): the marker goes to /tmp, and is removed from there
+        monkeypatch.setenv("DATA_DIR", str(tmp_path / "missing"))
+        get_settings.cache_clear()
+        mark_running(None, boot, legacy, _stat(tmp_path, booted=0))
+        assert legacy.exists()
+        mark_stopped()
+        assert not legacy.exists()
+    finally:
+        get_settings.cache_clear()
 
 
 def test_own_peak_is_the_child_s_not_the_forking_parent_s(tmp_path):
