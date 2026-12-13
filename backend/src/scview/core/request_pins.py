@@ -103,7 +103,9 @@ def keep() -> Callable[[], None]:
     """For work that may outlive the request that starts it: the datasets the request
     holds now, pinned again until the release this returns is called (safe to call twice)."""
     scope = _current.get()
-    unpins = [a.pin() for a in scope.adaptors()] if scope is not None else []
+    # Their own owner: the work outlives the request and may read beside its later saves.
+    token = next(_tokens)
+    unpins = [a.pin(owner=token) for a in scope.adaptors()] if scope is not None else []
 
     def release() -> None:
         for u in unpins:

@@ -15,9 +15,9 @@ from pathlib import Path
 
 import anndata as ad
 import numpy as np
-from anndata._core.file_backing import AnnDataFileManager
 import pandas as pd
 import scipy.sparse as sp
+from anndata._core.file_backing import AnnDataFileManager
 
 from scview.core import (
     category_order, cnv, expression_range, haemoglobin, large_layout, large_mode, marker_specificity,
@@ -597,7 +597,7 @@ class AnnDataAdaptor:
 
     # -- requests reading the backed object ----------------------------------
 
-    def pin(self) -> Callable[[], None]:
+    def pin(self, owner: int | None = None) -> Callable[[], None]:
         """Record that a request is reading this dataset (in a worker thread): a backed
         object the adaptor lets go of meanwhile (``to_memory``, ``close``) keeps its file
         open until the last such request ends, so a read that took the backed matrix
@@ -605,8 +605,10 @@ class AnnDataAdaptor:
         twice); call it when the read has ended, errors included.
 
         Without it, anndata's ``to_memory`` closed the file under a DE test that was
-        reading the backed X in another thread (h5py: invalid identifier)."""
-        owner = request_pins.owner()
+        reading the backed X in another thread (h5py: invalid identifier).
+
+        ``owner``: whose read it is (``other_readers``); default the current request's."""
+        owner = request_pins.owner() if owner is None else owner
         with self._pin_lock:
             self._pins += 1
             self._pin_owners[owner] = self._pin_owners.get(owner, 0) + 1

@@ -203,6 +203,27 @@ def test_other_readers_hold_the_file_open(tmp_path, backed):
     adaptor.close()
 
 
+def test_pins_of_the_current_request_are_its_own(tmp_path, backed):
+    from scview.core import request_pins
+
+    p = tmp_path / "d.h5ad"
+    _counts().write_h5ad(p)
+    adaptor = AnnDataAdaptor(str(p))
+    adaptor.adata  # noqa: B018
+    with request_pins.scope():
+        request_pins.hold(adaptor)
+        mine = adaptor.pin()  # a route's own (working_copy.reading)
+        assert adaptor.other_readers() == 0
+        release = request_pins.keep()  # work that outlives the request: another reader
+        assert adaptor.other_readers() == 1
+        with request_pins.scope():  # another request
+            assert adaptor.other_readers() == 3
+        release()
+        mine()
+    assert adaptor.other_readers() == 0
+    adaptor.close()
+
+
 def _derived(tmp_path: Path) -> Path:
     p = tmp_path / "derived" / "ds" / "d.h5ad"
     p.parent.mkdir(parents=True)
