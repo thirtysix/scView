@@ -70,6 +70,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import hypergeom
 
+from scview.core import absent_markers
 from scview.core.marker_names import HOW_TEXT, Matcher, Ontology, norm, parse_obo
 from scview.core.uns_keys import markers_key
 
@@ -1398,13 +1399,17 @@ def _label_row(sc_: Scorer, sc_suggest: Scorer, label: str, markers: list[str],
 
 
 def check(adata, column: str, species: str | None = None, db: MarkerDB | None = None,
-          tissue: str = "") -> dict:
+          tissue: str = "", absent_reader=None) -> dict:
     """Database support for each label of ``column`` and the 3 best database types for
     its cells (call in a worker thread; reads the dataset, changes nothing).
 
     The suggestions keep to the dataset's tissue as the marker-score annotator does
     (``tissue_names``: the hint ``tissue``, else the data's own); a label's verdict is on the
-    type it names, whatever its tissue."""
+    type it names, whatever its tissue.
+
+    Each label also gets ``absent_markers`` (v1.02, ``core/absent_markers.py``): the genes its type lacks
+    and the share of its cells that detect each, contradicted at >= 50% of the cells. ``absent_reader``:
+    (read(genes), gene names) for a large dataset (its gene store)."""
     t0 = time.monotonic()
     if column not in adata.obs.columns:
         raise KeyError(column)
@@ -1424,6 +1429,11 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
     markers = _markers_for(adata, column)
     kidney = "kidney" in tissue_info.get("organs", ())
     labels = [_label_row(sc_, sc_suggest, g, markers.get(g, []), suggest_names, kidney) for g in groups]
+    absent, absent_note = _absent(adata, column, groups, sp, db.ontology, absent_reader)
+    for g, r in zip(groups, labels):
+        e = absent.get(g)
+        r["absent_markers"] = e
+        r["absent_text"] = absent_markers.summary(e)
     counts = Counter(r["verdict"] for r in labels)
     # Sources the verdicts or the suggestions would use that are not on disk, and why
     try:
@@ -1451,8 +1461,21 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
         "params": {"top_db_genes": TOP_DB, "group_markers": N_MARKERS, "min_db_genes": MIN_DB_GENES,
                    "suggestions": N_SUGGEST},
         "note": NOTE,
+        "absent_markers": {"version": absent_markers.version(), "rule": absent_markers.RULE,
+                           "n_checked": sum(1 for e in absent.values() if e and not e.get("skipped")),
+                           "n_contradicted": len(absent_markers.contradicted(absent)),
+                           **({"note": absent_note} if absent_note else {})},
         "elapsed_seconds": round(time.monotonic() - t0, 2),
     }
+
+
+def _absent(adata, column: str, groups: list[str], species: str, ontology, reader) -> tuple[dict, str | None]:
+    """``absent_markers.for_column``, best effort: a failure is a note, never a failed check."""
+    try:
+        return absent_markers.for_column(adata, column, groups, species, ontology, reader)
+    except Exception as exc:  # noqa: BLE001 - a column of the check, not the check
+        logger.warning("Marker database check: absent markers not read: %s", exc, exc_info=True)
+        return {}, f"absent markers not read: {exc}"
 
 
 def annotate(adata, groupby: str, species: str | None = None, db: MarkerDB | None = None,

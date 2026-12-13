@@ -152,7 +152,7 @@ export async function getClusterQc(datasetId: string, groupby?: string): Promise
 
 /** One evidence sentence (backend core/cluster_evidence.py); `fired`: why a rule fired. */
 export interface EvidenceLine {
-  kind: "markers" | "qc" | "doublet" | "content" | "makeup" | "cnv" | "typing" | "decision";
+  kind: "markers" | "qc" | "doublet" | "content" | "makeup" | "cnv" | "typing" | "absent" | "decision";
   text: string;
   fired: boolean;
 }

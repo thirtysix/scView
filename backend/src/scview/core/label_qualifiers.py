@@ -28,7 +28,9 @@ JSON) keeps each cluster's genes, what it was compared with and the cutoffs.
 Since v0.97 the annotator can also hand over an evidence note per cluster (``apply(notes=)``), shown
 before the genes: "Oligodendrocytes (weak marker match)" for a marker-score label its markers match
 weakly, "Astrocytes (radial glia markers)" for an AI label whose markers best match a progenitor type
-(``pipeline._label_notes``). A note stays through a rename of other labels, not of its own.
+(``pipeline._label_notes``). A note stays through a rename of other labels, not of its own. Since v1.02 a
+label whose type lacks a gene most of the cluster's cells detect gets "Plasma cells (absent marker MS4A1
+detected)" (``core/absent_markers.py``; the entry keeps ``absent``, read by ``cluster_evidence``).
 """
 
 from __future__ import annotations
@@ -276,7 +278,8 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
     for g, n in kept.items():
         entry = found.setdefault(g, {"plus": [], "minus": []})
         entry.update(note=str(n["note"]), note_kind=n.get("kind"),
-                     **({"evidence": n["evidence"]} if n.get("evidence") else {}))
+                     **({"evidence": n["evidence"]} if n.get("evidence") else {}),
+                     **({"absent": n["absent"]} if n.get("absent") else {}))
     if n_q == 0 and not kept:
         return {"qualifiers": 0, "qualifiers_considered": len(todo)}
     shown = {g: qualified_label(labels[g], found.get(g)) for g in labels}
@@ -333,6 +336,7 @@ def follow_rename(adata, column: str, large: bool = False) -> None:
         return
     # The annotator's evidence notes stay on the clusters whose label did not change
     notes = {g: {"note": e["note"], "kind": e.get("note_kind"), "label": e.get("label"),
-                 **({"evidence": e["evidence"]} if e.get("evidence") else {})}
+                 **({"evidence": e["evidence"]} if e.get("evidence") else {}),
+                 **({"absent": e["absent"]} if e.get("absent") else {})}
              for g, e in (rec.get("clusters") or {}).items() if isinstance(e, dict) and e.get("note")}
     apply(adata, str(rec.get("groupby") or ""), column, notes=notes)

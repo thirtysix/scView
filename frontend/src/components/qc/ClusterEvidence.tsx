@@ -22,6 +22,8 @@ function Kind({ kind }: { kind: EvidenceLine["kind"] }) {
       return <Help id="evidence.cnv" className={cls}>Copy number</Help>;
     case "typing":
       return <Help id="evidence.types" className={cls}>Types</Help>;
+    case "absent":
+      return <Help id="evidence.absent" className={cls}>Absent marker</Help>;
     default:
       return <Help id="evidence.decision" className={cls}>Label</Help>;
   }

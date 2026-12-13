@@ -176,7 +176,10 @@ _RESULT_FACET_HINTS = {
            "donor-specific", "from one patient",
            # two or more libraries of one sample (core/library_concordance.py)
            "libraries", "this library", "that library", "library concordance", "concordance",
-           "sequenced twice", "technical replicate", "sample swap", "swapped sample"),
+           "sequenced twice", "technical replicate", "sample swap", "swapped sample",
+           # a label whose type lacks a gene most of the cluster's cells detect (core/absent_markers.py, v1.02)
+           "absent marker", "absent gene", "negative marker", "should not express", "shouldn't express",
+           "should lack", "lacks the gene"),
 }
 
 
