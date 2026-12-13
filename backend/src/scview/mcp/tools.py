@@ -1184,7 +1184,9 @@ async def annotation_crosscheck(
         lab = (d.get("labels") or {}).get(name)
         if not lab:
             continue
-        calls = {o: ", ".join(f"{c['label']} ({num(c['share'])})" for c in a.get("calls") or [])
+        calls = {o: ", ".join(f"{c['label']} ({num(c['share'])}"
+                              + (f"; another lineage: {c['other_lineage']}" if c.get("other_lineage") else "")
+                              + ")" for c in a.get("calls") or [])
                  for o, a in (lab.get("annotators") or {}).items()}
         labels.append({"label": name, "n_cells": lab.get("n_cells"), "mean_agreement": lab.get("mean_agreement"),
                        "disagreeing": ", ".join(lab.get("disagreeing") or []),
@@ -1192,6 +1194,8 @@ async def annotation_crosscheck(
     n = clamp(limit)
     return dumps({"dataset_id": dataset_id, "reference": ref,
                   **pick(d, "columns", "n_compared", "mean_agreement", "exact_name_agreement", "n_unresolved", "note"),
+                  **({"lineage_note": d["lineage_note"]} if any(
+                      (lab or {}).get("other_lineage") for lab in (d.get("labels") or {}).values()) else {}),
                   "ari": (d.get("pairwise") or {}).get("ari"), "vs_reference": vs,
                   "labels": table(labels, ["label", "n_cells", "mean_agreement", "disagreeing", "calls"], n)},
                  _max_chars(2 * n))
