@@ -84,7 +84,7 @@ def test_ambient_prone_genes_and_anucleate_types_are_not_in_the_table():
     ("Plasmablasts", ["Plasmablast"]), ("B cells memory", ["B cell"]), ("B_naive", ["B cell"]),
     ("T memory cells", ["T cell"]), ("CD8 T", ["T cell"]), ("Treg", ["T cell"]), ("CD14 Mono", ["Monocyte"]),
     ("14Mo", ["Monocyte"]), ("NK_56hi", ["Natural killer cell"]), ("pDC", ["Plasmacytoid dendritic cell"]),
-    ("Oligodendrocyte precursor cells", ["Oligodendrocyte"]),
+    ("Oligodendrocyte precursor cells", []), ("9GMP", []), ("Erythroid progenitor", []),
     ("Unknown", []), ("Low-quality cells", []), ("T cells / NK cells", []), ("B-T doublets", []),
     ("non-B cells", []), ("Mk", []), ("Platelets", []), ("ILC1_3", []), ("Myeloid cells", []),
 ])

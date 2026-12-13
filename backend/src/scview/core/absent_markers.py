@@ -10,8 +10,9 @@ plasma-cell program defines as absent; the choice and the numbers behind it are 
 
 A label matches table types (``match``): by name (or alias), then by Cell Ontology term, the label's own or
 else its ancestors with a row (a descendant lacks what its parent type lacks), then by the words of a type
-name all found in the label ("B cells memory" -> B cell). A label that reaches two types ("NKT" = natural
-killer + T, or two ancestors) is held to the genes both lack. Mixtures, doublets and no-type labels are not checked.
+name all found in the label ("B cells memory" -> B cell; never for a progenitor or precursor label). A label
+that reaches two types ("NKT" = natural killer + T, or two ancestors) is held to the genes both lack.
+Mixtures, doublets and no-type labels are not checked.
 
 The rule (``check``): a group of at least ``MIN_CELLS`` cells whose label's type lacks gene g is contradicted
 when g is detected (count > 0) in at least ``MIN_SHARE`` of its cells. No comparison with the other groups:
@@ -34,7 +35,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core.marker_names import NEGATIONS, STATE_WORDS, is_code, norm
+from scview.core.marker_names import NEGATIONS, STATE_WORDS, is_code, norm, toks
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,12 @@ def _needs_context(label: str) -> bool:
     return needs_context(label)
 
 
+def _immature(label: str) -> bool:
+    from scview.core.label_qualifiers import is_immature
+
+    return is_immature(label) or is_immature(" ".join(toks(label, abbr=True)))  # "GMP" spelled out
+
+
 def match(label: str, ontology=None) -> tuple[list[dict], str]:
     """(table rows the label means, how: exact | cl | cl-ancestor | words | none). ``ontology``: a
     ``marker_names.Ontology`` (the marker databases' Cell Ontology), or None for names and words only."""
@@ -126,7 +133,9 @@ def match(label: str, ontology=None) -> tuple[list[dict], str]:
                 how = "cl-ancestor"
         if hit:
             return [rows[i] for i in dict.fromkeys(hit)], how
-    if is_code(label, abbr=True) or k & NEGATIONS:  # "non-B cells" is not a B cell
+    # "non-B cells" is not a B cell; a progenitor is not its mature type by words ("GMP" spells out
+    # granulocyte monocyte progenitor, not a monocyte)
+    if is_code(label, abbr=True) or k & NEGATIONS or _immature(label):
         return [], "none"
     found_keys = [d for d in keys if d <= k and not d <= STATE_WORDS]
     found_keys = [d for d in found_keys if not any(d < e for e in found_keys)]  # the most specific names
