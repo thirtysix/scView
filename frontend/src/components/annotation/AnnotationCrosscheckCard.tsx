@@ -476,7 +476,7 @@ export function AnnotationCrosscheckCard({
                       {others.map((o) => (
                         <td
                           key={o}
-                          className={`pl-3 align-top ${r.annotators[o]?.disagrees || r.no_type?.includes(o) ? "text-amber-700" : "text-slate-500"}`}
+                          className={`pl-3 align-top ${r.annotators[o]?.disagrees || r.no_type?.includes(o) || r.other_lineage?.includes(o) ? "text-amber-700" : "text-slate-500"}`}
                         >
                           {callsText(r, o)}
                         </td>
@@ -493,6 +493,17 @@ export function AnnotationCrosscheckCard({
                   .filter((r) => (r.no_type ?? []).length > 0)
                   .slice(0, 4)
                   .map((r) => `${r.label}: ${(r.no_type ?? []).map((o) => `${prettyObsLabel(o)} ${pct(r.annotators[o]?.no_type_share ?? 0)}`).join(", ")}`)
+                  .join("; ")}
+                .
+              </p>
+            )}
+            {result.lineage_note && labelRows.some((r) => (r.other_lineage ?? []).length > 0) && (
+              <p className="mt-1 text-[11px] text-amber-700" data-testid="crosscheck-other-lineage">
+                {result.lineage_note}{" "}
+                {labelRows
+                  .filter((r) => (r.other_lineage ?? []).length > 0)
+                  .slice(0, 4)
+                  .map((r) => `${r.label}${r.lineage ? ` (${r.lineage})` : ""}: ${(r.other_lineage ?? []).map((o) => `${prettyObsLabel(o)} ${pct(r.annotators[o]?.other_lineage_share ?? 0)}`).join(", ")}`)
                   .join("; ")}
                 .
               </p>
