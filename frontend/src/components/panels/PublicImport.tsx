@@ -158,7 +158,7 @@ export function PublicImport({ onClose }: { onClose: () => void }) {
           type="search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="Search title, tissue, disease, assay…"
+          placeholder="Search title, author, tissue, disease, assay…"
           aria-label="Search public datasets"
           className="min-w-[14rem] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm focus:border-primary focus:outline-none"
         />
@@ -201,6 +201,11 @@ export function PublicImport({ onClose }: { onClose: () => void }) {
       </form>
 
       {error && <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+      {result?.authors_note && (
+        <p className="text-xs text-slate-500" data-testid="public-authors-note">
+          {result.authors_note}
+        </p>
+      )}
 
       {result && (
         <div className="max-h-80 overflow-auto rounded-lg border border-slate-100">
@@ -230,7 +235,14 @@ export function PublicImport({ onClose }: { onClose: () => void }) {
                 >
                   <td className="px-2 py-1.5">
                     <div className="font-medium text-slate-700">{d.title}</div>
-                    <div className="text-slate-400">{d.collection_doi_label ?? d.collection_name}</div>
+                    <div className="text-slate-400">
+                      {d.paper?.line ?? d.collection_doi_label ?? d.collection_name}
+                    </div>
+                    {d.matched_by && d.matched_by.length > 0 && (
+                      <div className="text-slate-500" data-testid="public-matched-by">
+                        Matched {d.matched_by.join("; ")}
+                      </div>
+                    )}
                   </td>
                   <td className="px-2 py-1.5 text-slate-600">{d.organism.join(", ")}</td>
                   <td className="px-2 py-1.5 text-slate-600">
@@ -263,6 +275,12 @@ export function PublicImport({ onClose }: { onClose: () => void }) {
       {detail && (
         <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm" data-testid="public-detail">
           <p className="font-medium text-slate-800">{detail.title}</p>
+          {detail.paper && (
+            <p className="text-xs text-slate-600" data-testid="public-paper">
+              {detail.paper.line}
+              {detail.paper.n_authors > 2 ? ` (${detail.paper.n_authors} authors)` : ""}
+            </p>
+          )}
           <p className="text-xs text-slate-600">
             {detail.collection_name}
             {detail.collection_doi && (

@@ -442,9 +442,9 @@ async def close_dataset(dataset_id: DatasetId) -> str:
 async def search_public_datasets(
     query: Annotated[str | None, Field(description=(
         "Words (not a phrase), each anywhere in the title, collection name, the collection's "
-        "description (its abstract) or Discover's publication label (its first author, year, journal); "
-        "a DOI or a Discover id or link is matched whole. With no dataset holding them all, those with "
-        "the most."))] = None,
+        "description (its abstract) or Discover's publication label, or at a word start in the paper's "
+        "author names (any author, from Crossref; 'Stephenson', 'Stephenson E') or title; a DOI or a "
+        "Discover id or link is matched whole. With no dataset holding them all, those with the most."))] = None,
     organism: Annotated[str | None, Field(description="e.g. Homo sapiens")] = None,
     tissue: Annotated[str | None, Field(description="e.g. blood")] = None,
     disease: Annotated[str | None, Field(description="e.g. COVID-19")] = None,
@@ -477,9 +477,16 @@ async def search_public_datasets(
         for k in ("organism", "tissue", "disease", "assay"):
             if isinstance(e.get(k), list):
                 e[k] = e[k][:5]
+        paper = r.get("paper") if isinstance(r.get("paper"), dict) else None
+        if paper and paper.get("line"):
+            e["paper"] = paper["line"]  # "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
+        if r.get("matched_by"):
+            e["matched_by"] = r["matched_by"]
         out.append(e)
     total = int(d.get("total", d.get("n_total", len(out))) or 0)
     res: dict[str, Any] = {"n_total": total, "offset": offset, "fetched_at": d.get("fetched_at")}
+    if d.get("authors_note"):  # author names not (all) searched: one sentence, not an error
+        res["authors_note"] = d["authors_note"]
     if d.get("partial"):
         res["partial"] = {**d["partial"], "note": "No dataset has every word: these have the most."}
     if d.get("matched"):

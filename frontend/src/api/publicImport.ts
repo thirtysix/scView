@@ -34,6 +34,21 @@ export interface DiscoverDataset {
   published_at: string | null;
   explorer_url: string | null;
   license: string;
+  /** The paper behind the collection, from Crossref (backend core/paper_authors.py). */
+  paper?: DiscoverPaper;
+  /** Why it matched, in its paper: "first author: Stephenson E", "paper title". */
+  matched_by?: string[];
+}
+
+export interface DiscoverPaper {
+  /** "Stephenson E et al. (last: Haniffa M)" */
+  authors: string;
+  n_authors: number;
+  journal: string | null;
+  year: number | null;
+  title: string | null;
+  /** "Stephenson E et al. (last: Haniffa M), Nat Med 2021" */
+  line: string;
 }
 
 export interface DiscoverDetail extends DiscoverDataset {
@@ -48,6 +63,10 @@ export interface DiscoverSearch {
   facets: { organism: [string, number][]; tissue: [string, number][] };
   fetched_at: string;
   n_datasets: number;
+  /** Author names from Crossref: ready | fetching | failed | off | offline. */
+  authors?: { state: string; n_papers: number; n_known: number };
+  /** One sentence when author names are not (all) searched. */
+  authors_note?: string;
 }
 
 export interface DiscoverQuery {
