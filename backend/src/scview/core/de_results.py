@@ -110,6 +110,15 @@ def describe(comparison: dict[str, Any]) -> str:
         n = comparison.get("n_a")
         size = f" ({n:,} cells)" if isinstance(n, int) else ""
         return f"{comparison.get('label') or 'selection'}{size} vs rest ({method})"
+    if comparison.get("mode") == "trend":  # api/v1/de.py /de/trend
+        from scview.core.trend import order_text
+
+        within = comparison.get("within_value")
+        if isinstance(within, list):
+            within = ", ".join(map(str, within))
+        scope = within if comparison.get("within_column") and within is not None else "All cells"
+        return (f"{scope}: trend over {order_text(comparison.get('levels') or [], comparison.get('scores'))} "
+                f"({method})")
     if comparison.get("mode") != "groups":
         return f"DE result ({method})"
     within = comparison.get("within_value")

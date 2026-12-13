@@ -136,6 +136,36 @@ class DECompareRequest(_CompareScope):
     genes: list[str] | None = Field(default=None, max_length=50)
 
 
+class DETrendRequest(BaseModel):
+    """A gene's linear trend over ordered values of one column (healthy < mild < severe),
+    pseudobulk with the donors as replicates (``/de/trend``)."""
+
+    split_by: str
+    # The values in order, the first the start; at least three.
+    levels: list[str] = Field(min_length=3, max_length=12)
+    # One increasing number per level placing it (default 1..k, equal steps).
+    scores: list[float] | None = Field(default=None, max_length=12)
+    within_column: str | None = None
+    within_value: str | list[str] | None = None
+    replicate_key: str | None = None
+    # voom or edger_ql; deseq2 and voombygroup are refused with a sentence (core/pseudobulk.py).
+    pb_method: Literal["deseq2", "voom", "voombygroup", "edger_ql"] = "voom"
+    covariates: list[str] | None = Field(default=None, max_length=4)
+    numeric_covariates: list[str] | None = Field(default=None, max_length=4)
+    donor_key: str | None = None
+    genes: list[str] | None = Field(default=None, max_length=50)
+
+    _within = field_validator("within_value", mode="before")(lambda v: _within_input(v))
+
+    def within_values(self) -> list[str] | None:
+        v = self.within_value
+        return None if v is None else [v] if isinstance(v, str) else list(v)
+
+    def within_text(self) -> str | None:
+        vals = self.within_values()
+        return None if vals is None else ", ".join(vals)
+
+
 class DECompareMethodsRequest(_CompareScope):
     """A vs B under every cell-level test (``/de/compare/methods``)."""
 
@@ -293,6 +323,10 @@ class DEResponse(BaseModel):
     # rule, and for the request's ``genes`` whether each was tested and why not.
     gene_filter: dict | None = None
     asked_genes: list[dict] | None = None
+    # ``/de/trend``: a linear trend over ordered levels (core/pseudobulk.py pseudobulk_trend):
+    # {"levels", "scores", "n_samples", "n_cells" (per level, in order), "paired", "effect"}.
+    # The genes' logfoldchange is then the log2 change per level step.
+    trend: dict | None = None
 
     @model_validator(mode="after")
     def _flag_sex_linked(self):
@@ -1241,6 +1275,187 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
     )
 
 
+def _trend_masks(adata, body: DETrendRequest) -> list:
+    """Each level's cells within the scope, in order; 404 for an unknown column, 400 for a
+    level that is not a value of the column, given twice, or with too few cells."""
+    import numpy as np
+
+    from scview.core import column_values
+
+    obs = adata.obs
+    for col in (body.split_by, body.within_column, body.replicate_key, body.donor_key,
+                *(body.covariates or []), *(body.numeric_covariates or [])):
+        if col and col not in obs.columns:
+            raise HTTPException(status_code=404, detail=f"Column '{col}' not found.")
+    if len(set(body.levels)) < len(body.levels):
+        raise HTTPException(status_code=400, detail="Each level once: the order names every level one time.")
+    asked = [(body.split_by, list(body.levels))]
+    if body.within_column and body.within_values():
+        asked.append((body.within_column, body.within_values()))
+    for column, wanted in asked:
+        values = column_values.present(obs[column])
+        missing = next((v for v in wanted if v not in set(values)), None)
+        if missing is not None:
+            raise HTTPException(status_code=400, detail=column_values.missing_value(missing, column, values))
+    split = obs[body.split_by].astype(str).to_numpy()
+    within = np.ones(adata.n_obs, dtype=bool)
+    if body.within_column and body.within_value is not None:
+        within = obs[body.within_column].astype(str).isin(body.within_values()).to_numpy()
+    masks = [within & (split == lv) for lv in body.levels]
+    small = [f"{lv}: {int(m.sum())}" for lv, m in zip(body.levels, masks) if m.sum() < _MIN_GROUP]
+    if small:
+        scope = f" within {body.within_text()}" if body.within_column else ""
+        raise HTTPException(status_code=400, detail=(
+            f"Each level needs at least {_MIN_GROUP} cells{scope} ({', '.join(small)})."))
+    return masks
+
+
+@router.post("/datasets/{dataset_id}/de/trend", response_model=DEResponse)
+async def differential_expression_trend(
+    dataset_id: str,
+    body: DETrendRequest,
+    dm: DatasetManager = Depends(get_dataset_manager),
+) -> DEResponse:
+    """A linear trend of each gene over ordered values of ``split_by`` (``levels`` in order),
+    on per-donor pseudobulk sums (core/pseudobulk.py ``pseudobulk_trend``: R's contr.poly
+    coding, the linear term tested by limma-voom or edgeR QL). ``logfoldchange`` is the log2
+    change per level step; ``n_selected`` counts the compared cells (``n_rest`` 0)."""
+    import numpy as np
+    import pandas as pd
+
+    from scview.core import pseudobulk
+    from scview.core import trend as trend_coding
+    from scview.core.pseudobulk import PseudobulkError, pseudobulk_trend
+
+    adaptor = await dm.get_or_load_dataset(dataset_id)
+    if adaptor is None:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+    adata = adaptor.adata
+    obs = adata.obs
+    masks = _trend_masks(adata, body)
+    keep = np.logical_or.reduce(masks)
+    level_of = np.full(adata.n_obs, -1, dtype=np.int64)
+    for i, m in enumerate(masks):
+        level_of[m] = i
+    scoped = {c for c in (body.split_by, body.within_column) if c}
+    key = body.replicate_key or pick_donor(obs, donor_candidates(obs, scoped), masks)
+    if not key:
+        raise HTTPException(status_code=400, detail=(
+            "Pseudobulk DE needs a donor or sample column; none was found, so pick one."))
+    if key == body.split_by:
+        raise HTTPException(status_code=400, detail="The donor column must differ from the column being compared.")
+    covs = list(dict.fromkeys([*(body.covariates or []), *(body.numeric_covariates or [])]))
+    if len(covs) > pseudobulk.MAX_COVARIATES:
+        raise HTTPException(status_code=400, detail=f"At most {pseudobulk.MAX_COVARIATES} covariates.")
+    clash = [c for c in covs if c in (body.split_by, key, body.within_column)]
+    if clash:
+        raise HTTPException(status_code=400, detail=(
+            f"'{clash[0]}' is the compared, donor or subset column, so it cannot also be a covariate."))
+    try:  # said before any read
+        pseudobulk.check_trend_method(body.pb_method)
+        trend_coding.level_scores(len(body.levels), body.scores)
+    except (PseudobulkError, trend_coding.TrendError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    large = bool(getattr(adaptor, "is_large", False))
+    args = dict(scores=body.scores, donor_key=key, method=body.pb_method,
+                numeric_covariates=body.numeric_covariates, genes=body.genes)
+
+    def _run():
+        if large or _streamed_counts(adata) is not None:
+            return pseudobulk_trend(adata, level_of, body.levels, obs[key].where(keep),
+                                    covariates=obs[covs] if covs else None, **args)
+        sub = _counts_cells(adata, keep) if getattr(adata, "isbacked", False) else adata[keep]
+        return pseudobulk_trend(sub, level_of[keep], body.levels, sub.obs[key],
+                                covariates=sub.obs[covs] if covs else None, **args)
+
+    need = await asyncio.to_thread(_counts_bytes, adaptor, keep, key)
+    try:
+        with activity_registry.computing(dataset_id, "pseudobulk_de"):
+            async with working_copy.reading(dm, dataset_id, need, _what(dm, dataset_id, need, "Pseudobulk DE")) as held:
+                res = await held.run(_run)
+    except PseudobulkError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except DatasetMemoryError:  # a 507
+        raise
+    except Exception as exc:
+        logger.error("Pseudobulk trend failed for %s: %s", dataset_id, exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Pseudobulk DE failed: {exc!s}")
+
+    genes = [DEGene(gene=g, logfoldchange=lf, pval=p, pval_adj=pa, stat=res.stats.get(g))
+             for g, lf, p, pa in res.genes]
+    sides = {lv: m for lv, m in zip(body.levels, masks)}
+    warnings: list[str] = []
+    rep = repeated_donors(obs, key, masks, body.donor_key, exclude=scoped, covariates=res.covariates)
+    if rep and rep["message"]:
+        warnings.append(rep["message"])
+    person = obs[rep["donor_key"]] if rep else obs[key]
+    people = {lv: int(person[m].nunique()) for lv, m in sides.items()}
+    if not res.paired:
+        d = obs[key].astype(str).where(obs[key].notna())
+        levels_of = pd.Series(level_of[keep], index=d.index[keep]).groupby(d[keep].to_numpy()).nunique()
+        several = sorted(str(x) for x in levels_of[levels_of > 1].index)
+        if several:
+            shown = ", ".join(several[:6]) + (f" and {len(several) - 6} more" if len(several) > 6 else "")
+            warnings.append(
+                f"{len(several)} '{key}' value{'s are' if len(several) > 1 else ' is'} on more than one level "
+                f"but not on every one ({shown}): the design cannot block on them, so their samples are "
+                "treated as independent. Leave the extra samples out (one level per donor), or keep levels "
+                "every donor has.")
+    few = few_donors(people, f"'{rep['donor_key']}' values" if rep else "donors")
+    if few:
+        warnings.append(few.replace("on a side", "on a level"))
+    sizes = obs[key].where(keep).astype(str).where(obs[key].where(keep).notna()).value_counts()
+    small = few_cell_donors({str(k): int(v) for k, v in sizes.items() if v > 0}, "donor")
+    if small:
+        warnings.append(small)
+    batch_key = recorded_batch_key(adata)
+    extra = [batch_key] if batch_key and batch_key != body.split_by else []
+    hit = for_comparison(obs, body.split_by, keep, extra)
+    try:
+        tech = technology_warnings(obs, sides, skip=list(scoped), sample_key=key, extra=extra, what="trend",
+                                   covariates=res.covariates)
+    except Exception as e:  # noqa: BLE001 - a caution, never the reason DE fails
+        logger.warning("Technology check of a DE trend failed: %s", e)
+        tech = []
+    scope = body.within_values() if body.within_column and body.within_value is not None else None
+    comparison = {
+        "mode": "trend", "column": body.split_by, "levels": list(body.levels), "scores": res.scores,
+        "within_column": body.within_column if scope else None,
+        "within_value": body.within_value if scope else None, "replicate_key": key,
+        "n_a": int(keep.sum()), "n_b": 0, "pb_method": res.method, "ruv_k": 0, "design": res.design,
+        **({"covariates": res.covariates} if res.covariates else {}),
+    }
+    label = de_results.describe({**comparison, "method": "pseudobulk"})
+    params = {**comparison, "method": "pseudobulk", "pb_label": label,
+              "n_sig": int(sum(1 for g in res.genes if g[3] < 0.05)), "n_tested": res.n_genes_tested,
+              "n_samples": res.n_samples}
+    pseudobulk.remember(adaptor, params)
+    result_id = de_results.remember(dataset_id, genes, method="pseudobulk",
+                                    comparison={**comparison, "n_sig": params["n_sig"],
+                                                "n_tested": res.n_genes_tested, "pb_label": label,
+                                                "n_samples": res.n_samples},
+                                    adaptor=adaptor)
+    within = f" ({body.within_text()})" if body.within_column else ""
+    return DEResponse(
+        n_selected=int(keep.sum()), n_rest=0,
+        label=f"{trend_coding.order_text(body.levels, body.scores)}{within}",
+        genes=genes, result_id=result_id, replicate_key=key,
+        n_donors_column=rep["donor_key"] if rep else key,
+        method="pseudobulk", n_genes_tested=res.n_genes_tested, design=res.design,
+        counts_source=res.counts_source, dropped_samples=res.dropped_samples,
+        sex_linked=_sex_linked(adata, genes), pb_method=res.method, ruv_k=0,
+        covariates=res.covariates, covariate_notes=res.covariate_notes,
+        numeric_readings=res.numeric_readings, replicate_warnings=warnings,
+        confounding=hit.to_dict() if hit else None, technology_warnings=tech,
+        significance=pseudobulk.significance(res.genes), gene_filter=res.gene_filter,
+        asked_genes=res.asked_genes if body.genes else None,
+        trend={"levels": res.levels, "scores": res.scores, "n_samples": res.n_samples,
+               "n_cells": res.n_cells, "n_donors": people, "paired": res.paired,
+               "effect": "log2 change per level step" if res.scores is None else "log2 change per unit of score"},
+    )
+
+
 # --- Overlap of several kept DE results (an UpSet plot; core/de_overlap.py) ---
 
 _GONE = (f"That DE result is no longer kept; the backend keeps the last {de_results.KEEP} "
@@ -1467,6 +1682,10 @@ def _audit_scope(dataset_id: str, body: DEAuditRequest) -> tuple[_CompareScope, 
         if stored is None:
             raise HTTPException(status_code=404, detail=_GONE)
         comp = stored.comparison
+        if comp.get("mode") == "trend":
+            raise HTTPException(status_code=400, detail=(
+                "The audit shuffles two groups' labels across donors; this result is a trend over "
+                "ordered levels, which it does not take. Audit a two-level comparison instead."))
         if comp.get("mode") != "groups":
             raise HTTPException(status_code=400, detail=(
                 "The audit shuffles condition labels across donors, so it needs a between-groups "

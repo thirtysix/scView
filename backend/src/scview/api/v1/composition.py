@@ -41,6 +41,11 @@ class CompositionRequest(BaseModel):
     donor_key: str | None = None
     # Per-sample columns in the design before the condition (sex, batch, the animal).
     covariates: list[str] | None = Field(default=None, max_length=comp.MAX_COVARIATES)
+    # Ordered conditions (core/trend.py): "linear" tests each group's linear trend over the
+    # conditions in the order given ("linear+quadratic" adds the quadratic term); ``scores``
+    # places the levels (default 1..k, equal steps).
+    trend: Literal["linear", "linear+quadratic"] | None = None
+    scores: list[float] | None = Field(default=None, max_length=comp.MAX_CONDITIONS)
 
     def within_values(self) -> list[str] | None:
         v = self.within_value
@@ -66,7 +71,8 @@ async def composition_test(
     dm: DatasetManager = Depends(get_dataset_manager),
 ):
     """Per group: the mean share of the cells per condition over its samples, the
-    fold change, a moderated t (two conditions) or F statistic, p and BH FDR."""
+    fold change, a moderated t (two conditions) or F statistic, p and BH FDR; with
+    ``trend``, the linear trend's moderated t over the ordered conditions."""
     adaptor = await dm.get_or_load_dataset(dataset_id)
     if adaptor is None:
         raise HTTPException(status_code=404, detail="Dataset not found.")
@@ -87,7 +93,7 @@ async def composition_test(
             group_is_clustering=comp.is_clustering_column(adata, body.group_key),
             exclude_samples=body.exclude_samples, within_column=body.within_column,
             within_values=body.within_values(), donor_key=body.donor_key,
-            covariates=body.covariates,
+            covariates=body.covariates, trend=body.trend, scores=body.scores,
         )
         return result, not body.sample_key and key is not None
 

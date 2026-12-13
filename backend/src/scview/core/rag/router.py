@@ -151,6 +151,9 @@ _RESULT_FACET_HINTS = {
         "murk", "direction check", "backward", "wrong direction", "pointing the wrong way",
         # the copy-number result (core/cnv.py) and its CNV-high call (v0.92)
         "copy number", "copy-number", "cnv", "malignant",
+        # a trend over ordered conditions (composition and pseudobulk DE, v1.01)
+        "trend", "dose-response", "dose response", "ordered", "severity", "rises with", "falls with",
+        "rise with", "fall with", "per step", "along the levels",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",

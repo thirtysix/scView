@@ -107,7 +107,15 @@ def _de_lines(adaptor, result_id: str) -> tuple[list[str], str]:
     def genes(idx) -> str:
         return ", ".join(f"{r.genes[i]} ({lfc[i]:+.2f})" for i in idx) or "none"
 
-    if c.get("mode") == "groups":
+    trend = c.get("mode") == "trend"
+    if trend:  # a linear trend over ordered levels: log2FC is the change per level step
+        levels = c.get("levels") or []
+        a = f"the later levels ({levels[-1]} end)" if levels else "the later levels"
+        what = f"linear trend over {' < '.join(map(str, levels))} in '{c.get('column')}', log2FC per level step"
+        if c.get("within_column") and c.get("within_value") is not None:
+            w = c["within_value"]
+            what += f", within {c['within_column']} = {', '.join(w) if isinstance(w, list) else w}"
+    elif c.get("mode") == "groups":
         a, b = c.get("group_a"), c.get("group_b")
         what = f"{a} vs {b} in '{c.get('column')}'"
         if c.get("within_column") and c.get("within_value") is not None:
@@ -117,10 +125,25 @@ def _de_lines(adaptor, result_id: str) -> tuple[list[str], str]:
         a, b = c.get("label") or "the selection", "the rest"
         what = f"{a} vs the rest"
     sizes = ""
-    if isinstance(c.get("n_a"), int) and isinstance(c.get("n_b"), int):
+    if trend and isinstance(c.get("n_a"), int):
+        sizes = f"; {c['n_a']:,} cells"
+    elif isinstance(c.get("n_a"), int) and isinstance(c.get("n_b"), int):
         sizes = f"; {c['n_a']:,} vs {c['n_b']:,} cells"
     if c.get("replicate_key"):
         sizes += f", donors/samples from '{c['replicate_key']}'"
+    if trend:  # a change per step is small beside a two-group fold change: no |log2FC| floor
+        up = np.flatnonzero(ok & (lfc > 0))
+        down = np.flatnonzero(ok & (lfc < 0))
+        up = up[np.argsort(-lfc[up], kind="stable")][:TOP_GENES]
+        down = down[np.argsort(lfc[down], kind="stable")][:TOP_GENES]
+        n_up, n_down = int((ok & (lfc > 0)).sum()), int((ok & (lfc < 0)).sum())
+        return [
+            f"\n## The DE result on screen [{TAG}]",
+            f"- {r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {n_up} genes rise and {n_down} "
+            f"fall along the levels (linear trend, adjusted p < {SIG_PADJ:g}) [{TAG}]",
+            f"- Rising most (log2FC per step): {genes(up)} [{TAG}]",
+            f"- Falling most (log2FC per step): {genes(down)} [{TAG}]",
+        ], f"{r.label}: {n_up} rise, {n_down} fall"
     n_up, n_down = int((ok & (lfc >= SIG_LFC)).sum()), int((ok & (lfc <= -SIG_LFC)).sum())
     sig = (f"{n_up} genes up and {n_down} down in {a} (adjusted p < {SIG_PADJ:g}, |log2FC| >= "
            f"{SIG_LFC:g})" if r.pvals_adj is not None else

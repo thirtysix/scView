@@ -1549,9 +1549,18 @@ async def differential_expression(
     genes: Annotated[list[str] | None, Field(max_length=50, description=(
         "Genes to report whatever their result (up to 50): each one's row, or why it was not tested "
         "(pseudobulk: which filter dropped it, with its counts per donor sample)."))] = None,
+    levels: Annotated[list[str] | None, Field(min_length=3, max_length=12, description=(
+        "Instead of group_a / group_b: a linear TREND over ordered values of `column` (e.g. healthy, "
+        "mild, moderate, severe), IN ORDER, the first the start; pseudobulk only (pb_method voom or "
+        "edger_ql). logfoldchange is then the log2 change per level step, `up` / `down` the genes that "
+        "rise / fall along the order, and lfc_min applies per step."))] = None,
+    scores: Annotated[list[float] | None, Field(max_length=12, description=(
+        "With levels: one increasing number per level placing it (default 1, 2, 3 ...: equal steps); "
+        "log2 change per unit of score."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
-    """Differential expression: A vs B of one column (optionally within one cell type), one
+    """Differential expression: A vs B of one column (optionally within one cell type), a
+    trend over ordered levels of one column (`levels`, pseudobulk), one
     group vs the rest, or filtered cells vs the rest; of the genes, or of the CITE-seq proteins
     (layer='protein'). Returns the result_id (for enrichment and
     get_result), counts significant at padj_max and |log2FC| >= lfc_min, the top up and down
@@ -1562,7 +1571,28 @@ async def differential_expression(
     genes=[...] reports named genes whatever their result, or why untested. Across conditions
     prefer method='pseudobulk'."""
     asked = list(genes or [])  # `genes` is the route's rows below
-    if group_a is not None or group_b is not None:
+    trend_note = None
+    if levels is not None:
+        if group_a is not None or group_b is not None or group is not None or filter is not None:
+            raise ToolError("levels is a trend over one column's ordered values: leave out group_a, group_b, "
+                            "group and filter.")
+        if not column:
+            raise ToolError("A trend needs `column`, the obs column the levels are values of.")
+        if layer:
+            raise ToolError("A trend is tested on donor pseudobulk of the genes; proteins are not taken.")
+        if method in ("t-test", "logreg"):
+            raise ToolError("A trend is tested on donor pseudobulk sums: use method='pseudobulk'.")
+        if method == "wilcoxon":  # the default: a trend has no cell-level form
+            trend_note = "method: pseudobulk (a trend over levels is tested on donor pseudobulk sums)"
+        body = {"split_by": column, "levels": levels, "scores": scores, "within_column": within_column,
+                "within_value": within_value, "replicate_key": replicate_key, "pb_method": pb_method,
+                "covariates": covariates, "numeric_covariates": numeric_covariates, "donor_key": donor_key}
+        if asked:
+            body["genes"] = asked
+        r = await _post(f"{_ds(dataset_id)}/de/trend", body)
+    elif scores is not None:
+        raise ToolError("scores place the levels of a trend: give `levels` too.")
+    elif group_a is not None or group_b is not None:
         if not (column and group_a and group_b):
             raise ToolError("Between groups needs column, group_a and group_b.")
         body: dict[str, Any] = {"split_by": column, "group_a": group_a, "group_b": group_b,
@@ -1630,6 +1660,13 @@ async def differential_expression(
     }
     if not out.get("covariates"):
         out.pop("covariates", None)
+    if r.get("trend"):
+        out["trend"] = r["trend"]
+        out.pop("n_b", None)
+        out["rule"] = (f"padj <= {padj_max} and |log2 change per step| >= {lfc_min}; up = rises along "
+                       f"{' < '.join(r['trend']['levels'])}, down = falls")
+        if trend_note:
+            out["note_method"] = trend_note
     if r.get("numeric_readings"):  # how each numeric covariate's text was read
         out["numeric_readings"] = {
             name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
@@ -1831,17 +1868,33 @@ async def composition_test(
     covariates: Annotated[list[str] | None, Field(max_length=4, description=(
         "Per-sample obs columns in the design before the condition (sex, batch; the animal column "
         "blocks on the animal when the condition varies within it, e.g. depot)."))] = None,
+    trend: Annotated[Literal["linear", "linear+quadratic"] | None, Field(description=(
+        "Ordered conditions (healthy < mild < severe): test each cell type's linear trend over "
+        "`conditions` IN THE ORDER GIVEN (R contr.poly coding; the first is the start), instead of "
+        "an F across them; linear+quadratic also tests a rise-then-fall. Each row then has "
+        "ratio_per_step (odds ratio per level step, logit) and points_per_step (change in mean "
+        "share, percentage points per step)."))] = None,
+    scores: Annotated[list[float] | None, Field(description=(
+        "With trend: one increasing number per level placing the levels (default 1, 2, 3 ...: "
+        "equal steps); effects are then per unit of score."))] = None,
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Do cell types make up different shares of the cells between conditions, with donors as
-    replicates (propeller-style: per-sample proportions, limma moderated t/F, BH FDR). Returns
-    the stored result_id; `comparison` names the conditions, subset and samples left out."""
+    replicates (propeller-style: per-sample proportions, limma moderated t/F, BH FDR), or a
+    trend over ordered conditions (`trend`). Returns the stored result_id; `comparison` names
+    the conditions, subset and samples left out."""
     body = {"condition_key": condition_key, "group_key": group_key, "sample_key": sample_key,
             "conditions": conditions, "reference": reference, "transform": transform, "paired": paired,
             "exclude_samples": exclude_samples, "within_column": within_column,
-            "within_value": within_value, "donor_key": donor_key, "covariates": covariates}
+            "within_value": within_value, "donor_key": donor_key, "covariates": covariates,
+            "trend": trend, "scores": scores}
     d = await _post(f"{_ds(dataset_id)}/composition/test", body)
-    groups = [_flat(g) for g in d.pop("groups", []) or []]
+    unused = set() if d.get("trend") == "linear+quadratic" else {"quad_stat", "quad_pval", "quad_fdr"}
+    if not d.get("trend"):
+        unused |= {"ratio_per_step", "points_per_step"}
+        for k in ("trend", "scores", "n_significant_quadratic"):
+            d.pop(k, None)
+    groups = [{k: v for k, v in _flat(g).items() if k not in unused} for g in d.pop("groups", []) or []]
     d.pop("samples", None)  # per-sample shares: in get_result's table
     cols = list(dict.fromkeys(k for g in groups for k in g))
     out = {"dataset_id": dataset_id, **d, "groups": table(groups, cols, clamp(limit))}

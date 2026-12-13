@@ -150,6 +150,10 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "enrichment); KEGG and WikiPathways rows link out"),
     ("Unified View > DE", "", "selection vs rest or between groups; cell-level and pseudobulk tests"),
     ("Unified View > DE > Audit this result", "", "donor-shuffle check of a DE result"),
+    ("Unified View > DE > Ordered (trend)", "trend, severity, dose",
+     "Between groups: genes that rise or fall along three or more ordered levels of a column (the order set "
+     "with arrows, from the column's saved order), on donor pseudobulk with limma-voom or edgeR QL; log2FC is "
+     "the change per level step; a picked gene's donors plotted per level"),
     ("Unified View > Activity > TFs (CollecTRI)", "", "transcription factor activity"),
     ("Unified View > Activity > Pathways (PROGENy)", "", "pathway activity"),
     ("Unified View > Activity > Cytokine response", "CytoSig", "CytoSig cytokine response per group"),
@@ -241,6 +245,9 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "one made by hand, so labels can be imported into it (Data Assessment > Import labels from a file)"),
     ("Compare > Composition > Between conditions", "",
      "cell-type proportions between conditions, donors as replicates"),
+    ("Compare > Composition > Between conditions > Ordered (trend)", "trend, severity, dose",
+     "Levels: each cell type's linear trend in share over ordered conditions (severity, dose), the order set "
+     "with arrows; odds ratio and percentage points per step; optional bend (quadratic) test"),
     ("Compare > Composition > Neighbourhoods (Milo)", "", "neighbourhood differential abundance"),
     ("Compare > Composition > Neighbourhood DE (miloDE)", "", "DE within neighbourhoods"),
     ("Compare > Composition > Two datasets", "", "two datasets' proportions side by side"),
@@ -263,7 +270,8 @@ FULL_ONLY = ("Unified View > Accessibility >", "Unified View > Embedding > Tissu
              "Data Assessment > Annotation cross-check > Marker database check",
              "Data Assessment > QC Distributions > QC per sample", "Data Assessment > Cell/Gene Filtering",
              "Data Assessment > Cell hashing >", "Unified View > Perturbation >",
-             "Data Assessment > Import labels from a file")
+             "Data Assessment > Import labels from a file", "Unified View > DE > Ordered (trend)",
+             "Compare > Composition > Between conditions > Ordered (trend)")
 
 
 def compact_guide() -> str:
