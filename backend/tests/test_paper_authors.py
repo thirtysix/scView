@@ -128,10 +128,10 @@ def test_an_author_name_finds_the_dataset_and_says_why():
         assert ids == [STEPHENSON_VID], q
         assert "partial" not in r, q
     res = _found("Stephenson COVID")[1]["results"][0]
-    assert res["matched_by"] == ["author: Stephenson E"]
+    assert res["matched_by"] == ["first author: Stephenson E"]
     assert res["paper"]["line"] == "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
     assert res["paper"]["authors"] == "Stephenson E et al. (last: Haniffa M)" and res["paper"]["year"] == 2021
-    assert _found("Haniffa")[1]["results"][0]["matched_by"] == ["author: Haniffa M"]
+    assert _found("Haniffa")[1]["results"][0]["matched_by"] == ["last author: Haniffa M"]
     # Every dataset with a paper shows it, matched by its fields or not
     ids, r = _found("liver")
     assert r["results"][0]["paper"]["authors"].startswith("Andrews") and "matched_by" not in r["results"][0]
@@ -143,7 +143,7 @@ def test_author_names_match_at_a_word_start_any_author_and_accents_ignored():
     assert _found("Hernandez")[0] == [mouse]  # "Hernández", middle of the list
     assert _found("Hernández")[0] == [mouse]
     assert _found("sampath kumar")[0] == [mouse]
-    assert _found("Kumar")[1]["results"][0]["matched_by"] == ["author: Sampath Kumar A"]
+    assert _found("Kumar")[1]["results"][0]["matched_by"] == ["first author: Sampath Kumar A"]
     assert _found("phenson")[0] == []  # inside a name: no
     # A word found only in the paper's title says so; one Discover's fields hold gives no reason
     ids, r = _found("spatiotemporal")
@@ -159,8 +159,9 @@ def test_author_names_match_at_a_word_start_any_author_and_accents_ignored():
     assert ids == [STEPHENSON_VID]
 
 
-def test_an_author_match_counts_as_one_word_and_keeps_the_order_asked_for():
-    """A family name that is also a common word must not push other datasets down."""
+def test_an_author_match_counts_as_one_word_and_a_lead_authors_name_ranks_first():
+    """A family name that is also a topic word must not push other datasets down; a name no
+    dataset's fields hold puts the papers it leads (first or last author) first."""
     ds = datasets()
     works = all_works()
     # An author whose family name is a word in another dataset's title
@@ -169,8 +170,22 @@ def test_an_author_match_counts_as_one_word_and_keeps_the_order_asked_for():
     r = pi.search(ds, q="thymus", works=works)
     cells = [d["cell_count"] for d in r["results"]]
     assert len(cells) == 2 and cells == sorted(cells, reverse=True)  # most cells first, as asked
+    # ("Thymus" is the liver paper's last author now, but a word in a dataset's title: no reordering)
+    # A name no dataset's fields hold puts the papers it leads first, then the others
+    ds = datasets()
+    stephenson_ds = next(d for d in ds if d["dataset_version_id"] == STEPHENSON_VID)
+    stephenson_ds["cell_count"] = 10
+    works = all_works()
+    glioma = works["10.1002/mco2.71022"]
+    glioma["authors"].insert(3, ["Stephenson", "Alex"])
+    glioma["text"] = pa.search_text(glioma)
+    r = pi.search(ds, q="stephenson", works=works)
+    assert [d["dataset_version_id"] for d in r["results"]] == [STEPHENSON_VID, LISTING[0]["dataset_version_id"]]
+    assert r["results"][1]["matched_by"] == ["author: Stephenson A"]
+    r = pi.search(ds, q="stephenson", works=works, sort="size")
+    assert r["results"][0]["dataset_version_id"] == STEPHENSON_VID
     # A partial match: an author word counts like any other word
-    r = pi.search(ds, q="Stephenson zebrafish", works=works)
+    r = pi.search(datasets(), q="Stephenson zebrafish", works=all_works())
     assert [d["dataset_version_id"] for d in r["results"]] == [STEPHENSON_VID]
     assert r["partial"]["not_found_together"] == ["zebrafish"]
 
@@ -320,7 +335,7 @@ async def test_api_fetches_authors_in_the_background_then_finds_by_author(client
     r = await client.get(f"{API}/public-import/discover/datasets", params={"q": "Stephenson COVID"})
     body = r.json()
     assert body["total"] == 1 and body["results"][0]["dataset_version_id"] == STEPHENSON_VID
-    assert body["results"][0]["matched_by"] == ["author: Stephenson E"]
+    assert body["results"][0]["matched_by"] == ["first author: Stephenson E"]
     assert body["authors"] == {"state": "ready", "n_papers": 5, "n_known": 5} and "authors_note" not in body
     assert len(discover.requests) == 1  # five DOIs: one request, once
 
@@ -356,6 +371,6 @@ async def test_mcp_search_shows_the_paper_and_why(client, discover, test_setting
     # "PBMC" is in no field of this record: the most words, Stephenson's dataset among them
     top = next(d for d in r["datasets"] if d["dataset_version_id"] == STEPHENSON_VID)
     assert top["paper"] == "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
-    assert top["matched_by"] == ["author: Stephenson E"]
+    assert top["matched_by"] == ["first author: Stephenson E"]
     r = await _call("search_public_datasets", {"query": "Stephenson"})
     assert [d["dataset_version_id"] for d in r["datasets"]] == [STEPHENSON_VID] and "authors_note" not in r

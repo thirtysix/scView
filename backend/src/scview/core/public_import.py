@@ -366,17 +366,19 @@ def _at_start(word: str, text: str) -> bool:
 
 
 def _matched_by(words: list[str], work: dict | None, base: str) -> list[str]:
-    """Why a dataset matched, in its paper: an author ("author: Stephenson E", also for a word
-    its own fields hold) or, for a word its own fields do not hold, the paper's title."""
+    """Why a dataset matched, in its paper: an author ("first author: Stephenson E", "author:
+    Lindeboom RGH", also for a word its own fields hold) or, for a word its own fields do not
+    hold, the paper's title."""
     if not work:
         return []
     out: list[str] = []
     people = work.get("authors") or []
     for w in words:
         fw = paper_authors.fold(w)
-        who = next((a for a in people if fw in _family_keys(a[0])), None)
-        if who is not None:
-            why = f"author: {paper_authors._name(who)}"
+        at = next((i for i, a in enumerate(people) if fw in _family_keys(a[0])), None)
+        if at is not None:
+            role = "first author" if at == 0 else "last author" if at == len(people) - 1 else "author"
+            why = f"{role}: {paper_authors._name(people[at])}"
         elif _has(w, base):
             continue
         elif _at_start(fw, paper_authors.fold(work.get("title") or "")):
@@ -393,6 +395,15 @@ def _matched_by(words: list[str], work: dict | None, base: str) -> list[str]:
         if why not in out:
             out.append(why)
     return out[:4]
+
+
+def _lead_authors(words: list[str], work: dict | None) -> int:
+    """How many of ``words`` are the family name of the paper's first or last author."""
+    people = (work or {}).get("authors") or []
+    if not people or not words:
+        return 0
+    keys = _family_keys(people[0][0]) | _family_keys(people[-1][0])
+    return sum(1 for w in words if paper_authors.fold(w) in keys)
 
 
 def _has(word: str, t: str) -> bool:
@@ -420,10 +431,11 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
 
     ``works`` (collection DOI -> Crossref work, ``core/paper_authors.py``): a word also matches
     the start of a word of the paper's author names (accents ignored) or title. An author match
-    counts as one matched word, like a title word: the order stays the one asked for (a family
-    name that is also a common word, "Long", "Young", would otherwise push other datasets down).
+    counts as one matched word, like a title word; and a word no dataset's own fields hold that
+    names a paper's first or last author puts that paper's datasets first, each group in the
+    order asked for (a family name that is also a topic word, "Lung", "Young", reorders nothing).
     A dataset with a paper gets ``paper`` (authors, journal, year), and ``matched_by`` when a
-    word matched there ("author: Stephenson E")."""
+    word matched there ("first author: Stephenson E")."""
     idents, rest = _identifiers(q or "")
     words = idents + [w for w in re.findall(r"[\w'’-]+", rest.lower()) if w]
     works = works or {}
@@ -449,6 +461,7 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
 
         return [w for w in words if found(w)]
 
+    texts = [text(d) for d in datasets] if works and plain else []
     found = [(d, matched(d)) for d in datasets]
     best = max((len(m) for _, m in found), default=0)
     partial = None
@@ -470,6 +483,13 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
            "title": lambda d: d["title"].lower(),
            "newest": lambda d: "".join(chr(0x10FFFF - ord(c)) for c in (d.get("published_at") or ""))}
     hits.sort(key=key.get(sort, key["cells"]))
+    if works and plain and hits:
+        # A name no dataset's own fields hold ("Stephenson") puts the papers it leads (first or
+        # last author) first, in the order asked for: Stephenson E co-authored 30 Discover papers.
+        # A word some dataset's fields hold ("lung") is a topic, never a reason to reorder.
+        names = [w for w in plain if not any(_has(w, t) for t in texts)]
+        if names:
+            hits.sort(key=lambda d: -_lead_authors(names, work_of(d)))
     results = []
     for d in hits[offset:offset + limit]:
         # The description is searched, not sent: hundreds of words per dataset.
