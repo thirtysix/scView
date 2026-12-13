@@ -65,6 +65,10 @@ sample, sent together), an .h5ad with spliced and unspliced layers, or STARsolo'
   curl -F "files=@sample1.loom" -F "files=@sample2.loom" BASE/api/v1/datasets/<id>/velocity/attach
 An .h5ad uploaded with spliced and unspliced layers has them attached at upload. Then get_velocity.
 
+A per-cell label table (barcode + label columns; .csv/.tsv, gzipped too) of any size for import_labels:
+  curl -F "file=@labels.tsv.gz" BASE/api/v1/datasets/<id>/labels/upload-table   -> {"table_id": ...}
+then import_labels(dataset_id, column, table_id=..., dry_run=True), and again without dry_run. Kept 24 h.
+
 Or drag the files onto the UI's Data tab. Then list_datasets.
 """
 
@@ -74,7 +78,7 @@ async def upload_instructions() -> str:
     """How to add files from your own machine: the MCP server runs inside scView's container and
     cannot read your disk, so local files go up over the REST API (curl recipes for one file, a
     multi-file or folder upload with its side files, a side file or RNA velocity counts for an existing
-    dataset),
+    dataset, a label table for import_labels),
     or through the UI's Data tab. import_server_path reads files already on the server."""
     s = api.settings()
     text = UPLOAD_RECIPE

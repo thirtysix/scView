@@ -166,6 +166,8 @@ async def test_an_uploaded_label_table_is_imported_by_id(client, dataset_manager
                               files={"file": ("a.tsv", b"a\tb\n")})).status_code == 404
     assert (await client.post(f"{API}/datasets/{did}/labels/upload-table",
                               files={"file": ("a.tsv", b"  ")})).status_code == 400
+    recipe = await _call("upload_instructions", {})
+    assert "/labels/upload-table" in (recipe[0].text if isinstance(recipe, list) else str(recipe))
 
 
 def test_label_tables_expire(tmp_path):
