@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
 ### Added
 - Ordered conditions (severity, dose, time point): a linear trend test over levels you put in order, in the
   composition test (Compare > Composition > Between conditions > Ordered (trend)) and in pseudobulk DE
