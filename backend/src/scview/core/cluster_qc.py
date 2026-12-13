@@ -672,10 +672,13 @@ def _flag_one_donor(adata, column: str, rows: list[ClusterQC]) -> str | None:
     return col
 
 
-# receptor_split / receptor_clone: RECEPTOR_MIN or more immune receptor V, D, J genes among a cluster's
-# top RECEPTOR_TOP markers (marker_selection.group_markers, pseudogenes and unnamed genes kept: many V
-# genes are pseudogenes or ORFs). Fitted on QA round 13's B-cell subset of Stephenson 2021 (see
-# research/v101/vgenes/notes.md).
+# receptor_split / receptor_clone: immune receptor V, D, J genes among a cluster's top RECEPTOR_TOP markers
+# (marker_selection.group_markers, pseudogenes and unnamed genes kept: many V genes are pseudogenes or
+# ORFs). One is enough when V genes were among the variable genes or the cluster is mostly one donor;
+# RECEPTOR_MIN otherwise. Fitted on the B-cell and CD8 subsets of Stephenson 2021 with the rule off and on
+# (QA round 13; research/v101/vgenes/notes.md): with V genes variable, 17 of 19 B clusters held one or more
+# (11 two or more; IGHV3-23 alone led a naive B split); with them left out none held two, and the one
+# cluster with one (IGLV1-47 beside IGLC genes) was a lambda light-chain cluster, not a clone.
 RECEPTOR_TOP = 5
 RECEPTOR_MIN = 2
 
@@ -695,20 +698,23 @@ def _flag_receptor(adata, column: str, rows: list[ClusterQC]) -> None:
         return
     for row in rows:
         hits = [names[g] for g in top.get(row.group, [])[:RECEPTOR_TOP] if g in names]
-        if len(hits) < RECEPTOR_MIN:
+        one_donor = "one_donor" in row.flags and row.top_donor_share is not None
+        if not hits or (len(hits) < RECEPTOR_MIN and not one_donor and used != receptor_genes.YES):
             continue
         row.receptor_markers = hits
         shown = ", ".join(hits)
-        if "one_donor" in row.flags and row.top_donor_share is not None:
+        lead = f"a receptor V gene leads its markers ({shown})" if len(hits) == 1 else \
+            f"receptor V genes lead its markers ({shown})"
+        if one_donor:
             row.flags.append("receptor_clone")
             row.reasons.append(
-                f"Likely one donor's clone: receptor V genes lead its markers ({shown}) and "
+                f"Likely one donor's clone: {lead} and "
                 f"{row.top_donor_share:.0%} of its cells are from {row.top_donor}. An expanded clone of that "
                 "person (reactive, memory or malignant), not a split of a cell type.")
         elif used == receptor_genes.YES:
             row.flags.append("receptor_split")
             row.reasons.append(
-                f"Split by immune receptor V genes: they lead its markers ({shown}) and were among the variable "
+                f"Split by immune receptor V genes: {lead} and V genes were among the variable "
                 "genes. Cells of one type can split by the receptor each clone uses; consider re-running the "
                 "variable genes with immune receptor genes left out (the default since 1.01).")
         elif used == receptor_genes.NO:

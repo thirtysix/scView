@@ -64,9 +64,12 @@ def test_v_genes_among_the_variable_genes_make_a_split(monkeypatch):
     _stub(monkeypatch, _markers())
     rows = _rows(_data(hv_v=True))
     assert rows["1"].flags == ["receptor_split"] and rows["1"].receptor_markers == ["IGHV3-23", "IGKV3-15"]
-    assert rows["1"].reasons[0].startswith("Split by immune receptor V genes: they lead its markers "
+    assert rows["1"].reasons[0].startswith("Split by immune receptor V genes: receptor V genes lead its markers "
                                            "(IGHV3-23, IGKV3-15)")
-    for g in "0234":
+    # One V gene leads cluster 2: a split too when V genes were variable genes (IGHV3-23 alone led a split
+    # cluster of naive B cells in the Stephenson B-cell subset).
+    assert rows["2"].flags == ["receptor_split"] and rows["2"].receptor_markers == ["IGHV1-69"]
+    for g in "034":
         assert not {"receptor_split", "receptor_clone"} & set(rows[g].flags), g
     line = cluster_evidence.makeup_line(rows["1"])
     assert line is not None and line.fired and "Consider re-running with V genes left out" in line.text
@@ -79,6 +82,9 @@ def test_v_genes_left_out_of_the_variable_genes_make_a_clone(monkeypatch):
     assert rows["1"].reasons[0].startswith("Clonal: receptor V genes lead its markers (IGHV3-23, IGKV3-15) "
                                            "although they were not among the variable genes")
     assert "expanded clone or clonal family" in cluster_evidence.makeup_line(rows["1"]).text
+    # One V gene is not enough here: with V genes left out, a lambda cluster led by IGLC genes carries
+    # one IGLV gene among its top markers.
+    assert not {"receptor_split", "receptor_clone"} & set(rows["2"].flags)
 
 
 def test_a_one_donor_cluster_led_by_v_genes_is_that_donors_clone(monkeypatch):
@@ -90,6 +96,18 @@ def test_a_one_donor_cluster_led_by_v_genes_is_that_donors_clone(monkeypatch):
     assert any(r.startswith("Likely one donor's clone: receptor V genes lead its markers (IGHV3-23, IGKV3-15) "
                             "and 90% of its cells are from d0") for r in rows["1"].reasons)
     assert "likely that donor's expanded clone" in cluster_evidence.makeup_line(rows["1"]).text
+
+
+def test_one_v_gene_marks_a_one_donor_cluster_as_a_clone(monkeypatch):
+    # Stephenson B cells: the malignant clone (one donor) has one V gene in its top 5 (IGKV1D-8), in every arm.
+    m = _markers()
+    m["1"] = ["G5", "G6", "G7", "G8", "IGKV3-15"]
+    _stub(monkeypatch, m)
+    rows = _rows(_data(hv_v=False, donors=True))
+    assert "one_donor" in rows["1"].flags and "receptor_clone" in rows["1"].flags
+    assert rows["1"].receptor_markers == ["IGKV3-15"]
+    assert any(r.startswith("Likely one donor's clone: a receptor V gene leads its markers (IGKV3-15)")
+               for r in rows["1"].reasons)
 
 
 def test_an_authors_grouping_is_read_as_clonal_not_as_a_split(monkeypatch):
