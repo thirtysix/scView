@@ -321,6 +321,30 @@ def _filter(hits: list[dict], field: str, wanted: str | None,
     return out
 
 
+# A DOI or a Discover id in the query, matched whole (v1.01, QA round 13: the paper's DOI found 4 unrelated
+# datasets, its parts "10" and "1038" matching other text). A pasted doi.org or Discover link works too.
+_DOI_IN = re.compile(r"\b10\.\d{4,9}/[^\s\"'<>]+", re.IGNORECASE)
+_UUID_IN = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.IGNORECASE)
+_URL = re.compile(r"https?://\S+", re.IGNORECASE)
+
+
+def _identifiers(q: str) -> tuple[list[str], str]:
+    """(the DOIs and Discover ids in ``q``, lower case; ``q`` without them and without the links
+    and "doi" words around them)."""
+    ids = [m.group(0).rstrip(".,;:)]}").lower() for m in _DOI_IN.finditer(q)]
+    ids += [m.group(0).lower() for m in _UUID_IN.finditer(_DOI_IN.sub(" ", q))]
+    if not ids:
+        return [], q
+    rest = _UUID_IN.sub(" ", _DOI_IN.sub(" ", _URL.sub(" ", q)))  # a link's ids are in ``ids`` already
+    rest = re.sub(r"\bdoi\b:?", " ", rest, flags=re.IGNORECASE)
+    return list(dict.fromkeys(ids)), rest
+
+
+def _ids_of(d: dict) -> set[str]:
+    return {str(d.get(k) or "").lower() for k in ("collection_doi", "dataset_id", "dataset_version_id",
+                                                  "collection_id", "collection_version_id")} - {""}
+
+
 def search(datasets: list[dict], q: str | None = None, organism: str | None = None,
            tissue: str | None = None, disease: str | None = None, assay: str | None = None,
            max_bytes: int | None = None, sort: str = "cells", limit: int = 50,
@@ -328,9 +352,12 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
     """Datasets matching every given filter (``q``: its words, each anywhere in the title,
     collection name or description, tissues, diseases, assays or DOI label; a word ending
     in "s" also matches without it), with counts per organism and tissue over the
-    text-matched set so the filters show what is there. When no dataset has every word,
-    the ones with the most of them, and ``partial`` saying which words were not found."""
-    words = [w for w in re.findall(r"[\w'’-]+", (q or "").lower()) if w]
+    text-matched set so the filters show what is there. A DOI or a Discover id (or a link
+    holding one) is one word, matched whole against the dataset's DOI and ids. When no dataset
+    has every word, the ones with the most of them, and ``partial`` saying which words were not
+    found."""
+    idents, rest = _identifiers(q or "")
+    words = idents + [w for w in re.findall(r"[\w'’-]+", rest.lower()) if w]
 
     def text(d: dict) -> str:
         return " ".join([d.get("title") or "", d.get("collection_name") or "",
@@ -341,7 +368,11 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
     def has(word: str, t: str) -> bool:
         return word in t or (len(word) > 3 and word.endswith("s") and word[:-1] in t)
 
-    found = [(d, [w for w in words if has(w, text(d))]) for d in datasets]
+    def matched(d: dict) -> list[str]:
+        t, own = text(d), _ids_of(d) if idents else set()
+        return [w for w in words if (w in own if w in idents else has(w, t))]
+
+    found = [(d, matched(d)) for d in datasets]
     best = max((len(m) for _, m in found), default=0)
     partial = None
     if words and best < len(words) and best > 0 and len(words) > 1:

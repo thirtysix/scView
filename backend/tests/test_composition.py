@@ -172,6 +172,36 @@ def test_reported_shares_fold_change_and_fdr():
     assert r.n_samples == {"B": 4, "A": 4} and len(r.samples) == 8
 
 
+def test_a_fold_change_against_the_test_s_direction_is_said():
+    """QA round 13: pDC fold 1.53 with t -0.21 read as an error. fold_change is the ratio of mean shares (one
+    sample with many pulls it up); the test's t is on each sample's log-odds. The odds ratio is the test's own
+    estimate, and the rows whose two directions differ are named."""
+    samples = [f"A__d{i}" for i in range(1, 5)] + [f"B__d{i}" for i in range(5, 9)]
+    # rare: 2% in every A sample; 0.5% in three B samples and 10% in one (mean 2.9%)
+    counts = [[20, 300, 680]] * 4 + [[5, 450, 545]] * 3 + [[100, 450, 450]]
+    r = composition_test(_obs(samples, counts, ["rare", "up", "rest"]), "cond", "donor", "group",
+                         reference="A", paired=False)
+    by = {g.group: g for g in r.groups}
+    rare = by["rare"]
+    assert rare.fold_change > 1.4 and rare.stat < 0 and rare.odds_ratio < 1 and rare.direction_differs
+    assert by["up"].fold_change > 1 and by["up"].stat > 0 and by["up"].odds_ratio > 1
+    assert not by["up"].direction_differs and not by["rest"].direction_differs
+    note = next(n for n in r.notes if "opposite directions" in n)
+    assert note.startswith("For rare, fold_change (the ratio of the mean shares) and the test's t point in "
+                           "opposite directions.")
+    assert "log-odds scale, where" in note and note.endswith("read the direction from t and odds_ratio.")
+    assert r.to_dict()["groups"][0]["odds_ratio"] == rare.odds_ratio
+    asin = composition_test(_obs(samples, counts, ["rare", "up", "rest"]), "cond", "donor", "group",
+                            reference="A", transform="asin")
+    g = next(g for g in asin.groups if g.group == "rare")
+    assert g.odds_ratio is None and g.direction_differs
+    assert any(n.endswith("read the direction from t.") and "arcsine square root" in n for n in asin.notes)
+    # agreeing directions: no note
+    agree = composition_test(_obs(samples, [[20, 300, 680]] * 4 + [[40, 450, 510]] * 4, ["rare", "up", "rest"]),
+                             "cond", "donor", "group", reference="A")
+    assert not any("opposite directions" in n for n in agree.notes)
+
+
 # --- planted shift vs a cell-level chi-square ---------------------------------
 
 

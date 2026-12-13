@@ -144,6 +144,29 @@ describe("AnnotationCrosscheckCard", () => {
     expect(t.cells[4]!.className).toContain("text-amber-700");
   });
 
+  it("marks agreement that comes through a label of another lineage (v1.01)", async () => {
+    runCrosscheck.mockResolvedValue({
+      ...RESULT,
+      labels: {
+        ...RESULT.labels,
+        T: { n_cells: 60, mean_agreement: 1, disagreeing: [], lineage: "B cell", other_lineage: ["leiden"], annotators: { leiden: {
+          agreement: 1, disagrees: false, no_type_share: 0, other_lineage_share: 0.83,
+          calls: [{ label: "T memory cells", share: 0.83, maps_to: "T", other_lineage: "T cell" }, { label: "0", share: 0.17, maps_to: "T" }] } } },
+      },
+      lineage_note: "A label of another lineage can map onto a reference label too.",
+    });
+    render(<AnnotationCrosscheckCard datasetId="d1" />);
+    await waitFor(() => expect((screen.getByLabelText("Reference") as HTMLSelectElement).value).toBe("cell_type_llm"));
+    fireEvent.click(screen.getByRole("button", { name: /Compare/ }));
+    const note = await screen.findByTestId("crosscheck-other-lineage");
+    expect(note.textContent).toContain("A label of another lineage can map onto a reference label too. T (B cell): leiden 83.0%.");
+    const rows = within(screen.getByTestId("crosscheck-labels")).getAllByRole("row").slice(1);
+    const t = rows.find((r) => (r as HTMLTableRowElement).cells[0]!.textContent === "T") as HTMLTableRowElement;
+    expect(t.textContent).toContain("T memory cells (83.0%, T cell)");
+    expect(t.cells[4]!.className).toContain("text-amber-700");
+    expect(screen.queryByTestId("crosscheck-no-type")).toBeNull();
+  });
+
   it("sorts the label table on a header click", async () => {
     render(<AnnotationCrosscheckCard datasetId="d1" />);
     await waitFor(() => expect(getCrosscheckInfo).toHaveBeenCalled());

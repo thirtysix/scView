@@ -592,6 +592,30 @@ def test_check_gives_each_label_its_verdict_and_suggestions(installed):
     assert res["suggestion_sources"] == ["PanglaoDB", "CellMarker 2.0"]
 
 
+def test_the_check_says_which_databases_it_could_not_use_and_why(installed, tmp_path, raw):
+    """QA round 13: on a batch node CellMarker 3.0 / 2.0 and ACT timed out; the check's reply said
+    verdict_sources ["PanglaoDB"] and nothing about the three it did not use."""
+    full = mdb.check(_cells(), "lab", "human", mdb.load(installed))
+    # CellMarker 3.0 missing while 2.0 is in use is the documented fallback: nothing to say
+    assert full["unused"] == {} and full["unused_note"] is None
+    dest = tmp_path / "panglao_only"
+    mdb.ensure(dest, auto_download=True, client=_serve(raw, fail={*URLS["cellmarker2"], *CM3_URLS, *ACT_URLS}))
+    res = mdb.check(_cells(), "lab", "human", mdb.load(dest))
+    assert set(res["unused"]) == {"CellMarker 3.0", "CellMarker 2.0", "ACT"}
+    assert res["unused_note"].startswith("Marker databases not used: CellMarker 3.0 (")
+    assert "504" in res["unused"]["ACT"]
+    assert res["unused_note"].endswith("So the verdicts and suggestions rest on PanglaoDB alone.")
+
+
+def test_unused_note_names_every_source_used():
+    assert mdb.unused_note({}, ["PanglaoDB"], "x") is None
+    assert mdb.unused_note({"ACT": "timed out"}, ["PanglaoDB", "CellMarker 3.0"], "the labels") == (
+        "Marker databases not used: ACT (timed out). So the labels rest on PanglaoDB and CellMarker 3.0.")
+    assert mdb.unused_note({"ACT": "timed out"}, [], "the labels").endswith("So the labels rest on no database.")
+    assert mdb.used_labels(["panglao", "cellmarker3_curated", "cellmarker3", "act"]) == [
+        "PanglaoDB", "CellMarker 3.0", "ACT"]
+
+
 def test_act_types_judge_labels_but_are_not_suggested(installed):
     a = _cells(extra={"pDC": ["LILRA4", "CLEC4C", "IL3RA", "IRF7", "TCF4"]})
     res = mdb.check(a, "lab", "human", mdb.load(installed))
@@ -804,6 +828,27 @@ async def test_mcp_tool_runs_the_check_and_gives_the_evidence_its_marker_lines(
     monkeypatch.setattr(mdb, "marker_db_dir", lambda: tmp_data_dir / "marker_db")
     db, _ = CE._on_disk()
     assert db is not None  # the evidence's marker lines now have their databases
+    # ACT is not in the volume: the verdicts use it, so the reply says so (QA round 13)
+    assert r["unused_note"] == ("Marker databases not used: ACT (not downloaded). So the verdicts and "
+                                "suggestions rest on PanglaoDB and CellMarker 2.0.")
+
+
+async def test_mcp_check_says_which_databases_were_not_used(client, dataset_manager, test_settings, tmp_data_dir,
+                                                            raw):
+    """QA round 13 (bug 12): only PanglaoDB on disk; the MCP reply now says the others were not used and why."""
+    from tests.test_mcp import _call
+
+    test_settings.MARKER_DB_AUTO_DOWNLOAD = False
+    did = _register(dataset_manager, _cells(), "mdbmcp2")
+    rawdir = tmp_data_dir / "marker_db" / "raw"
+    rawdir.mkdir(parents=True)
+    (rawdir / mdb.SOURCES["panglao"].filename).write_bytes(raw["panglao"])
+    (rawdir / mdb.ONTOLOGY_FILE).write_bytes(raw["ontology"])
+    r = await _call("marker_db_check", {"dataset_id": did, "column": "lab"})
+    assert r["verdict_sources"] == ["PanglaoDB"]
+    assert r["unused_note"] == (
+        "Marker databases not used: CellMarker 3.0 (not downloaded); CellMarker 2.0 (not downloaded); ACT (not "
+        "downloaded). So the verdicts and suggestions rest on PanglaoDB alone.")
 
 
 def test_start_download_returns_at_once_and_reports_downloading(tmp_path, monkeypatch):

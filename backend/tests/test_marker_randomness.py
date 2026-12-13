@@ -235,12 +235,43 @@ def test_a_match_less_than_10_fold_past_the_random_bar_is_weak():
                                    "endo": _scores(3.7, 2.6), "rand": _scores(2.0, 2.5),
                                    "opc": _scores(4.4, None, named=8)},
                            flagged={"rand": {}, "ery": {}})
-    assert MR.weak_match(check, "oligo") == {**_scores(3.3, 2.5), "random": False}
+    assert MR.weak_match(check, "oligo") == {**_scores(3.3, 2.5), "random": False, "short": False}
     assert MR.weak_match(check, "ery")["random"] is True and MR.weak_match(check, "rand")["random"] is True
     assert MR.weak_match(check, "endo") is None
     assert MR.weak_match(check, "opc") is None  # too few named genes to judge: nothing said
     assert MR.weak_match(check, "absent") is None and MR.weak_match(None, "oligo") is None
     assert MR.CLEAR_MARGIN == 1.0
+
+
+def test_a_short_list_is_judged_for_the_weak_match_only():
+    """QA round 13: "T memory cells" on LEF1 + TRAC (9 database genes, best p 1e-2.25 vs a 1e-3.25 bar for
+    random lists of 9) was named with no doubt: under 10 named genes nothing was judged."""
+    check = MR.RandomCheck(scores={
+        "tmem": {"named": 9, "best_type": "T memory cells", "best_log10p": 2.25, "short_cut": 3.25},
+        "bmem": {"named": 7, "best_type": "B cells memory", "best_log10p": 3.61, "short_cut": 3.31},
+        "b": {"named": 2, "best_type": "B cells", "best_log10p": 3.23, "short_cut": 1.96},
+        "one": {"named": 1, "best_type": "B cells", "best_log10p": 2.0}})
+    assert MR.weak_match(check, "tmem") == {**check.scores["tmem"], "null_cut": 3.25, "random": True, "short": True}
+    assert MR.weak_match(check, "bmem")["random"] is False and MR.weak_match(check, "bmem")["short"] is True
+    assert MR.weak_match(check, "b") is None and MR.weak_match(check, "one") is None
+    assert not check.flagged  # the AI's random-like note keeps its 10 named genes
+
+
+def test_short_lists_get_a_bar_and_leave_the_judged_lists_draws_alone():
+    rng = np.random.default_rng(3)
+    judged = {"type": [f"G{i}" for i in range(12)], "random": _random_named(rng, 14)}
+    short = {"short_type": [f"G{i}" for i in range(20, 26)], "short_random": _random_named(rng, 6),
+             "one": _random_named(rng, 1)}
+    alone = MR.check(_adata(), judged, _FakeDB())
+    both = MR.check(_adata(), {**judged, **short}, _FakeDB())
+    for g in judged:
+        assert both.scores[g] == alone.scores[g]
+    assert set(both.flagged) == set(alone.flagged) == {"random"}
+    assert both.too_few_named == ["one", "short_random", "short_type"]
+    assert both.scores["short_random"]["short_cut"] == both.scores["short_type"]["short_cut"] > 0
+    assert "null_cut" not in both.scores["short_type"] and "short_cut" not in both.scores["one"]
+    assert MR.weak_match(both, "short_type") is None  # 6 genes of one type: far past the bar
+    assert MR.weak_match(both, "short_random")["random"] is True
 
 
 @pytest.mark.parametrize("name,immature", [

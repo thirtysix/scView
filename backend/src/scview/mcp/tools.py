@@ -441,8 +441,10 @@ async def close_dataset(dataset_id: DatasetId) -> str:
 @tool(WEB_READ)
 async def search_public_datasets(
     query: Annotated[str | None, Field(description=(
-        "Words (not a phrase), each anywhere in the title, collection name or the collection's "
-        "description (its abstract). With no dataset holding them all, those with the most."))] = None,
+        "Words (not a phrase), each anywhere in the title, collection name, the collection's "
+        "description (its abstract) or Discover's publication label (its first author, year, journal); "
+        "a DOI or a Discover id or link is matched whole. With no dataset holding them all, those with "
+        "the most."))] = None,
     organism: Annotated[str | None, Field(description="e.g. Homo sapiens")] = None,
     tissue: Annotated[str | None, Field(description="e.g. blood")] = None,
     disease: Annotated[str | None, Field(description="e.g. COVID-19")] = None,
@@ -1310,7 +1312,9 @@ async def annotation_crosscheck(
         lab = (d.get("labels") or {}).get(name)
         if not lab:
             continue
-        calls = {o: ", ".join(f"{c['label']} ({num(c['share'])})" for c in a.get("calls") or [])
+        calls = {o: ", ".join(f"{c['label']} ({num(c['share'])}"
+                              + (f"; another lineage: {c['other_lineage']}" if c.get("other_lineage") else "")
+                              + ")" for c in a.get("calls") or [])
                  for o, a in (lab.get("annotators") or {}).items()}
         labels.append({"label": name, "n_cells": lab.get("n_cells"), "mean_agreement": lab.get("mean_agreement"),
                        "disagreeing": ", ".join(lab.get("disagreeing") or []),
@@ -1318,6 +1322,8 @@ async def annotation_crosscheck(
     n = clamp(limit)
     return dumps({"dataset_id": dataset_id, "reference": ref,
                   **pick(d, "columns", "n_compared", "mean_agreement", "exact_name_agreement", "n_unresolved", "note"),
+                  **({"lineage_note": d["lineage_note"]} if any(
+                      (lab or {}).get("other_lineage") for lab in (d.get("labels") or {}).values()) else {}),
                   "ari": (d.get("pairwise") or {}).get("ari"), "vs_reference": vs,
                   "labels": table(labels, ["label", "n_cells", "mean_agreement", "disagreeing", "calls"], n)},
                  _max_chars(2 * n))
@@ -1370,7 +1376,7 @@ async def marker_db_check(
     database types the group's top 25 markers fit best, of the dataset's tissue and of every tissue
     when the tissue is known ('tissue' in the reply says which). Changes nothing in the dataset. The
     databases are downloaded on first use (about a minute); after that cluster_evidence also
-    compares markers with them."""
+    compares markers with them. unused_note names any database that could not be used, and why."""
     d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",
                     {"column": column, "species": species, "retry": retry, "tissue": tissue})
     n = clamp(limit)
@@ -1387,7 +1393,7 @@ async def marker_db_check(
               for r in d.get("labels") or []]
     return dumps({"dataset_id": dataset_id,
                   **pick(d, "column", "species", "species_note", "verdict_counts", "cellmarker",
-                         "verdict_sources", "suggestion_sources", "tissue", "note"),
+                         "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note"),
                   "match_kinds": HOW_TEXT,
                   "labels": table(labels, ["label", "verdict_text", "match", "db_type", "cl_id", "p", "overlap",
                                            "n_db_genes", "markers", "suggestions"], n)}, _max_chars(2 * n))

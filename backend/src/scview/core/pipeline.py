@@ -2655,7 +2655,9 @@ def _annotate_marker_score(
 # <target>_qualified. QA round 12: immature excitatory neurons "Oligodendrocytes" (1e-3.3 vs a 1e-2.5
 # bar) and GE progenitors "Erythroid-like and erythroid precursor cells" (1e-2.7 vs 1e-2.7), stated
 # plainly. Qualified, not "Unidentified": the right label of that run (Radial glia, 1e-2.7 vs 1e-2.6)
-# was as weak, so the rule tells weak evidence from strong, not wrong labels from right ones.
+# was as weak, so the rule tells weak evidence from strong, not wrong labels from right ones. Since v1.01
+# lists of 2-9 database genes are held to the same bar (``marker_randomness.MIN_NAMED_WEAK``): QA round 13's
+# "T memory cells" on a B-cell clone rested on 9 that did not beat random lists of 9.
 WEAK_MATCH = "annotation_weak_marker_match"
 WEAK_NOTE = "weak marker match"
 

@@ -189,6 +189,32 @@ def test_search_reads_collection_descriptions_and_words_not_phrases():
     assert pi.search([pi.slim(r) for r in LISTING], q="liver")["total"] == 1  # a listing without them
 
 
+def test_search_finds_a_dataset_by_its_doi_or_discover_link():
+    """QA round 13: the paper's DOI found 4 unrelated datasets ("10" and "1038" matched their text) and not
+    the one whose citation holds it. A DOI, a doi.org link or a Discover id/link is one word, matched whole."""
+    ds = [pi.slim(r) for r in LISTING]
+    liver = next(d for d in ds if d["collection_doi"] == "10.1002/hep4.1854")
+
+    def found(q):
+        r = pi.search(ds, q=q)
+        return [d["dataset_version_id"] for d in r["results"]], r
+
+    for q in ("10.1002/hep4.1854", "doi:10.1002/HEP4.1854", "https://doi.org/10.1002/hep4.1854",
+              "10.1002/hep4.1854.", f"https://cellxgene.cziscience.com/collections/{liver['collection_id']}",
+              liver["dataset_version_id"].upper()):
+        assert found(q)[0] == [liver["dataset_version_id"]], q
+    # A DOI no dataset has: nothing, not datasets that share its numbers
+    ids, r = found("10.1038/s41591-021-01329-2")
+    assert ids == [] and r["total"] == 0 and "partial" not in r
+    # With words: both must hold; a missing DOI is named whole
+    assert found("10.1002/hep4.1854 liver")[0] == [liver["dataset_version_id"]]
+    ids, r = found("10.1038/s41591-021-01329-2 liver")
+    assert ids == [liver["dataset_version_id"]]
+    assert r["partial"] == {"words_matched": 1, "of": 2, "not_found_together": ["10.1038/s41591-021-01329-2"]}
+    # The first author of Discover's publication label still finds it as a word
+    assert found("Andrews liver")[0] == [liver["dataset_version_id"]]
+
+
 def test_listing_keeps_each_collections_description(tmp_path):
     import httpx
 
