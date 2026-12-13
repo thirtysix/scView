@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 TABLE_FILE = Path(__file__).with_name("absent_markers.json")
 MIN_CELLS = 20  # a group smaller than this is not judged
 MIN_SHARE = 0.5  # an absent gene detected in at least this share of a group's cells contradicts its label
+NEAR_SHARE = 0.25  # a share from here up to MIN_SHARE is named in the summary, not called "as expected"
 MAX_ANCESTOR_STEPS = 12
 NOTE_KIND = "absent_marker"
 RULE = {"min_cells": MIN_CELLS, "min_share": MIN_SHARE}
@@ -359,9 +360,12 @@ def summary(entry: dict[str, Any] | None) -> str:
         return f"{genes} of cells ({type_text(entry)} lack {'it' if len(det) == 1 else 'them'})"
     if entry.get("skipped"):
         return f"not judged: {entry['skipped']}"
-    top = max((x["share"] for x in entry.get("genes", [])), default=0.0)
+    top = max(entry.get("genes", []), key=lambda x: x["share"])
+    if top["share"] >= NEAR_SHARE:  # under the bar, but not absent: say so rather than "as expected"
+        return (f"{top['gene']} in {round(100 * top['share'])}% of cells, under the {round(100 * MIN_SHARE)}% bar "
+                f"({type_text(entry)} lack it)")
     return (f"{', '.join(x['gene'] for x in entry['genes'])} absent as expected "
-            f"(at most {round(100 * top)}% of cells)")
+            f"(at most {round(100 * top['share'])}% of cells)")
 
 
 def for_column(adata, column: str, groups: list[str], species: str, ontology=None,

@@ -603,7 +603,9 @@ def test_the_check_reads_the_genes_each_labelled_type_lacks(installed):
     assert plasma["not_measured"] == [] and plasma["sources"][0]["doi"] == "10.1038/nri3795"
     assert by["Plasma cells"]["absent_text"].startswith("MS4A1 in 100% of cells (plasma cells lack it)")
     assert not by["B"]["absent_markers"]["contradicted"]
-    assert by["B"]["absent_text"].startswith("CD3E, CD3D absent as expected")  # CD14 not measured here
+    b = by["B"]["absent_markers"]
+    assert [x["gene"] for x in b["genes"]] == ["CD3E", "CD3D"] and b["not_measured"] == ["CD14"]
+    assert by["B"]["absent_text"].endswith("under the 50% bar (B cells lack it)")  # background counts here
     assert by["Zorblax"]["absent_markers"] is None and by["Zorblax"]["absent_text"] == ""
     assert res["absent_markers"]["n_contradicted"] == 1 and res["absent_markers"]["rule"]["min_share"] == 0.5
 

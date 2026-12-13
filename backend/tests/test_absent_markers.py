@@ -149,7 +149,8 @@ def test_a_gene_the_type_lacks_in_half_the_cells_contradicts_the_label():
     ms = found["1"]["genes"][0]
     assert ms["share"] == pytest.approx(0.97) and ms["others_max"] == pytest.approx(0.95)
     assert not found["0"]["contradicted"] and [x["gene"] for x in found["0"]["genes"]] == ["CD3E", "CD3D", "CD14"]
-    assert not found["2"]["contradicted"]  # 49%: under MIN_SHARE
+    assert not found["2"]["contradicted"]  # 49%: under MIN_SHARE, and said so
+    assert am.summary(found["2"]) == "MS4A1 in 49% of cells, under the 50% bar (plasmablasts lack it)"
     assert not found["3"]["contradicted"] and "fewer than 20" in found["3"]["skipped"]  # too small to judge
     assert found["1"]["sources"][0]["doi"] == "10.1038/nri3795"
     assert am.note(found["1"]) == "absent marker MS4A1 detected"
