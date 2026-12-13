@@ -1258,6 +1258,9 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
         covs = "".join(f" + {c}" for c in p.get("covariates") or [])
         detail = (f"{p['pb_label']} ({name}{covs}; donor samples per level: {per}): {p.get('n_sig')} of "
                   f"{p.get('n_tested')} genes with a linear trend at adj. p < 0.05 (log2FC = change per level step)")
+        if p.get("n_bend_peak") is not None:
+            detail += (f"; bend tested: {p['n_bend_peak']} genes peak and {p.get('n_bend_dip')} dip along the "
+                       "levels at bend FDR < 0.05")
         return ["\n## Pseudobulk DE trend (last run; donors as replicates)", f"- {detail} [{TAG}]."], detail
     ruv = f" + RUV k={p['ruv_k']}" if p.get("ruv_k") else ""
     ruv += "".join(f" + {c}" for c in p.get("covariates") or [])
