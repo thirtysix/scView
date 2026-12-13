@@ -293,9 +293,10 @@ def _covariate_design(cov: dict[str, np.ndarray], nuisance: np.ndarray, is_a: np
                 f"Covariate '{name}' is partly collinear with the donors or the other covariates "
                 "(some of its values occur with one donor or one level only): leave it out or "
                 "merge its rare values." + hint)
-        with_cond = np.column_stack([base, block, is_a])
-        if _rank(with_cond) < _rank(np.column_stack([base, block])) + 1:
-            side = {names[k]: sorted(set(s.astype(str)[sample_cond == k]))[:4] for k in ("a", "b")}
+        cond = is_a.reshape(len(is_a), -1)  # one column (A vs B), or a trend's level columns
+        with_cond = np.column_stack([base, block, cond])
+        if _rank(with_cond) < _rank(np.column_stack([base, block])) + cond.shape[1]:
+            side = {names[k]: sorted(set(s.astype(str)[sample_cond == k]))[:4] for k in names}
             shown = "; ".join(f"{k}: {', '.join(v)}" for k, v in side.items())
             raise PseudobulkError(
                 f"Covariate '{name}' is confounded with the condition ({shown}): the two cannot "
@@ -311,6 +312,27 @@ def _covariate_design(cov: dict[str, np.ndarray], nuisance: np.ndarray, is_a: np
                     "left out.")
     C = np.column_stack(cols) if cols else np.zeros((len(is_a), 0))
     return C, meta, used, notes
+
+
+def _covariate_values(covariates: pd.DataFrame | None, rows: np.ndarray, codes: np.ndarray, n: int,
+                      sample_names: list[str], numeric_covariates: list[str] | None
+                      ) -> tuple[dict[str, np.ndarray], dict[str, tuple[np.ndarray, str | None]]]:
+    """Each covariate's one value per pseudobulk sample (``_sample_values``), those in
+    ``numeric_covariates`` read as numbers (``read_numbers``); and for those read from text,
+    each sample's text and the unit (for ``numeric_reading``)."""
+    cov_values: dict[str, np.ndarray] = {}
+    cov_texts: dict[str, tuple[np.ndarray, str | None]] = {}
+    for name in (covariates.columns if covariates is not None else []):
+        col = covariates[name].iloc[rows].reset_index(drop=True)
+        text, unit = None, None
+        if numeric_covariates and name in numeric_covariates:
+            text = col
+            col, unit = read_numbers(text, str(name))
+        cov_values[str(name)] = _sample_values(col, codes, n, str(name), sample_names)
+        if text is not None and unit is not None:
+            first = pd.DataFrame({"s": codes, "v": text.astype(str).to_numpy()}).drop_duplicates("s")
+            cov_texts[str(name)] = (first.set_index("s")["v"].reindex(range(n)).to_numpy(), unit)
+    return cov_values, cov_texts
 
 
 def raw_counts(adata):
@@ -424,13 +446,15 @@ def _samples_with_counts(P: sp.csr_matrix) -> np.ndarray:
 MAX_ASKED_GENES = 50
 
 
-def filter_rule(n_smaller: int, n_samples: int) -> str:
-    """The gene filter in words, for ``gene_filter["rule"]``."""
+def filter_rule(n_smaller: int, n_samples: int, n_sides: int = 2) -> str:
+    """The gene filter in words, for ``gene_filter["rule"]``. With more than two sides (a
+    trend's levels) the smallest level's samples count, as filterByExpr's group rule."""
     need = samples_needed(n_smaller)
+    side = "the smaller side" if n_sides == 2 else "the smallest level"
     if n_smaller <= FILTER_LARGE_N:
-        why = "the smaller side's number"
+        why = f"{side}'s number"
     else:
-        why = (f"the smaller side has {n_smaller}; above {FILTER_LARGE_N} the rule is {FILTER_LARGE_N} + "
+        why = (f"{side} has {n_smaller}; above {FILTER_LARGE_N} the rule is {FILTER_LARGE_N} + "
                f"{FILTER_MIN_PROP:g} x the rest = {min_sample_size(n_smaller):g}, as edgeR's filterByExpr")
     return (f"tested when it has at least {MIN_GENE_COUNT} counts in at least {need} of the "
             f"{n_samples} donor samples ({why})")
@@ -448,13 +472,15 @@ def _notable_dropped(P: sp.csr_matrix, names_arr: np.ndarray, expressed: np.ndar
     sides by ``NOTABLE_GAP`` or more (10+ counts in 15 of 22 samples of one side and 0 of
     23 of the other): each with its reason, the largest difference first, at most
     ``MAX_NOTABLE``; and how many there are in all."""
-    n_side = {k: int(side[k].sum()) for k in ("a", "b")}
+    keys = list(side)
+    n_side = {k: int(side[k].sum()) for k in keys}
     if min(n_side.values()) == 0:
         return [], 0
-    with_counts = {k: _samples_with_counts(P[np.flatnonzero(side[k])]) for k in ("a", "b")}
-    share = {k: with_counts[k] / n_side[k] for k in ("a", "b")}
-    gap = np.abs(share["a"] - share["b"])
-    top = np.maximum(with_counts["a"], with_counts["b"])
+    with_counts = {k: _samples_with_counts(P[np.flatnonzero(side[k])]) for k in keys}
+    share = {k: with_counts[k] / n_side[k] for k in keys}
+    shares = np.vstack([share[k] for k in keys])
+    gap = shares.max(axis=0) - shares.min(axis=0)
+    top = np.vstack([with_counts[k] for k in keys]).max(axis=0)
     idx = np.flatnonzero(~expressed & (gap >= NOTABLE_GAP - 1e-12) & (top >= NOTABLE_MIN_SAMPLES))
     if idx.size == 0:
         return [], 0
@@ -462,11 +488,11 @@ def _notable_dropped(P: sp.csr_matrix, names_arr: np.ndarray, expressed: np.ndar
     order = np.lexsort((idx, -totals, -np.round(gap[idx], 6)))
     out = []
     for i in idx[order][:MAX_NOTABLE]:
-        per_side = {names[k]: (int(with_counts[k][i]), n_side[k]) for k in ("a", "b")}
-        higher = "a" if share["a"][i] >= share["b"][i] else "b"
+        per_side = {names[k]: (int(with_counts[k][i]), n_side[k]) for k in keys}
+        higher = keys[int(np.argmax(shares[:, i]))]
         out.append({"gene": str(names_arr[i]), "higher_in": names[higher],
                     "samples_with_counts": {n: list(v) for n, v in per_side.items()},
-                    "reason": _low_counts_reason(int(with_counts["a"][i] + with_counts["b"][i]), per_side, need)})
+                    "reason": _low_counts_reason(int(sum(with_counts[k][i] for k in keys)), per_side, need)})
     return out, int(idx.size)
 
 
@@ -485,9 +511,10 @@ def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict
     expressed = n_with >= need
     n_expr = int(expressed.sum())
     n_fit = len(fitted)
-    side = {k: sample_cond == k for k in ("a", "b")}
+    side = {k: sample_cond == k for k in names}
     notable, n_notable = _notable_dropped(P, names_arr, expressed, side, names, need)
-    summary = {"n_genes": int(P.shape[1]), "n_tested": n_fit, "rule": filter_rule(n_smaller, int(P.shape[0])),
+    summary = {"n_genes": int(P.shape[1]), "n_tested": n_fit,
+               "rule": filter_rule(n_smaller, int(P.shape[0]), len(names)),
                "dropped": {"low_counts": int(P.shape[1] - n_expr), "gene_cap": int(n_expr - len(genes_idx)),
                            "not_fit": int(len(genes_idx) - n_fit)},
                "n_notable": n_notable, "notable": notable}
@@ -520,13 +547,13 @@ def gene_fates(P: sp.csr_matrix, gene_names, genes_idx: np.ndarray, fitted: dict
         rec: dict[str, Any] = {"gene": name, "n_samples_with_counts": int(n_with[i]), "needs": need,
                                "counts": {names[k]: {str(d): int(round(v)) for d, v in zip(sample_donor[side[k]],
                                                                                             col[side[k]])}
-                                          for k in ("a", "b")}}
+                                          for k in names}}
         if name in fitted:
             lfc, p, padj = fitted[name][:3]
             rec.update(status="tested", log2fc=lfc, pval=p, pval_adj=padj)
         elif not expressed[i]:
             per_side = {names[k]: (int((col[side[k]] >= MIN_GENE_COUNT).sum()), int(side[k].sum()))
-                        for k in ("a", "b")}
+                        for k in names}
             rec.update(status="low_counts", reason=_low_counts_reason(int(n_with[i]), per_side, need))
         elif i not in in_idx:
             rec.update(status="gene_cap", reason=(
@@ -589,18 +616,8 @@ def pseudobulk_de(
     ok = n_cells >= MIN_CELLS_PER_SAMPLE
     names = {"a": label_a, "b": label_b}
     sample_names = [f"{sample_donor[i]} ({names[sample_cond[i]]})" for i in range(len(samples))]
-    cov_values = {}
-    cov_texts: dict[str, tuple[np.ndarray, str | None]] = {}  # numeric covariates read from text
-    for name in (covariates.columns if covariates is not None else []):
-        col = covariates[name].iloc[rows].reset_index(drop=True)
-        text, unit = None, None
-        if numeric_covariates and name in numeric_covariates:
-            text = col
-            col, unit = read_numbers(text, str(name))
-        cov_values[str(name)] = _sample_values(col, codes, len(samples), str(name), sample_names)
-        if text is not None and unit is not None:
-            first = pd.DataFrame({"s": codes, "v": text.astype(str).to_numpy()}).drop_duplicates("s")
-            cov_texts[str(name)] = (first.set_index("s")["v"].reindex(range(len(samples))).to_numpy(), unit)
+    cov_values, cov_texts = _covariate_values(covariates, rows, codes, len(samples), sample_names,
+                                              numeric_covariates)
     dropped = [f"{sample_donor[i]} ({names[sample_cond[i]]}, {n_cells[i]} cells)"
                for i in np.flatnonzero(~ok)]
     n_a = int((ok & (sample_cond == "a")).sum())
@@ -726,6 +743,159 @@ def pseudobulk_de(
         covariate_notes=cov_notes,
         numeric_readings={n: numeric_reading(t, cov_values[n], u)
                           for n, (t, u) in cov_texts.items() if n in cov_used},
+    )
+
+
+TREND_METHODS = ("voom", "edger_ql")
+
+
+@dataclass
+class TrendDEResult:
+    """A pseudobulk trend over ordered levels (``pseudobulk_trend``). ``genes`` rows are
+    (gene, log2 change per level step, p, adjusted p) of the linear term."""
+
+    genes: list[tuple[str, float, float, float]]
+    levels: list[str]
+    scores: list[float] | None  # as given (None: 1..k, equal steps)
+    n_samples: dict[str, int]  # per level, in order
+    n_cells: dict[str, int]
+    n_genes_tested: int
+    design: str
+    paired: bool
+    counts_source: str
+    method: str
+    dropped_samples: list[str] = field(default_factory=list)
+    stats: dict[str, float] = field(default_factory=dict)  # moderated t (voom) / signed sqrt(F) (edgeR QL)
+    covariates: list[str] = field(default_factory=list)
+    covariate_notes: list[str] = field(default_factory=list)
+    numeric_readings: dict[str, dict] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    gene_filter: dict | None = None
+    asked_genes: list[dict] = field(default_factory=list)
+
+
+def pseudobulk_trend(
+    adata,
+    level_of_cell: np.ndarray,
+    levels: list[str],
+    donors: pd.Series,
+    *,
+    scores: list[float] | None = None,
+    donor_key: str = "donor",
+    method: str = "voom",
+    covariates: pd.DataFrame | None = None,
+    numeric_covariates: list[str] | None = None,
+    genes: list[str] | None = None,
+) -> TrendDEResult:
+    """A linear trend over ordered ``levels`` on per-donor pseudobulk sums: one sample per
+    (donor, level), the levels coded as R's ``contr.poly`` of their ``scores`` (core/trend.py:
+    every level keeps its mean, the linear column is tested), covariates before them as
+    pseudobulk_de takes them. ``method`` voom (moderated t of the linear term) or edger_ql
+    (QL F-test of it). ``level_of_cell``: each cell's level index (-1: not compared);
+    ``donors`` each cell's donor (missing = left out). The log2 change is per level step
+    (per unit of score). The gene filter takes the smallest level's samples, as edgeR's
+    filterByExpr does with a group."""
+    from scview.core import trend as tr
+    from scview.core import voom as vm
+
+    if method not in TREND_METHODS:
+        named = METHOD_NAMES.get(method, method)
+        raise PseudobulkError(
+            f"A trend is tested with limma-voom or edgeR QL; {named} does not take it in this version "
+            "(pick voom or edger_ql).")
+    if covariates is not None and covariates.shape[1] > MAX_COVARIATES:
+        raise PseudobulkError(f"At most {MAX_COVARIATES} covariates.")
+    try:
+        x = tr.level_scores(len(levels), scores)
+    except tr.TrendError as exc:
+        raise PseudobulkError(str(exc)) from exc
+    k = len(levels)
+    M, gene_names, source = raw_counts(adata)
+    lvl = np.asarray(level_of_cell, dtype=np.int64)
+    donor = donors.astype(str).where(donors.notna()).to_numpy()
+    has = pd.notna(donor) & (lvl >= 0)
+    key = pd.Series(lvl[has].astype(str)) + "\x1f" + pd.Series(donor[has].astype(str))
+    codes, samples = pd.factorize(key, sort=True)
+    n_cells = np.bincount(codes, minlength=len(samples))
+    sample_lvl = np.array([int(s.split("\x1f", 1)[0]) for s in samples], dtype=np.int64)
+    sample_donor = np.array([s.split("\x1f", 1)[1] for s in samples])
+    rows = np.flatnonzero(has)
+    P = sum_rows(M, rows, codes, len(samples))
+
+    ok = n_cells >= MIN_CELLS_PER_SAMPLE
+    sample_names = [f"{sample_donor[i]} ({levels[sample_lvl[i]]})" for i in range(len(samples))]
+    cov_values, cov_texts = _covariate_values(covariates, rows, codes, len(samples), sample_names,
+                                              numeric_covariates)
+    dropped = [f"{sample_names[i][:-1]}, {n_cells[i]} cells)" for i in np.flatnonzero(~ok)]
+    per_level = {lv: int((ok & (sample_lvl == i)).sum()) for i, lv in enumerate(levels)}
+    if min(per_level.values()) < MIN_REPLICATES:
+        shown = ", ".join(f"{lv}: {n}" for lv, n in per_level.items())
+        raise PseudobulkError(
+            f"A trend needs at least {MIN_REPLICATES} donors on every level, each with at least "
+            f"{MIN_CELLS_PER_SAMPLE} cells, in '{donor_key}' ({shown}). Leave the short level out of the "
+            "order, widen the cell scope, or pick another donor column.")
+    if int(ok.sum()) > MAX_SAMPLES:
+        raise PseudobulkError(
+            f"Too many pseudobulk samples ({int(ok.sum())}; the limit is {MAX_SAMPLES}). "
+            f"'{donor_key}' may be a per-cell column rather than a donor or sample.")
+    P, sample_lvl, sample_donor = P[ok], sample_lvl[ok], sample_donor[ok]
+    n_kept = n_cells[ok]
+    cov_values = {c: v[ok] for c, v in cov_values.items()}
+    cov_texts = {c: (t[ok], u) for c, (t, u) in cov_texts.items()}
+    n_smallest = min(per_level.values())
+    genes_idx = _filter_genes(P, n_smallest)
+    if len(genes_idx) == 0:
+        raise PseudobulkError(
+            f"No gene has at least {MIN_GENE_COUNT} counts in {samples_needed(n_smallest)} or more "
+            "pseudobulk samples; there is too little signal to test.")
+
+    C = P[:, genes_idx].toarray().round()
+    gene_list = [str(g) for g in np.asarray(gene_names)[genes_idx]]
+    donor_codes = pd.factorize(sample_donor, sort=True)[0]
+    paired = all(len(set(sample_lvl[donor_codes == d])) == k for d in range(donor_codes.max() + 1))
+    nuisance = np.ones((len(C), 1))
+    if paired:
+        dummies = donor_codes[:, None] == np.arange(1, donor_codes.max() + 1)[None, :]
+        nuisance = np.column_stack([nuisance, dummies.astype(np.float64)])
+    poly = tr.contr_poly(x)[sample_lvl]  # linear column first
+    keys = [str(i) for i in range(k)]
+    names = dict(zip(keys, levels))
+    s_key = sample_lvl.astype(str)
+    cov_cols, _meta, cov_used, cov_notes = _covariate_design(
+        cov_values, nuisance, poly, s_key, names,
+        [f"{d} ({levels[v]})" for d, v in zip(sample_donor, sample_lvl)],
+        frozenset(map(str, numeric_covariates or ())))
+    # The linear column last: every engine tests the design's last column.
+    X = np.column_stack([nuisance, cov_cols, poly[:, 1:], poly[:, :1]])
+    if len(vm.full_rank_columns(X)) < X.shape[1] or X.shape[0] - X.shape[1] < 1:
+        raise PseudobulkError(
+            f"{len(C)} pseudobulk samples leave no residual degrees of freedom for {k} levels"
+            + (" and these covariates." if cov_used else "."))
+    lib = C.sum(axis=1)
+    if method == "edger_ql":
+        rows_out, stat = _run_edger_ql(C, X, gene_list)
+    else:
+        try:
+            eff_lib = lib * vm.norm_factors(C, "TMM", lib)
+        except vm.VoomError as exc:
+            raise PseudobulkError(str(exc)) from exc
+        rows_out, stat = _run_voom(C, X, None, eff_lib, gene_list)
+    unit = float(tr.per_step(1.0, x))  # the linear column's coefficient -> change per step
+    rows_out = [(g, lfc * unit, p, q) for g, lfc, p, q in rows_out]
+    gene_filter, asked_genes = gene_fates(P, gene_names, genes_idx, {g[0]: g[1:] for g in rows_out}, n_smallest,
+                                          s_key, sample_donor, names, genes)
+    terms = (["donor"] if paired else []) + cov_used + [f"{tr.order_text(levels)} (ordered)"]
+    return TrendDEResult(
+        genes=rows_out, levels=list(levels), scores=[float(v) for v in x] if scores is not None else None,
+        n_samples=per_level,
+        n_cells={lv: int(n_kept[sample_lvl == i].sum()) for i, lv in enumerate(levels)},
+        n_genes_tested=len(genes_idx),
+        design="~" + " + ".join(donor_key if t == "donor" else t for t in terms),
+        paired=paired, counts_source=source, method=method, dropped_samples=dropped, stats=stat,
+        covariates=cov_used, covariate_notes=cov_notes,
+        numeric_readings={n: numeric_reading(t, cov_values[n], u) for n, (t, u) in cov_texts.items()
+                          if n in cov_used},
+        gene_filter=gene_filter, asked_genes=asked_genes,
     )
 
 
