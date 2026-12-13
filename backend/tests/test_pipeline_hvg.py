@@ -69,7 +69,7 @@ def test_seurat_v3_ranks_the_counts_not_the_log_values():
     )
     assert np.array_equal(a.var["highly_variable"].to_numpy(), expected["highly_variable"].to_numpy())
     assert a.var["highly_variable"].dtype == bool and int(a.var["highly_variable"].sum()) == 50
-    assert ret == {"counts_source": "layers['counts']"}
+    assert ret["counts_source"] == "layers['counts']" and ret["hvg_exclude_receptor"] == "vdj"
 
 
 def test_seurat_v3_dense_int32_counts_over_46340_pick_the_float_genes():
