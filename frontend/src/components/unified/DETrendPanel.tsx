@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, FlaskConical, Loader2 } from "lucide-react";
-import { computeDETrend, type DEResponse } from "@/api/de";
+import { computeDETrend, type DEBendGene, type DEResponse } from "@/api/de";
 import { getPerDonorExpression } from "@/api/donors";
 import { Help } from "@/components/common/Help";
 import { LevelOrder } from "@/components/common/LevelOrder";
@@ -35,23 +35,39 @@ interface Props {
   onScoreGeneSet: OnScoreGeneSet;
 }
 
-/** Genes that rise (logFC > 0) or fall along the order at adjusted p < 0.05, most significant first. */
+type TrendRow = DEResponse["genes"][number] & { bend: DEBendGene | null };
+
+/** Genes that rise (logFC > 0) or fall along the order at adjusted p < 0.05, and with a bend
+ *  tested those that peak (bend > 0) or dip at bend FDR < 0.05; each gene once, by its smaller
+ *  adjusted p. */
 export function trendRows(result: DEResponse): {
   rising: number;
   falling: number;
-  rows: DEResponse["genes"];
+  peak: number;
+  dip: number;
+  rows: TrendRow[];
 } {
-  const sig = result.genes
-    .filter((g) => g.pval_adj != null && g.pval_adj < P_MAX)
+  const bendOf = new Map((result.bend ?? []).map((b) => [b.gene, b]));
+  const linear = (g: DEResponse["genes"][number]) =>
+    g.pval_adj != null && g.pval_adj < P_MAX;
+  const bends = (result.bend ?? []).filter((b) => b.pval_adj < P_MAX);
+  const best = (g: TrendRow) =>
+    Math.min(g.pval_adj ?? 1, g.bend?.pval_adj ?? 1);
+  const rows = result.genes
+    .map((g) => ({ ...g, bend: bendOf.get(g.gene) ?? null }))
+    .filter((g) => linear(g) || (g.bend != null && g.bend.pval_adj < P_MAX))
     .sort(
       (a, b) =>
-        (a.pval_adj ?? 1) - (b.pval_adj ?? 1) ||
+        best(a) - best(b) ||
         Math.abs(b.logfoldchange) - Math.abs(a.logfoldchange),
     );
+  const sig = result.genes.filter(linear);
   return {
     rising: sig.filter((g) => g.logfoldchange > 0).length,
     falling: sig.filter((g) => g.logfoldchange < 0).length,
-    rows: sig,
+    peak: bends.filter((b) => b.bend > 0).length,
+    dip: bends.filter((b) => b.bend < 0).length,
+    rows,
   };
 }
 
@@ -74,6 +90,7 @@ export function DETrendPanel({
 }: Props) {
   const [levels, setLevels] = useState<string[]>([]);
   const [pbMethod, setPbMethod] = useState<"voom" | "edger_ql">("voom");
+  const [withBend, setWithBend] = useState(false);
   const [result, setResult] = useState<DEResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +133,7 @@ export function DETrendPanel({
           ? { within_column: withinCol, within_value: withinVal }
           : {}),
         ...(covariates.length ? { covariates } : {}),
+        ...(withBend ? { trend: "linear+quadratic" as const } : {}),
       });
       setResult(res);
     } catch (e) {
@@ -133,6 +151,7 @@ export function DETrendPanel({
     withinCol,
     withinVal,
     covariates,
+    withBend,
   ]);
 
   // One gene's donors per level: log2(CPM + 1) of each donor's summed counts, the scale
@@ -169,18 +188,31 @@ export function DETrendPanel({
 
   const table = useMemo(() => (result ? trendRows(result) : null), [result]);
   const trend = result?.trend ?? null;
+  const bendTested = result?.bend != null;
 
   const exportCsv = useCallback(() => {
     if (!result) return;
+    const bendOf = new Map((result.bend ?? []).map((b) => [b.gene, b]));
+    const withBendCols = result.bend != null;
     downloadCsv(
       `de_trend_${column}_${datasetId}.csv`,
-      ["gene", "log2fc_per_step", "pval", "pval_adj"],
-      result.genes.map((g) => [
-        g.gene,
-        g.logfoldchange,
-        g.pval ?? "",
-        g.pval_adj ?? "",
-      ]),
+      [
+        "gene",
+        "log2fc_per_step",
+        "pval",
+        "pval_adj",
+        ...(withBendCols ? ["bend_log2", "bend_pval", "bend_fdr"] : []),
+      ],
+      result.genes.map((g) => {
+        const b = bendOf.get(g.gene);
+        return [
+          g.gene,
+          g.logfoldchange,
+          g.pval ?? "",
+          g.pval_adj ?? "",
+          ...(withBendCols ? [b?.bend ?? "", b?.pval ?? "", b?.pval_adj ?? ""] : []),
+        ];
+      }),
     );
   }, [result, column, datasetId]);
 
@@ -215,6 +247,20 @@ export function DETrendPanel({
           <option value="voom">limma-voom (default)</option>
           <option value="edger_ql">edgeR QL</option>
         </select>
+        <label className="ml-2 flex items-center gap-1.5 text-slate-500">
+          <input
+            type="checkbox"
+            checked={withBend}
+            onChange={(e) => {
+              // A result belongs to the tests it ran: a changed choice waits for Compute trend.
+              setWithBend(e.target.checked);
+              setResult(null);
+              setPicked(null);
+            }}
+            className="h-3 w-3"
+          />
+          <Help id="de.quadratic">Also test a bend</Help>
+        </label>
       </div>
       <p className="text-[10px] leading-snug text-slate-500">
         Sums each donor&apos;s raw counts per level and tests, gene by gene, for
@@ -276,6 +322,12 @@ export function DETrendPanel({
             ; {result.n_genes_tested ?? "?"} genes tested; design{" "}
             {result.design}.
           </p>
+          {bendTested && (
+            <p className="text-[11px] font-medium text-slate-700">
+              Bend: {table.peak} genes peak and {table.dip} dip along the levels
+              (bend FDR &lt; {P_MAX}); the table lists genes past either test.
+            </p>
+          )}
           {warnings.map((w) => (
             <div
               key={w}
@@ -297,6 +349,21 @@ export function DETrendPanel({
                     </Help>
                   </th>
                   <th className="px-2 py-1 text-right font-medium">adj. p</th>
+                  {bendTested && (
+                    <>
+                      <th className="px-2 py-1 text-right font-medium">
+                        <Help id="de.bend" align="right">
+                          Bend (log2)
+                        </Help>
+                      </th>
+                      <th
+                        className="px-2 py-1 text-right font-medium"
+                        title="FDR of the bend test (the quadratic term), apart from the trend's"
+                      >
+                        Bend FDR
+                      </th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -318,6 +385,18 @@ export function DETrendPanel({
                     <td className="px-2 py-1 text-right tabular-nums text-slate-600">
                       {formatPValue(g.pval_adj ?? 1)}
                     </td>
+                    {bendTested && (
+                      <>
+                        <td
+                          className={`px-2 py-1 text-right tabular-nums ${g.bend == null ? "text-slate-400" : g.bend.bend > 0 ? "text-rose-700" : "text-blue-700"}`}
+                        >
+                          {g.bend == null ? "–" : g.bend.bend.toFixed(3)}
+                        </td>
+                        <td className="px-2 py-1 text-right tabular-nums text-slate-600">
+                          {g.bend == null ? "–" : formatPValue(g.bend.pval_adj)}
+                        </td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -346,7 +425,11 @@ export function DETrendPanel({
                 title={`${points.gene}: each donor per level`}
                 plotName={`de_trend_${points.gene}`}
                 datasetName={datasetName}
-                note="Levels left to right in the tested order; one point per donor sample. The test fits one line through the levels."
+                note={
+                  bendTested
+                    ? "Levels left to right in the tested order; one point per donor sample. The tests fit a line and a bend through the levels."
+                    : "Levels left to right in the tested order; one point per donor sample. The test fits one line through the levels."
+                }
               />
               <button
                 onClick={() => onGeneClick(points.gene)}
