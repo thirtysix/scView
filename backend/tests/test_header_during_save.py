@@ -11,6 +11,7 @@ pseudobulk estimates said 0. A request that estimated a backed read-in beside a 
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -36,6 +37,12 @@ def _counts(n: int = 400, g: int = 80) -> ad.AnnData:
     a.obs["grp"] = pd.Categorical(np.array(["a", "b", "c"])[np.arange(n) % 3])
     a.raw = a.copy()
     return a
+
+
+# Another process's lock is seen only through HDF5's own file locking (on in the image; the
+# Roihu suite turns it off for Lustre).
+hdf5_locking = pytest.mark.skipif(os.environ.get("HDF5_USE_FILE_LOCKING", "").upper() == "FALSE",
+                                  reason="HDF5 file locking is off")
 
 
 def _backed_stub(path: Path) -> SimpleNamespace:
@@ -80,6 +87,7 @@ def test_an_estimate_during_an_in_place_save_waits_for_it(h5ad, monkeypatch):
     assert "mine" in ad.read_h5ad(h5ad, backed="r").obs
 
 
+@hdf5_locking
 def test_an_estimate_beside_another_process_lock_waits_then_reads(h5ad):
     stub = _backed_stub(h5ad)
     outside = working_copy.copy_bytes(stub)
@@ -90,6 +98,7 @@ def test_an_estimate_beside_another_process_lock_waits_then_reads(h5ad):
     assert time.monotonic() - t0 >= 0.25
 
 
+@hdf5_locking
 def test_a_lock_held_past_the_wait_refuses_the_estimate(h5ad, monkeypatch):
     monkeypatch.setattr(preflight, "HEADER_WAIT_SECONDS", 0.3)
     raw = large_mode._Journaled(h5ad)
