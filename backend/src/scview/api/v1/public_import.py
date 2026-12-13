@@ -1,7 +1,7 @@
 """Import a public dataset from CELLxGENE Discover (``core/public_import.py``).
 
 ``GET /public-import/status``; ``GET /public-import/discover/datasets`` (search the
-cached listing); ``GET /public-import/discover/datasets/{version_id}`` (one version,
+cached listing, with the papers' authors from Crossref); ``GET /public-import/discover/datasets/{version_id}`` (one version,
 with the disk check); ``POST /public-import/discover/import-stream`` (download +
 register, SSE); ``POST /public-import/jobs/{job_id}/cancel``. All 403 unless
 ``PUBLIC_IMPORT_ENABLED`` (default: on in private mode, off in public mode).
@@ -23,7 +23,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from scview.config import Settings
-from scview.core import public_import as pi
+from scview.core import paper_authors, public_import as pi
 from scview.core.dataset_manager import DatasetManager
 from scview.core.sse import keepalive
 from scview.dependencies import get_dataset_manager, get_settings_dep
@@ -83,9 +83,19 @@ async def search_datasets(
     except pi.PublicImportError as e:
         raise _http(e)
     max_bytes = int(max_mb * 1024 * 1024) if max_mb else None
+    # Author names from Crossref (core/paper_authors.py): a background batch for the DOIs not
+    # on disk yet; this search uses what is there and never waits.
+    authors = paper_authors.store(settings.DATA_DIR)
+    state = await asyncio.to_thread(authors.ensure, [d.get("collection_doi") for d in listing.datasets],
+                                    settings.CROSSREF_LOOKUP, bool(settings.PUBLIC_IMPORT_LOCAL_DIR))
     result = await asyncio.to_thread(pi.search, listing.datasets, q, organism, tissue, disease,
-                                     assay, max_bytes, sort, limit, offset)
-    return {**result, "fetched_at": listing.fetched_at, "n_datasets": len(listing.datasets)}
+                                     assay, max_bytes, sort, limit, offset, await asyncio.to_thread(authors.works))
+    out = {**result, "fetched_at": listing.fetched_at, "n_datasets": len(listing.datasets),
+           "authors": {"state": state.state, "n_papers": state.n_papers, "n_known": state.n_known}}
+    note = state.note()
+    if note and (q or "").strip():
+        out["authors_note"] = note
+    return out
 
 
 def _disk(settings: Settings, size: int) -> dict[str, Any]:

@@ -53,7 +53,7 @@ from typing import Any
 
 import httpx
 
-from scview.core import off_tissue
+from scview.core import off_tissue, paper_authors
 
 logger = logging.getLogger(__name__)
 
@@ -345,19 +345,92 @@ def _ids_of(d: dict) -> set[str]:
                                                   "collection_id", "collection_version_id")} - {""}
 
 
+# Name parts that are not a family name on their own ("van der Berg": "berg" names the author).
+_PARTICLES = {"van", "von", "der", "den", "del", "de", "di", "da", "la", "le", "dos", "das", "du", "ten", "ter"}
+
+
+def _family_keys(family: str) -> set[str]:
+    f = paper_authors.fold(family)
+    return {f} | {p for p in re.split(r"[\s\-']+", f) if len(p) >= 3 and p not in _PARTICLES}
+
+
+def _paper_text(work: dict | None) -> str:
+    """The paper's authors (family and given names, consortia) and title, folded: searched at word starts."""
+    if not work:
+        return ""
+    return work.get("text") or paper_authors.search_text(work)
+
+
+def _at_start(word: str, text: str) -> bool:
+    return bool(text) and re.search(r"(?<![\w])" + re.escape(word), text) is not None
+
+
+def _matched_by(words: list[str], work: dict | None, base: str) -> list[str]:
+    """Why a dataset matched, in its paper: an author ("author: Stephenson E", also for a word
+    its own fields hold) or, for a word its own fields do not hold, the paper's title."""
+    if not work:
+        return []
+    out: list[str] = []
+    people = work.get("authors") or []
+    for w in words:
+        fw = paper_authors.fold(w)
+        who = next((a for a in people if fw in _family_keys(a[0])), None)
+        if who is not None:
+            why = f"author: {paper_authors._name(who)}"
+        elif _has(w, base):
+            continue
+        elif _at_start(fw, paper_authors.fold(work.get("title") or "")):
+            why = "paper title"
+        else:
+            who = next((a for a in people if len(a) > 1 and _at_start(fw, paper_authors.fold(a[1]))), None)
+            group = next((g for g in work.get("groups") or [] if _at_start(fw, paper_authors.fold(g))), None)
+            if who is not None:
+                why = f"author: {paper_authors._name(who)}"
+            elif group is not None:
+                why = f"author: {group[:60]}"
+            else:
+                continue
+        if why not in out:
+            out.append(why)
+    return out[:4]
+
+
+def _has(word: str, t: str) -> bool:
+    return word in t or (len(word) > 3 and word.endswith("s") and word[:-1] in t)
+
+
+def paper_summary(work: dict) -> dict:
+    """The paper shown with a dataset: authors (first, last, et al.), journal, year, title."""
+    return {"authors": paper_authors.short_authors(work), "n_authors": work.get("n_authors", 0),
+            "journal": work.get("journal") or None, "year": work.get("year"), "title": work.get("title") or None,
+            "line": paper_authors.paper_line(work)}
+
+
 def search(datasets: list[dict], q: str | None = None, organism: str | None = None,
            tissue: str | None = None, disease: str | None = None, assay: str | None = None,
            max_bytes: int | None = None, sort: str = "cells", limit: int = 50,
-           offset: int = 0) -> dict:
+           offset: int = 0, works: dict[str, dict] | None = None) -> dict:
     """Datasets matching every given filter (``q``: its words, each anywhere in the title,
     collection name or description, tissues, diseases, assays or DOI label; a word ending
     in "s" also matches without it), with counts per organism and tissue over the
     text-matched set so the filters show what is there. A DOI or a Discover id (or a link
     holding one) is one word, matched whole against the dataset's DOI and ids. When no dataset
     has every word, the ones with the most of them, and ``partial`` saying which words were not
-    found."""
+    found.
+
+    ``works`` (collection DOI -> Crossref work, ``core/paper_authors.py``): a word also matches
+    the start of a word of the paper's author names (accents ignored) or title. An author match
+    counts as one matched word, like a title word: the order stays the one asked for (a family
+    name that is also a common word, "Long", "Young", would otherwise push other datasets down).
+    A dataset with a paper gets ``paper`` (authors, journal, year), and ``matched_by`` when a
+    word matched there ("author: Stephenson E")."""
     idents, rest = _identifiers(q or "")
     words = idents + [w for w in re.findall(r"[\w'’-]+", rest.lower()) if w]
+    works = works or {}
+    plain = [w for w in words if w not in idents]
+
+    def work_of(d: dict) -> dict | None:
+        return works.get(str(d.get("collection_doi") or "").lower()) if works else None
 
     def text(d: dict) -> str:
         return " ".join([d.get("title") or "", d.get("collection_name") or "",
@@ -365,12 +438,16 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
                          d.get("collection_doi_label") or "", *d["tissue"], *d["disease"],
                          *d["assay"], *d["organism"]]).lower()
 
-    def has(word: str, t: str) -> bool:
-        return word in t or (len(word) > 3 and word.endswith("s") and word[:-1] in t)
-
     def matched(d: dict) -> list[str]:
         t, own = text(d), _ids_of(d) if idents else set()
-        return [w for w in words if (w in own if w in idents else has(w, t))]
+        paper = _paper_text(work_of(d))
+
+        def found(w: str) -> bool:
+            if w in idents:
+                return w in own
+            return _has(w, t) or _at_start(paper_authors.fold(w), paper)
+
+        return [w for w in words if found(w)]
 
     found = [(d, matched(d)) for d in datasets]
     best = max((len(m) for _, m in found), default=0)
@@ -393,11 +470,20 @@ def search(datasets: list[dict], q: str | None = None, organism: str | None = No
            "title": lambda d: d["title"].lower(),
            "newest": lambda d: "".join(chr(0x10FFFF - ord(c)) for c in (d.get("published_at") or ""))}
     hits.sort(key=key.get(sort, key["cells"]))
+    results = []
+    for d in hits[offset:offset + limit]:
+        # The description is searched, not sent: hundreds of words per dataset.
+        r = {k: v for k, v in d.items() if k != "collection_description"}
+        w = work_of(d)
+        if w:
+            r["paper"] = paper_summary(w)
+            why = _matched_by(plain, w, text(d))
+            if why:
+                r["matched_by"] = why
+        results.append(r)
     out = {
         "total": len(hits),
-        # The description is searched, not sent: hundreds of words per dataset.
-        "results": [{k: v for k, v in d.items() if k != "collection_description"}
-                    for d in hits[offset:offset + limit]],
+        "results": results,
         "facets": {"organism": organisms.most_common(), "tissue": tissues.most_common(60)},
     }
     if partial:
