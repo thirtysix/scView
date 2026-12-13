@@ -8,6 +8,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 import weakref
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +17,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+from anndata._core.file_backing import AnnDataFileManager
 
 from scview.core import (
     category_order, cnv, expression_range, haemoglobin, large_layout, large_mode, marker_specificity,
@@ -433,6 +435,44 @@ def _close_file(adata: ad.AnnData) -> None:
         type(manager).close(manager)
 
 
+class _GatedFileManager(AnnDataFileManager):
+    """The file manager of a dataset opened backed (not a large one: ``large_mode`` guards its
+    own): opening, closing and looking up an element wait while an in-place save of the file
+    holds the gate with the file closed (``AnnDataAdaptor.closed_for_write``), so a request that
+    starts meanwhile reads the saved file, never a half-written one, and a drop of the dataset
+    meanwhile closes the file after the save opened it again."""
+
+    _gate: threading.RLock
+
+    def __getitem__(self, key: str):
+        with self._gate:
+            return super().__getitem__(key)
+
+    def open(self, file_name=None, filemode=None):
+        with self._gate:
+            if self.is_open and file_name is None and filemode is None:
+                return
+            super().open(file_name, filemode)
+
+    def close(self):
+        with self._gate:
+            super().close()
+
+
+def _gate_file(adata: ad.AnnData, gate: threading.RLock) -> None:
+    """Make a backed AnnData's file manager a ``_GatedFileManager`` on ``gate``."""
+    manager = adata.file
+    manager.__class__ = _GatedFileManager
+    manager._gate = gate
+
+
+# How long an in-place save waits for the other requests reading a backed dataset to end
+# before it saves by copying the file instead (``AnnDataAdaptor.closed_for_write``). Short:
+# the atlas's reads beside an edit take under 0.6 s, and a long one (a 37 s gene filter) is
+# not shortened by waiting, which only adds to the copy (10 s: 30-32 s per edit, Roihu).
+IN_PLACE_WAIT_SECONDS = 2.0
+
+
 # Adaptors still holding a backed object they no longer serve, its file open for the
 # requests reading it (``AnnDataAdaptor._retire``); gone from here at the last unpin.
 _closing: weakref.WeakSet = weakref.WeakSet()
@@ -471,7 +511,12 @@ class AnnDataAdaptor:
         # while they read (``to_memory``, ``close``): their files are closed at the last unpin.
         self._pin_lock = threading.Lock()
         self._pins = 0
+        self._pin_owners: dict[int | None, int] = {}  # request token (request_pins.owner) -> pins
         self._retired: list[ad.AnnData] = []
+        # Held by an in-place save while the backed file is closed (``closed_for_write``).
+        self._file_gate = threading.RLock()
+        # The last save wrote the backed object's own file in place: nothing to reopen.
+        self.saved_backed_in_place = False
         self._qc_cache: dict | None = None
         self._qc_cells: dict | None = None
         self._qc_lock = threading.Lock()  # ``qc_per_cell``: one pass, the others wait for it
@@ -494,6 +539,8 @@ class AnnDataAdaptor:
                 if large:
                     large_mode.guard_backed(adata, self._large.lock)
                     self._large.serve(adata, weakref.ref(self))
+                else:
+                    _gate_file(adata, self._file_gate)
                 logger.info("Loaded in backed mode (%d bytes%s)", file_size,
                             ", large dataset" if large else "")
             else:
@@ -552,7 +599,7 @@ class AnnDataAdaptor:
 
     # -- requests reading the backed object ----------------------------------
 
-    def pin(self) -> Callable[[], None]:
+    def pin(self, owner: int | None = None) -> Callable[[], None]:
         """Record that a request is reading this dataset (in a worker thread): a backed
         object the adaptor lets go of meanwhile (``to_memory``, ``close``) keeps its file
         open until the last such request ends, so a read that took the backed matrix
@@ -560,9 +607,13 @@ class AnnDataAdaptor:
         twice); call it when the read has ended, errors included.
 
         Without it, anndata's ``to_memory`` closed the file under a DE test that was
-        reading the backed X in another thread (h5py: invalid identifier)."""
+        reading the backed X in another thread (h5py: invalid identifier).
+
+        ``owner``: whose read it is (``other_readers``); default the current request's."""
+        owner = request_pins.owner() if owner is None else owner
         with self._pin_lock:
             self._pins += 1
+            self._pin_owners[owner] = self._pin_owners.get(owner, 0) + 1
         done = False
 
         def unpin() -> None:
@@ -572,6 +623,11 @@ class AnnDataAdaptor:
                     return
                 done = True
                 self._pins -= 1
+                left = self._pin_owners.get(owner, 0) - 1
+                if left > 0:
+                    self._pin_owners[owner] = left
+                else:
+                    self._pin_owners.pop(owner, None)
                 retired, self._retired = (self._retired, []) if self._pins == 0 else ([], self._retired)
                 if retired:
                     with _closing_lock:
@@ -589,6 +645,49 @@ class AnnDataAdaptor:
             yield self
         finally:
             unpin()
+
+    def other_readers(self) -> int:
+        """Pins of this adaptor (``pin``) taken by other requests than the current one
+        (``request_pins.owner``; outside a request every pin is another's): the reads that may
+        be using its backed file."""
+        owner = request_pins.owner()
+        with self._pin_lock:
+            return self._pins - (self._pin_owners.get(owner, 0) if owner is not None else 0)
+
+    @contextlib.contextmanager
+    def closed_for_write(self, wait: float | None = None):
+        """For a save written into the file this adaptor opened backed (``obs_writes``): yields
+        True with the file closed and no other request reading it, and opens it again after the
+        block; requests that start meanwhile wait for that (``_GatedFileManager``). Yields False,
+        closing nothing, when other requests still read it after ``wait`` seconds (default
+        ``IN_PLACE_WAIT_SECONDS``): a matrix they took from the file would stop working when it
+        closed. A dataset in memory yields True at once (this adaptor holds no file open)."""
+        adata = self._adata
+        if adata is None or not getattr(adata, "isbacked", False):
+            yield adata is not None
+            return
+        if self._large.large or not isinstance(adata.file, _GatedFileManager):
+            yield False
+            return
+        deadline = time.monotonic() + (IN_PLACE_WAIT_SECONDS if wait is None else wait)
+        while True:
+            self._file_gate.acquire()
+            if self.other_readers() <= 0 and not self._retired:
+                break
+            self._file_gate.release()
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            time.sleep(0.05)
+        try:
+            manager = adata.file
+            manager.close()
+            try:
+                yield True
+            finally:
+                manager.open()
+        finally:
+            self._file_gate.release()
 
     def _retire(self, old: ad.AnnData) -> None:
         """A backed object this adaptor no longer serves: its file is closed now, or by the

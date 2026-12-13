@@ -1195,6 +1195,14 @@ class DatasetManager:
         adaptor.h5ad_path = str(path)
         self._update_metadata_from_adaptor(dataset_id, adaptor)
 
+    async def refresh_metadata(self, dataset_id: str, adaptor: AnnDataAdaptor) -> None:
+        """``saved_in_place`` for a cached adaptor whose file a save wrote in place
+        (``working_copy.reopen_backed``): the sidecar fields are read in a worker thread, as a
+        load reads them (the 647k-cell atlas's obs columns took the event loop ~0.3 s)."""
+        updates = await asyncio.to_thread(self._metadata_updates, dataset_id, adaptor)
+        if updates:
+            self.update_dataset_metadata(dataset_id, updates)
+
     def _update_metadata_from_adaptor(
         self, dataset_id: str, adaptor: AnnDataAdaptor
     ) -> None:

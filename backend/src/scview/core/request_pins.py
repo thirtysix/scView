@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import threading
 from collections.abc import Callable
@@ -38,8 +39,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+_tokens = itertools.count(1)
+
+
 class _Scope:
     def __init__(self) -> None:
+        self.token = next(_tokens)  # never reused, unlike id(): pins outlive their scope (``keep``)
         self._lock = threading.Lock()  # worker threads see the request's scope too
         self._pins: dict[int, tuple[Any, Callable[[], None]]] = {}
         self._open = True
@@ -79,6 +84,14 @@ def hold(adaptor: Any) -> None:
         scope.hold(adaptor)
 
 
+def owner() -> int | None:
+    """The current request's token (None outside one): ``AnnDataAdaptor.pin`` notes whose pin it
+    is, so ``AnnDataAdaptor.other_readers`` can leave out the current request's own (its scope's,
+    and those its routes take themselves, ``working_copy.reading``)."""
+    scope = _current.get()
+    return scope.token if scope is not None else None
+
+
 def let_go(adaptor: Any) -> None:
     """The current request no longer reads ``adaptor``'s backed object (see the module)."""
     scope = _current.get()
@@ -90,7 +103,9 @@ def keep() -> Callable[[], None]:
     """For work that may outlive the request that starts it: the datasets the request
     holds now, pinned again until the release this returns is called (safe to call twice)."""
     scope = _current.get()
-    unpins = [a.pin() for a in scope.adaptors()] if scope is not None else []
+    # Their own owner: the work outlives the request and may read beside its later saves.
+    token = next(_tokens)
+    unpins = [a.pin(owner=token) for a in scope.adaptors()] if scope is not None else []
 
     def release() -> None:
         for u in unpins:
