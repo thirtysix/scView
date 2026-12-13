@@ -37,7 +37,8 @@ browser UI uses). BASE is the backend's address (http://127.0.0.1:8080 by defaul
 serves /api too). With ACCESS_TOKEN set, add -H "Authorization: Bearer <token>" to every call.
 
 One .h5ad (or .loom, .h5, .rds):
-  curl -F "file=@/path/data.h5ad" BASE/api/v1/datasets/upload          -> {"dataset_id": ...}
+  curl -F "file=@/path/data.h5ad" BASE/api/v1/datasets/upload          -> {"id": ..., "name": ..., "status": ...}
+  (the "id" is the dataset_id every tool takes)
 
 Several files or a folder (10x MTX trio, Cell Ranger outs/, Multiome h5 + atac_fragments.tsv.gz + .tbi +
 per_barcode_metrics.csv, V(D)J contigs, Space Ranger spatial/, several samples to merge):

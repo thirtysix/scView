@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import os
+import re
 import threading
 import time
 
@@ -170,7 +171,14 @@ async def test_an_uploaded_label_table_is_imported_by_id(client, dataset_manager
     assert (await client.post(f"{API}/datasets/{did}/labels/upload-table",
                               files={"file": ("a.tsv", b"  ")})).status_code == 400
     recipe = await _call("upload_instructions", {})
-    assert "/labels/upload-table" in (recipe[0].text if isinstance(recipe, list) else str(recipe))
+    recipe = recipe[0].text if isinstance(recipe, list) else str(recipe)
+    assert "/labels/upload-table" in recipe
+    # each route's answer as the route gives it: the plain upload says "id", the session commit "dataset_id"
+    from scview.api.v1.datasets import DatasetUploadResponse
+
+    upload = next(line for line in recipe.splitlines() if "/datasets/upload " in line)
+    assert set(DatasetUploadResponse.model_fields) <= set(re.findall(r'"(\w+)"', upload))
+    assert '{"dataset_id"' in next(line for line in recipe.splitlines() if "/commit" in line)
 
 
 def test_label_tables_expire(tmp_path):
