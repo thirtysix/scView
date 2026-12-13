@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-13
+
 ### Added
 - Annotation labels are checked against genes their cell type lacks: a curated table of 24 types, each row with
   its published source. A cluster called "Plasma cells" in which 98% of cells detect MS4A1 (CD20, which plasma
