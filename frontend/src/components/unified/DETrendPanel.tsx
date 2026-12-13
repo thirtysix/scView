@@ -194,7 +194,16 @@ export function DETrendPanel({
 
   return (
     <div className="flex flex-col gap-2">
-      <LevelOrder options={values} value={levels} onChange={setLevels} />
+      <LevelOrder
+        options={values}
+        value={levels}
+        onChange={(next) => {
+          // A result belongs to the order it ran on: a new order waits for Compute trend.
+          setLevels(next);
+          setResult(null);
+          setPicked(null);
+        }}
+      />
       <div className="flex items-center gap-1.5">
         <span className="w-12 font-medium text-slate-500">Model</span>
         <select

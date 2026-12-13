@@ -73,6 +73,8 @@ describe("DETrendPanel", () => {
 
   it("tests the levels in the order set, then plots a picked gene's donors per level", async () => {
     render(<DETrendPanel {...props} />);
+    // Lead live check: nothing runs on the column's own (often alphabetical) order; only the button does.
+    expect(computeDETrend).not.toHaveBeenCalled();
     // The column's own order first; voom and edgeR QL only.
     expect(screen.getByRole("option", { name: "edgeR QL" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /DESeq2/ })).toBeNull();
@@ -106,5 +108,14 @@ describe("DETrendPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Leave mid out" }));
     expect(screen.getByText("A trend needs at least 3 levels.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Compute trend" })).toBeDisabled();
+  });
+
+  it("hides a result once the order changes, until Compute trend runs on the new one", async () => {
+    render(<DETrendPanel {...props} values={["low", "mid", "high"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compute trend" }));
+    expect(await screen.findByTestId("de-trend-result")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Move high earlier" }));
+    expect(screen.queryByTestId("de-trend-result")).toBeNull();
+    expect(computeDETrend).toHaveBeenCalledTimes(1);
   });
 });

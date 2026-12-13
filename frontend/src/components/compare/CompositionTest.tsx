@@ -42,7 +42,6 @@ interface Props {
 const selectCls = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700";
 const pct = (v: number | null | undefined) => (v == null ? "–" : `${(v * 100).toFixed(1)}`);
 const fmtPct = (v: number) => `${v.toFixed(1)}%`;
-const NO_LEVELS: string[] = [];
 
 /**
  * Do a column's groups (cell types, clusters) make up different shares of the
@@ -72,6 +71,13 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
   // Ordered conditions (severity, dose): a trend over the levels in the order set here.
   const [ordered, setOrdered] = useState(false);
   const [trendLevels, setTrendLevels] = useState<string[]>([]);
+  // The order the test runs on, set only by "Test trend": a column's values come in their saved
+  // order, or alphabetically, and a trend over an order nobody chose must not be computed.
+  const [confirmed, setConfirmed] = useState<string[] | null>(null);
+  const changeLevels = useCallback((next: string[]) => {
+    setTrendLevels(next);
+    setConfirmed(null);
+  }, []);
   const [quadratic, setQuadratic] = useState(false);
   const [result, setResult] = useState<CompositionResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -141,6 +147,7 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
     setSampleKey("");
     // The column's own (saved) order, as many as one test takes.
     setTrendLevels(conditionValues.slice(0, MAX_CONDITIONS));
+    setConfirmed(null);
   }, [conditionKey, conditionValues]);
   usePrefillSample(defaultSample, conditionKey, sampleOptions, setSampleKey);
 
@@ -163,7 +170,7 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
     [conditionValues, excluded],
   );
   // The trend's levels only while ordered: unordered, a new column's levels start no test.
-  const trendConds = useMemo(() => (ordered ? trendLevels : NO_LEVELS), [ordered, trendLevels]);
+  const trendConds = ordered ? confirmed : null;
 
   useEffect(() => {
     if (!conditionKey || !groupKey || conditionKey === groupKey) {
@@ -175,9 +182,9 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
       setError(`Pick at least two values of ${prettyObsLabel(conditionKey)} to compare.`);
       return;
     }
-    if (ordered && trendConds.length < MIN_TREND_LEVELS) {
+    if (ordered && !trendConds) {
       setResult(null);
-      setError(`A trend needs at least ${MIN_TREND_LEVELS} ordered levels of ${prettyObsLabel(conditionKey)}.`);
+      setError(null);
       return;
     }
     let cancelled = false;
@@ -188,7 +195,7 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
       group_key: groupKey,
       ...(sampleKey ? { sample_key: sampleKey } : {}),
       ...(ordered
-        ? { conditions: trendConds, trend: quadratic ? ("linear+quadratic" as const) : ("linear" as const) }
+        ? { conditions: trendConds!, trend: quadratic ? ("linear+quadratic" as const) : ("linear" as const) }
         : {
             ...(excluded.length ? { conditions: included } : {}),
             ...(reference && included.includes(reference) ? { reference } : {}),
@@ -409,7 +416,10 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
             <select
               aria-label="Condition order"
               value={ordered ? "trend" : "unordered"}
-              onChange={(e) => setOrdered(e.target.value === "trend")}
+              onChange={(e) => {
+                setOrdered(e.target.value === "trend");
+                setConfirmed(null);
+              }}
               className={selectCls}
             >
               <option value="unordered">Unordered (compare)</option>
@@ -419,7 +429,15 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
         </div>
         {ordered && conditionValues.length > 0 && (
           <div className="flex flex-wrap items-center gap-3">
-            <LevelOrder options={conditionValues} value={trendLevels} onChange={setTrendLevels} />
+            <LevelOrder options={conditionValues} value={trendLevels} onChange={changeLevels} />
+            <button
+              type="button"
+              onClick={() => setConfirmed(trendLevels)}
+              disabled={trendLevels.length < MIN_TREND_LEVELS || confirmed === trendLevels}
+              className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-white hover:bg-primary/90 disabled:opacity-50"
+            >
+              Test trend
+            </button>
             <label className="flex items-center gap-1.5 text-xs text-slate-500">
               <input
                 type="checkbox"
@@ -547,6 +565,12 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
           <AlertCircle className="h-4 w-4 flex-shrink-0" />
           {error}
         </div>
+      )}
+      {ordered && conditionKey && !confirmed && !error && (
+        <p data-testid="trend-prompt" className="text-sm text-slate-500">
+          Put the levels of {prettyObsLabel(conditionKey)} in order, the first as the start (mildest,
+          earliest or lowest dose), leave out any value not on that scale, then press Test trend.
+        </p>
       )}
       {!conditionKey && !error && (
         <p className="text-sm text-slate-500">
