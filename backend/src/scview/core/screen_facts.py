@@ -176,7 +176,8 @@ def _bend_lines(bend: dict) -> list[str]:
         return ", ".join(f"{bend['genes'][i]} ({eff[i]:+.2f})" for i in idx[:TOP_GENES]) or "none"
 
     return [
-        f"- Bend tested (the middle levels above or below the line joining the end levels): {len(peak)} genes "
+        f"- Bend tested (the middle levels above or below the line joining the end levels; above is a peak or "
+        f"a rise that levels off, check a gene's donors per level): {len(peak)} genes "
         f"peak and {len(dip)} dip (bend FDR < {SIG_PADJ:g}) [{TAG}]",
         f"- Peaking most (log2 above the line): {shown(peak[np.argsort(-eff[peak], kind='stable')])} [{TAG}]",
         f"- Dipping most (log2 below the line): {shown(dip[np.argsort(eff[dip], kind='stable')])} [{TAG}]",

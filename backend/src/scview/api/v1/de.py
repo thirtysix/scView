@@ -1518,7 +1518,7 @@ async def differential_expression_trend(
 
 
 BEND_EFFECT = ("log2 height of the middle of the range over the straight line joining the first and last "
-               "levels (+ = a peak, - = a dip)")
+               "levels (+ = a peak, or a rise that levels off; - = a dip, or a fall that levels off)")
 
 
 # --- Overlap of several kept DE results (an UpSet plot; core/de_overlap.py) ---

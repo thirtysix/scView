@@ -21,7 +21,7 @@ export const COMPARE_HELP: Record<string, string> = {
   "de.per-step":
     "The log2 change in expression from one level to the next along the fitted line; 1 means a doubling per step. With scores, the change per unit of score.",
   "de.quadratic":
-    "Also tests a bend: a gene that rises and then falls (or the reverse) across the levels, such as an interferon response that peaks at moderate severity. A gene can bend without a steady trend. The trend's own results do not change.",
+    "Also tests a bend: a gene that rises and then falls (or the reverse) across the levels, such as an interferon response that peaks at moderate severity. A rise that levels off bends too, so check the donor plot. A gene can bend without a steady trend. The trend's own results do not change.",
   "de.bend":
     "How far the middle levels sit above the straight line joining the first and last levels, in log2, from the bend part of the fit: + is a peak, - is a dip; 1 means twice the line's value. Bend FDR is the bend test's own, apart from the trend's.",
 };

@@ -1714,8 +1714,9 @@ async def differential_expression(
         "With levels: linear+quadratic also tests a BEND (a rise then a fall, or the reverse: the "
         "quadratic term, same fit; the linear results do not change). `bend` then lists the genes that "
         "peak / dip at bend FDR <= padj_max: bend = log2 height of the middle of the range over the "
-        "straight line joining the first and last levels (+ = peak). Use it when a response peaks "
-        "mid-way (an interferon response at moderate severity)."))] = "linear",
+        "straight line joining the first and last levels (+ = peak; a rise that levels off also bends +, "
+        "so check per_donor_expression). Use it when a response peaks mid-way (an interferon response "
+        "at moderate severity)."))] = "linear",
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Differential expression: A vs B of one column (optionally within one cell type), a
@@ -1898,7 +1899,7 @@ def _bend_table(rows: list[dict[str, Any]], padj_max: float, n: int) -> dict[str
     dip = sorted((b for b in sig if b["bend"] < 0), key=lambda b: b["bend"])
     cols = ["gene", "bend", "pval_adj", "pval"]
     return {"rule": f"bend FDR <= {padj_max}; bend = log2 height of the middle levels over the line joining "
-                    "the end levels (+ = peak, - = dip); no |bend| floor",
+                    "the end levels (+ = peak, - = dip; a rise or fall that levels off bends too); no |bend| floor",
             "n_peak": len(peak), "n_dip": len(dip), "columns": cols,
             "peak": [[num(b.get(c)) for c in cols] for b in peak[:n]],
             "dip": [[num(b.get(c)) for c in cols] for b in dip[:n]]}
