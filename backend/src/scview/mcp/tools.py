@@ -786,6 +786,117 @@ async def library_concordance(
     return dumps(out, _max_chars(limit))
 
 
+CLUSTER_QC_COLUMNS = ["group", "n_cells", "fraction", "median_genes", "median_counts", "median_pct_mt",
+                      "doublet_fraction", "cycling_fraction", "top_donor", "top_donor_share", "flags"]
+
+
+@tool(READ)
+async def cluster_qc(
+    dataset_id: DatasetId,
+    groupby: Annotated[str, Field(max_length=256, description=(
+        "The clusters or cell types (default: the active clustering)."))] = "",
+    limit: Limit = DEFAULT_LIMIT,
+) -> str:
+    """Per-cluster QC, as the UI's Cluster QC table: size, median genes / counts / % mito, doublet and
+    cycling shares, the donor holding most cells, and plain-language flags for clusters that stand
+    out (low_quality, high_mito, doublet_like, one_donor, ...; reasons give the numbers), with the
+    typical cluster's values, the technical scores that track the leading PCs, and clusters that are
+    one sample. Flagged clusters first. Reads the counts once on a large dataset: a job past 20 s."""
+    n = clamp(limit)
+
+    async def reply() -> dict[str, Any]:
+        d = await _get(f"{_ds(dataset_id)}/cluster-qc", groupby=groupby or None)
+        clusters = d.get("clusters") or []
+        flagged = [c for c in clusters if c.get("flags")]
+        ordered = flagged + [c for c in clusters if not c.get("flags")]
+        out = {"dataset_id": dataset_id,
+               **pick(d, "column", "n_cells", "n_groups", "donor_column", "doublet_source", "after_filtering",
+                      "typical", "cell_median", "note", "ambient_hb", "nuclei_like_mito"),
+               "n_flagged": len(flagged),
+               "clusters": table(ordered, CLUSTER_QC_COLUMNS, n),
+               "reasons": {c["group"]: c.get("reasons") for c in flagged[:n] if c.get("reasons")}}
+        notes = {c["group"]: c.get("notes") for c in clusters if c.get("notes")}
+        if notes:
+            out["notes"] = dict(list(notes.items())[:n])
+        if d.get("drivers"):
+            out["drivers"] = d["drivers"][:n]
+        if d.get("one_sample"):
+            out["one_sample"] = pick(d["one_sample"], "sample_column", "n_samples", "text")
+        used = {"clusters", "flag_help", "drivers", "one_sample", "metrics", "drivers_checked", "ambient_markers_help",
+                "dataset_median_pct_malat1", "intronic_column", "ambient_markers_approximate", "drivers_space",
+                "drivers_n_pcs", "computed_on_demand", "doublet_like_checked"}
+        flags = sorted({f for c in flagged for f in c.get("flags") or []})
+        if flags:
+            out["flag_help"] = {f: (d.get("flag_help") or {}).get(f) for f in flags}
+        out.update({k: v for k, v in d.items() if k not in used and k not in out and v not in (None, [], {}, "")})
+        return out
+
+    return await jobs.quick_or_job("cluster_qc", dataset_id, reply, _max_chars(limit),
+                                   body={"groupby": groupby})
+
+
+@tool(READ)
+async def sample_pseudobulk_qc(
+    dataset_id: DatasetId,
+    sample_column: Annotated[str, Field(max_length=256, description=(
+        "The samples (default: detected, the donor/sample column the QC tables use)."))] = "",
+    split_by: Annotated[str | None, Field(max_length=256, description=(
+        "A condition the samples cross, giving one profile per sample x condition (default: detected; "
+        "'' for none)."))] = None,
+    celltype_column: Annotated[str, Field(max_length=256, description=(
+        "With celltype: the column of cell types (default: an author cell-type column, else the clustering)."))] = "",
+    celltype: Annotated[str, Field(max_length=256, description=(
+        "Profiles of this one cell type only (a value of celltype_column)."))] = "",
+    limit: Limit = DEFAULT_LIMIT,
+) -> str:
+    """Sample-level QC on pseudobulk profiles, as the UI's Pseudobulk sample QC: each sample's summed
+    counts (top variable genes, log CPM), a PCA, how strongly each sample-level covariate (site, sex,
+    condition, cells per sample, depth, inferred sex) goes with each PC (R2 and p; id-like columns
+    flagged), the covariate that drives PC1 and PC2, the genes loading them, and outlier profiles with
+    the reason. Sums every cell's counts once: a job past 20 s on a large dataset."""
+    n = clamp(limit)
+    query = {"sample_column": sample_column or None, "split_by": split_by,
+             "celltype_column": celltype_column or None, "celltype": celltype or None}
+
+    async def reply() -> dict[str, Any]:
+        d = await _get(f"{_ds(dataset_id)}/qc/pseudobulk", **query)
+        assoc = []
+        for a in d.get("association") or []:
+            pcs = a.get("pcs") or []
+            best = min(pcs, key=lambda t: t.get("p") if t.get("p") is not None else 1.0) if pcs else {}
+            assoc.append({"covariate": a.get("covariate"), "kind": a.get("kind"), "id_like": a.get("id_like"),
+                          **{f"PC{i + 1}_r2": (t.get("r2") if isinstance(t, dict) else None)
+                             for i, t in enumerate(pcs[:3])},
+                          "best_pc": best.get("pc"), "best_p": best.get("p")})
+        assoc.sort(key=lambda r: r.get("best_p") if r.get("best_p") is not None else 1.0)
+        profiles = []
+        for p in d.get("profiles") or []:
+            pcs = p.get("pcs") or []
+            profiles.append({"id": p.get("id"), "n_cells": p.get("n_cells"), "total_counts": p.get("total_counts"),
+                             "PC1": pcs[0] if pcs else None, "PC2": pcs[1] if len(pcs) > 1 else None,
+                             "distance": p.get("distance"), "outlier": p.get("outlier")})
+        profiles.sort(key=lambda p: -(p.get("distance") or 0.0))
+        out = {"dataset_id": dataset_id,
+               **pick(d, "sample_column", "reason", "split_by", "celltype_column", "celltype", "counts_source",
+                      "n_cells", "n_cells_used", "min_cells", "n_genes", "n_top", "explained_variance", "drivers",
+                      "loadings", "outliers", "outlier_rule", "notes", "message"),
+               "n_profiles": len(profiles),
+               "association": table(assoc, ["covariate", "kind", "id_like", "PC1_r2", "PC2_r2", "PC3_r2", "best_pc",
+                                            "best_p"], n),
+               "profiles": table(profiles, ["id", "n_cells", "total_counts", "PC1", "PC2", "distance", "outlier"],
+                                 n)}
+        if d.get("dropped"):
+            out["dropped"] = {"n": len(d["dropped"]), "first": d["dropped"][:5]}
+        used = {"association", "profiles", "covariates", "dropped", "celltype_levels"}
+        out.update({k: v for k, v in d.items() if k not in used and k not in out and v not in (None, [], {}, "")})
+        out["note"] = ("association: per covariate its R2 with PC1-PC3 and its strongest PC (best_p); profiles: most "
+                       "distant first (distance in SDs on the leading PCs). drivers name each PC's covariate.")
+        return out
+
+    return await jobs.quick_or_job("sample_pseudobulk_qc", dataset_id, reply, _max_chars(limit),
+                                   body={k: v for k, v in query.items() if v is not None})
+
+
 @tool(READ)
 async def preflight(dataset_id: DatasetId, steps: Steps, params: Annotated[dict[str, Any] | None, Field(
         description="The run's parameters, as run_pipeline takes them (its schema lists them).")] = None) -> str:
@@ -1350,20 +1461,26 @@ async def set_labels(
     """Give every cell matching a filter one label in a user annotation column (as a lasso and
     "Label" in the UI): name a cluster (filter {"op":"and","items":[{"kind":"category",
     "column":"leiden","values":["3"]}]}), or build a column such as a sample id from donor AND
-    day. An unknown key in the filter is refused. Saved with the dataset."""
-    found = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": filter.model_dump(), "mask": True})
-    n_matching = int(found.get("n_matching") or 0)
-    if n_matching == 0:
-        raise ToolError("No cell matches the filter; nothing was labelled.")
-    # The bitmask, not a list of indices: a list over ~65,000 cells passed the JSON body cap.
-    r = await _post(f"{_ds(dataset_id)}/labels", {"column": column, "label": label, "n_cells": found["n_cells"],
-                                                    "bitmask": found["mask"], "new_column": new_column,
-                                                    "filter": filter.model_dump(mode="json")})
-    out = pick(r, "column", "label", "created", "n_labels", "note")
-    out.update(dataset_id=dataset_id, n_labelled=n_matching,
-               n_changed=sum(len(g.get("indices") or []) for g in r.get("previous") or []
-                             if g.get("value") != r.get("label")))
-    return dumps(out)
+    day. An unknown key in the filter is refused. Saved with the dataset. On a large dataset a save
+    can take a minute: a job past 20 s (job_status); edits of one dataset are saved in the order asked."""
+    async def reply() -> str:
+        found = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": filter.model_dump(), "mask": True})
+        n_matching = int(found.get("n_matching") or 0)
+        if n_matching == 0:
+            raise ToolError("No cell matches the filter; nothing was labelled.")
+        # The bitmask, not a list of indices: a list over ~65,000 cells passed the JSON body cap.
+        r = await _post(f"{_ds(dataset_id)}/labels", {"column": column, "label": label, "n_cells": found["n_cells"],
+                                                        "bitmask": found["mask"], "new_column": new_column,
+                                                        "filter": filter.model_dump(mode="json")})
+        out = pick(r, "column", "label", "created", "n_labels", "note")
+        out.update(dataset_id=dataset_id, n_labelled=n_matching,
+                   n_changed=sum(len(g.get("indices") or []) for g in r.get("previous") or []
+                                 if g.get("value") != r.get("label")))
+        return dumps(out)
+
+    return await jobs.quick_or_job("set_labels", dataset_id, reply, body={
+        "column": column, "label": label, "filter": filter.model_dump(mode="json"), "new_column": new_column},
+        edit=True)
 
 
 @tool(WRITE)
@@ -1379,10 +1496,13 @@ async def combine_columns(
     """Make a new annotation column whose value is each cell's values of 2-4 columns joined
     ("HFD01 | ING"): a sample id from donor AND depot (or day, library) in one call, instead
     of one set_labels call per pair. A cell missing a value in any column gets none. Saved with
-    the dataset; set_labels can edit it afterwards."""
-    r = await _post(f"{_ds(dataset_id)}/labels/combine",
-                    {"columns": columns, "name": name, "separator": separator})
-    return dumps({"dataset_id": dataset_id, **r})
+    the dataset; set_labels can edit it afterwards. A job past 20 s (job_status), as set_labels."""
+    body = {"columns": columns, "name": name, "separator": separator}
+
+    async def reply() -> str:
+        return dumps({"dataset_id": dataset_id, **await _post(f"{_ds(dataset_id)}/labels/combine", body)})
+
+    return await jobs.quick_or_job("combine_columns", dataset_id, reply, body=body, edit=True)
 
 
 @tool(WRITE)
@@ -1411,17 +1531,22 @@ async def rename_category(
     it into another value when the new name exists already, as the UI's legend rename does. Saved
     with the dataset (the original upload untouched); label qualifiers, ontology ids, colours and order follow.
     A merge works the column's markers out again (it reads the matrix: on a backed dataset that
-    needs get_dataset's storage read_in_gb plus the markers' own memory, together)."""
-    before = (await _obs_values(dataset_id, column)).value_counts()
-    if old not in before.index:
-        shown = ", ".join(map(str, list(before.index)[:40]))
-        raise ToolError(f"'{old}' is not a value of '{column}'; its values: {shown}.")
-    merged = new.strip() in before.index and new.strip() != old
-    r = await _post(f"{_ds(dataset_id)}/metadata/{column}/rename", {"old": old, "new": new})
-    out = {"dataset_id": dataset_id, **r, "merged": merged, "n_cells_renamed": int(before[old])}
-    if merged:
-        out["n_cells_now"] = int(before[old] + before[new.strip()])
-    return dumps(out)
+    needs get_dataset's storage read_in_gb plus the markers' own memory, together). A job past 20 s
+    (job_status), as set_labels."""
+    async def reply() -> str:
+        before = (await _obs_values(dataset_id, column)).value_counts()
+        if old not in before.index:
+            shown = ", ".join(map(str, list(before.index)[:40]))
+            raise ToolError(f"'{old}' is not a value of '{column}'; its values: {shown}.")
+        merged = new.strip() in before.index and new.strip() != old
+        r = await _post(f"{_ds(dataset_id)}/metadata/{column}/rename", {"old": old, "new": new})
+        out = {"dataset_id": dataset_id, **r, "merged": merged, "n_cells_renamed": int(before[old])}
+        if merged:
+            out["n_cells_now"] = int(before[old] + before[new.strip()])
+        return dumps(out)
+
+    return await jobs.quick_or_job("rename_category", dataset_id, reply,
+                                   body={"column": column, "old": old, "new": new}, edit=True)
 
 
 _FULL_RUN = ["qc_metrics", "doublet_detection", "filtering", "normalization", "log_transform",
@@ -2145,36 +2270,42 @@ async def score_gene_set(
     body: dict[str, Any] = {"gene_set": genes, "method": method}
     if name.strip():
         body.update(score_name=name.strip(), save=True)
-    d = await _post(f"{_ds(dataset_id)}/genesets/score", body)
-    scores = np.asarray(d.pop("scores"), dtype=np.float64)
-    if not groupby:
-        groupby = (await _get(_ds(dataset_id))).get("active_clustering") or ""
-    out: dict[str, Any] = {"dataset_id": dataset_id,
-                           **{k: v for k, v in d.items() if k != "score_name"
-                              and not (k in ("saved_column", "save_note") and v is None)}}
-    out["genes_found"] = out.get("genes_found", [])[:50]
-    if sample:
-        if not groupby:
-            raise ToolError("No grouping column: give groupby (e.g. the cell types).")
-        cols = {"group": await _obs_values(dataset_id, groupby), "sample": await _obs_values(dataset_id, sample)}
-        if condition:
-            cols["condition"] = await _obs_values(dataset_id, condition)
-        out.update(groupby=groupby, sample=sample,
-                   **_per_sample_scores(scores, cols, conditions, clamp(limit), offset))
-        if condition:
-            out["condition"] = condition
-        return dumps(out, 10**9)  # a page of limit rows: its size is bounded already
-    if groupby:
-        labels = await _obs_values(dataset_id, groupby)
-        frame = pd.DataFrame({"g": labels.astype(str).where(labels.notna()), "s": scores})
-        agg = frame.groupby("g", observed=True)["s"].agg(
-            n="size", mean="mean", median="median", share_above_0=lambda s: float((s > 0).mean()))
-        agg = agg.sort_values("mean", ascending=False).reset_index().rename(columns={"g": "group"})
-        out["groupby"] = groupby
-        out.update(rows(agg.to_dict("records"), limit=clamp(limit)))
-    else:
-        out["summary"] = {"mean": float(scores.mean()), "median": float(np.median(scores))}
-    return dumps(out, _max_chars(limit))
+
+    async def reply() -> str:
+        d = await _post(f"{_ds(dataset_id)}/genesets/score", body)
+        scores = np.asarray(d.pop("scores"), dtype=np.float64)
+        group = groupby or (await _get(_ds(dataset_id))).get("active_clustering") or ""
+        out: dict[str, Any] = {"dataset_id": dataset_id,
+                               **{k: v for k, v in d.items() if k != "score_name"
+                                  and not (k in ("saved_column", "save_note") and v is None)}}
+        out["genes_found"] = out.get("genes_found", [])[:50]
+        if sample:
+            if not group:
+                raise ToolError("No grouping column: give groupby (e.g. the cell types).")
+            cols = {"group": await _obs_values(dataset_id, group), "sample": await _obs_values(dataset_id, sample)}
+            if condition:
+                cols["condition"] = await _obs_values(dataset_id, condition)
+            out.update(groupby=group, sample=sample,
+                       **_per_sample_scores(scores, cols, conditions, clamp(limit), offset))
+            if condition:
+                out["condition"] = condition
+            return dumps(out, 10**9)  # a page of limit rows: its size is bounded already
+        if group:
+            labels = await _obs_values(dataset_id, group)
+            frame = pd.DataFrame({"g": labels.astype(str).where(labels.notna()), "s": scores})
+            agg = frame.groupby("g", observed=True)["s"].agg(
+                n="size", mean="mean", median="median", share_above_0=lambda s: float((s > 0).mean()))
+            agg = agg.sort_values("mean", ascending=False).reset_index().rename(columns={"g": "group"})
+            out["groupby"] = group
+            out.update(rows(agg.to_dict("records"), limit=clamp(limit)))
+        else:
+            out["summary"] = {"mean": float(scores.mean()), "median": float(np.median(scores))}
+        return dumps(out, _max_chars(limit))
+
+    return await jobs.quick_or_job("score_gene_set", dataset_id, reply, 10**9 if sample else _max_chars(limit),
+                                   body={**body, "groupby": groupby, "sample": sample, "condition": condition,
+                                         "conditions": conditions, "offset": offset},
+                                   exclusive=False, saves=bool(name.strip()))
 
 
 @tool(WRITE)
@@ -2185,12 +2316,16 @@ async def remove_saved_score(
         "returned). Only a column scView saved as a score can be removed."))],
 ) -> str:
     """Remove a saved per-cell score: its obs column and its record. The dataset's own columns
-    and hand labels are never removed; scoring the set again brings the column back."""
-    try:
-        _, data = await api.request("DELETE", f"{_ds(dataset_id)}/scores/{column}")
-    except api.RouteError as e:
-        raise _fail(e) from None
-    return dumps({"dataset_id": dataset_id, **json.loads(data)}, compact.MAX_CHARS)
+    and hand labels are never removed; scoring the set again brings the column back. A job past
+    20 s (job_status), as set_labels."""
+    async def reply() -> str:
+        try:
+            _, data = await api.request("DELETE", f"{_ds(dataset_id)}/scores/{column}")
+        except api.RouteError as e:
+            raise _fail(e) from None
+        return dumps({"dataset_id": dataset_id, **json.loads(data)}, compact.MAX_CHARS)
+
+    return await jobs.quick_or_job("remove_saved_score", dataset_id, reply, body={"column": column}, edit=True)
 
 
 SAMPLE_MIN_CELLS = 10  # per sample x group, as per_donor_expression (core/donor_expression.py)

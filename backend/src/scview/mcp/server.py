@@ -30,19 +30,23 @@ from pydantic import ConfigDict, model_validator
 from starlette.types import Receive, Scope, Send
 
 from scview.mcp import (  # noqa: F401 - these register their tools
-    api, bulk, checks, files, modalities, params, spatial, tools, trajectory,
+    api, bulk, checks, files, modalities, params, regulators, spatial, tools, trajectory,
 )
 
 INSTRUCTIONS = """\
 scView: single-cell RNA-seq analysis running locally; these tools call the same routes as its browser UI.
 - Start: list_datasets, get_dataset (columns, steps, storage: in memory/backed/large mode), assess_dataset; close_dataset
   drops one from memory (stays in the library). preflight before a big run. Long work is a job (run_pipeline, annotate_celltypist,
-  milo, import_public_dataset, cnv, joint_embedding; others wait 20 s first): job_status(job_id, wait_seconds=50); cancel_job.
+  milo, import_public_dataset, cnv, joint_embedding; others, label edits and scoring included, answer within 20 s or
+  give a job_id): job_status(job_id, wait_seconds=50); cancel_job. A job goes on if your call is cut off.
 - Conditions with donors: be donor-aware. differential_expression(method="pseudobulk") within a cell type,
   per_donor_expression, composition_test (donors as replicates), not cell-level p alone. Read the warnings.
 - Cell types: annotate_celltypist (celltypist_models: your tissue's), marker_db_check, annotation_crosscheck; set_labels
-  (a cluster's name, or donor AND day), rename_category (rename or merge), import_labels, subset_dataset. Cluster checks:
-  count_split_check, merge_check, variable_gene_check. Copy number: get_cnv, then cnv (reference_groups = normal cells).
+  (a cluster's name, or donor AND day), rename_category (rename or merge), import_labels (a big table: upload it, then
+  table_id), subset_dataset. Cluster checks: cluster_qc, count_split_check, merge_check, variable_gene_check; samples:
+  sample_pseudobulk_qc, sex_check, library_concordance. Copy number: get_cnv, then cnv (reference_groups = normal cells).
+- Regulation: tf_pathway_activity (PROGENy / CollecTRI per group or cell), tf_pathway_activity_de (from a DE result_id,
+  reads no matrix), cytokine_response (CytoSig), tf_motif_candidates (promoter motifs of each group's markers).
   Bulk: deconvolution, deconvolution_check. coexpression. enrichment: a DE result_id (ORA or GSEA), genes or a group.
 - plot returns a PNG (embedding, violin, dotplot, ATAC coverage). Spatial: plot(embedding="spatial"), spatial_autocorr,
   spatial_domains, nhood_enrichment, cooccurrence, spatial_niches, spot_composition; joint_embedding pools slides.
