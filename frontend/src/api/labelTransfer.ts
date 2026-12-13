@@ -23,6 +23,9 @@ export interface LabelTransferSummary {
   n_cells: number;
   n_shared_genes: number;
   n_hvg: number;
+  /** The receptor-gene rule the run used and one sentence on it; absent on results before 1.02. */
+  exclude_receptor?: string;
+  receptor_text?: string;
   threshold: number;
   /** Query median novelty ratio over the reference's (>= 1); the cut is scaled by it. Absent on old results. */
   shift?: number;
@@ -49,6 +52,9 @@ export interface LabelTransferInfo {
   max_k: number;
   min_shared_genes: number;
   note: string;
+  /** Immune receptor genes left out of the variable genes by default (backend core/receptor_genes.py) */
+  exclude_receptor?: string;
+  exclude_receptor_modes?: string[];
   saved: LabelTransferSummary[];
   available: boolean;
   reason: string | null;
@@ -82,6 +88,8 @@ export interface LabelTransferRunBody {
   label_column: string;
   method: LabelTransferMethod;
   k: number;
+  /** vdj | vdj_constant | off: immune receptor genes left out of both datasets' variable genes */
+  exclude_receptor?: string;
 }
 
 /** Map the dataset onto the reference (SSE); resolves with the saved summary. */

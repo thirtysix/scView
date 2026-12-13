@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from scview.core import activity_registry
 from scview.core import label_transfer as lt
-from scview.core import large_mode, preflight, working_copy
+from scview.core import large_mode, preflight, receptor_genes, working_copy
 from scview.core.anndata_adaptor import opens_backed
 from scview.core.dataset_manager import DatasetManager
 from scview.core.obs_writes import dataset_edit, edit_room, editable, save_edit, uns_snapshot
@@ -55,6 +55,9 @@ class RunRequest(BaseModel):
     k: int = Field(default=lt.DEFAULT_K, ge=lt.MIN_K, le=lt.MAX_K)
     # Prefix of the new columns; the reference's name when left out
     name: str | None = Field(default=None, max_length=60)
+    # Immune receptor genes left out of both datasets' variable genes (core/receptor_genes.py):
+    # vdj (V, D, J segment genes; the default), vdj_constant (and the constant genes) or off.
+    exclude_receptor: str | None = Field(default=None, max_length=20)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -72,7 +75,8 @@ def _defaults() -> dict[str, Any]:
     return {"methods": list(lt.METHODS), "method": lt.METHOD_PROJECTION, "k": lt.DEFAULT_K,
             "min_k": lt.MIN_K, "max_k": lt.MAX_K, "n_hvg": lt.N_HVG, "n_pcs": lt.N_PCS,
             "percentile": lt.UNMAPPED_PERCENTILE, "min_shared_genes": lt.MIN_SHARED_GENES,
-            "cluster_unmapped_share": lt.CLUSTER_UNMAPPED_SHARE, "note": lt.NOTE}
+            "cluster_unmapped_share": lt.CLUSTER_UNMAPPED_SHARE, "note": lt.NOTE,
+            "exclude_receptor": receptor_genes.DEFAULT_MODE, "exclude_receptor_modes": list(receptor_genes.MODES)}
 
 
 @router.get("/datasets/{dataset_id}/label-transfer")
@@ -212,6 +216,10 @@ async def run_label_transfer(
     when the run reaches its end."""
     if body.method not in lt.METHODS:
         raise HTTPException(status_code=400, detail=f"Unknown method '{body.method}'.")
+    try:
+        exclude_receptor = receptor_genes.check_mode(body.exclude_receptor)
+    except receptor_genes.ReceptorModeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if body.reference_id == dataset_id:
         raise HTTPException(status_code=400, detail="Pick another dataset as the reference.")
     if dataset_id in _running:
@@ -290,7 +298,7 @@ async def run_label_transfer(
             watchdog.start()
             yield _sse("start", {"reference": ref_name, "reference_id": body.reference_id,
                                  "label_column": body.label_column, "method": body.method, "k": body.k,
-                                 "prefix": prefix, "estimate": est})
+                                 "exclude_receptor": exclude_receptor, "prefix": prefix, "estimate": est})
             yield _sse("progress", {"step": "read", "message": "Reading both datasets' values"})
             watchdog.step_started(lt.STEP)
             query_adaptor = await _adaptor(dm, dataset_id)
@@ -301,7 +309,8 @@ async def run_label_transfer(
             yield _sse("progress", {"step": "prepared", "message": (
                 f"{prepared.ref_log.shape[0]:,} reference cells, {prepared.query_log.shape[0]:,} cells here, "
                 f"{len(prepared.genes):,} shared genes"), "n_shared_genes": len(prepared.genes)})
-            gen = lt.iter_transfer(prepared, method=body.method, k=body.k, stop=stop.is_set)
+            gen = lt.iter_transfer(prepared, method=body.method, k=body.k, exclude_receptor=exclude_receptor,
+                                   stop=stop.is_set)
             while True:
                 # Each step runs in a worker thread. Shielded, so a client going away
                 # cancels this wait, not the thread's future, whose callback then

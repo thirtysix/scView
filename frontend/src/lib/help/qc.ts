@@ -42,6 +42,8 @@ export const QC_HELP: Record<string, string> = {
     "The import is refused when fewer of the table's labelled rows than this name a cell here, since a table whose names are written differently would label almost nothing. Lower it only when the table also holds cells of other datasets.",
   "evidence.decision":
     "The label scView gave the cluster itself, without asking the AI, or would give it in an AI annotation. Fixed rules on the numbers above, not a model.",
+  "mapping.receptor-genes":
+    "B and T cells each express the V genes of their own receptor (IGHV, IGKV, TRBV ...). Among the variable genes they pull a cell toward reference cells sharing its V gene, not its type. Leaving out the V, D and J genes of both datasets is the default; constant genes (IGHM, IGKC, TRAC) stay unless you choose otherwise.",
   "run.receptor-genes":
     "B and T cells each express the V genes of their own receptor (IGHV, IGKV, TRBV ...). When they are among the variable genes, clusters of one cell type can split by clone. Leaving out the V, D and J genes is the default; constant genes (IGHM, IGKC, TRAC) carry isotype and lineage and stay unless you choose otherwise.",
 };
