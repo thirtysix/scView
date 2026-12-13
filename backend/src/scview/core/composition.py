@@ -815,18 +815,27 @@ def composition_test(
     result.n_significant_cell_level = int(np.nansum(cell_fdr < FDR))
     if level_x is None and len(chosen) == 2 and fit.coef is not None:
         _directions(result, fit.coef, transform)
+    elif level_x is not None:
+        _directions(result, None, transform, trend=True)
     return result
 
 
-def _directions(result: CompositionResult, coef: np.ndarray, transform: str) -> None:
+def _directions(result: CompositionResult, coef: np.ndarray | None, transform: str, *,
+                trend: bool = False) -> None:
     """Two conditions: the odds ratio of the test (logit) and a note naming the groups whose ratio of mean
-    shares points the other way from the test's statistic."""
+    shares points the other way from the test's statistic. A trend: the same for the slope of the mean
+    shares along the levels (``points_per_step``) against the linear term's t."""
     differ = []
     for gi, gr in enumerate(result.groups):
-        if transform == "logit":
-            gr.odds_ratio = _finite(np.exp(coef[gi]))
-        fc, t = gr.fold_change, gr.stat
-        if fc is not None and t is not None and fc > 0 and np.sign(np.log(fc)) * np.sign(t) < 0:
+        if trend:
+            change = gr.points_per_step
+        else:
+            if transform == "logit":
+                gr.odds_ratio = _finite(np.exp(coef[gi]))
+            fc = gr.fold_change
+            change = np.log(fc) if fc is not None and fc > 0 else None
+        t = gr.stat
+        if change is not None and t is not None and np.sign(change) * np.sign(t) < 0:
             gr.direction_differs = True
             differ.append(gr.group)
     if differ:
@@ -834,12 +843,14 @@ def _directions(result: CompositionResult, coef: np.ndarray, transform: str) -> 
         basis = "log-odds" if transform == "logit" else "arcsine square root"
         extra = [w for w, on in (("the pairing", result.design == "paired"),
                                  ("the covariates", bool(result.covariates))) if on]
+        what, own = (("points_per_step (the slope of the mean shares along the levels)", "ratio_per_step")
+                      if trend else ("fold_change (the ratio of the mean shares)", "odds_ratio"))
         result.notes.append(
-            f"For {shown}, fold_change (the ratio of the mean shares) and the test's t point in opposite "
+            f"For {shown}, {what} and the test's t point in opposite "
             f"directions. The test compares each sample's share on the {basis} scale"
             + (f", adjusted for {' and '.join(extra)}" if extra else "")
             + ", where a few samples with large shares count for less than in the mean; read the direction "
-            + ("from t and odds_ratio." if transform == "logit" else "from t."))
+            + (f"from t and {own}." if transform == "logit" else "from t."))
 
 
 def _sample_values(values: pd.Series, codes: np.ndarray, n: int, name: str,
