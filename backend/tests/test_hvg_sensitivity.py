@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import threading
 from pathlib import Path
@@ -741,3 +742,53 @@ def test_a_file_opened_backed_for_memory_says_so_and_offers_more_memory(tmp_path
     text = str(e.value)
     assert "in memory it needs about 4.2 GB, which does not fit beside the working reserve" in text
     assert "6.0 GB limit" in text and "New dataset" in text and "SCVIEW_MEMORY_GB" in text
+
+
+# --- immune receptor genes (core/receptor_genes.py) -------------------------------------------
+
+
+def _with_v_genes(mode: str) -> ad.AnnData:
+    """Type T0's first 6 marker genes named as V genes: variable, so the rule has genes to leave out."""
+    a = _counts()
+    names = list(a.var_names)
+    names[:6] = ["IGHV3-23", "IGKV3-15", "IGHV1-69", "IGLV2-14", "TRBV20-1", "IGKV1-5"]
+    a.var_names = names
+    a, res = run_pipeline(a, STEPS, PipelineParams(n_top_genes=200, n_comps=20, clustering_resolution=0.5,
+                                                   hvg_exclude_receptor=mode))
+    assert not res.errors
+    return a
+
+
+@pytest.mark.parametrize("mode", ["vdj", "off"])
+def test_the_control_follows_the_runs_receptor_rule(mode):
+    a = _with_v_genes(mode)
+    rec = hs.recorded(a)
+    assert rec.receptor_mode == mode
+    assert any("left out of every setting" in n for n in rec.notes) == (mode == "vdj")
+    inp = hs._inputs(a, rec)
+    mask, labels = hs.run_setting(inp, rec.current, rec)
+    assert (mask == a.var["highly_variable"].to_numpy()).all()
+    assert bool(mask[:6].any()) == (mode == "off")
+    assert adjusted_rand_score(a.obs[rec.reference], np.asarray(labels)) == 1.0
+    # another setting leaves the same genes out
+    other, _ = hs.run_setting(inp, hs.Setting("cell_ranger", 150), rec)
+    if mode == "vdj":
+        assert not other[:6].any()
+
+
+def test_a_run_recorded_before_the_rule_keeps_the_receptor_genes():
+    a = _with_v_genes("off")
+    hist = provenance.read_provenance(a)["history"]
+    p = dict(next(h["params"] for h in reversed(hist) if h["step"] == "highly_variable_genes"))
+    p.pop("hvg_exclude_receptor")
+    notes: list[str] = []
+    assert hs._receptor_mode(p, notes) == "off" and notes == []
+
+
+def test_keep_records_the_receptor_rule():
+    a = _with_v_genes("vdj")
+    rec = hs.recorded(a)
+    hs.keep(a, hs.Setting("seurat", 150), rec)
+    step = provenance.read_provenance(a)["history"][-1]
+    assert step["step"] == "keep_hvg_setting" and step["params"]["hvg_exclude_receptor"] == "vdj"
+    assert hs.fingerprint(a, rec) != hs.fingerprint(a, dataclasses.replace(rec, receptor_mode="off"))

@@ -1391,11 +1391,16 @@ async def subcluster(
     column: Annotated[str, Field(description="Obs column of the groups.")],
     group: Annotated[str, Field(description="The group to split.")],
     resolution: Annotated[float, Field(gt=0, le=5, description="Leiden resolution on the group's own graph.")] = 0.5,
+    hvg_exclude_receptor: Annotated[Literal["vdj", "vdj_constant", "off"], Field(description=(
+        "Immune receptor genes left out of the group's variable genes: 'vdj' (default) the IG/TR V, D and J "
+        "genes, which split B or T cells by clone; 'vdj_constant' also the constant genes (IGHM, IGKC, "
+        "TRAC...); 'off' keeps them."))] = "vdj",
 ) -> str:
     """Split one group into sub-clusters on its own variable genes, PCA and graph, saved as
     the column '<column>_sub' (other cells keep their group)."""
     r = await _post(f"{_ds(dataset_id)}/clustering/subcluster",
-                    {"column": column, "group": group, "resolution": resolution})
+                    {"column": column, "group": group, "resolution": resolution,
+                     "hvg_exclude_receptor": hvg_exclude_receptor})
     return dumps({"dataset_id": dataset_id, **r})
 
 

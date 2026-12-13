@@ -75,6 +75,44 @@ def test_script_reproduces_the_pipeline_and_follow_up_steps(tmp_path):
     assert list(rep.uns[key]["names"][0]) == list(out.uns[key]["names"][0])
 
 
+def test_receptor_genes_left_out_replay_exactly(tmp_path):
+    """The variable-gene step and a sub-clustering left immune receptor V genes out
+    (core/receptor_genes.py): the script leaves out the same genes, so the clusters match."""
+    inp = _counts(seed=3)
+    names = list(inp.var_names)
+    names[:8] = ["IGHV3-23", "IGKV3-15", "IGHV1-69", "IGLV2-14", "TRBV20-1", "IGKV1-5", "IGHJ4", "IGHD3-10"]
+    inp.var_names = names
+    params = PipelineParams(n_top_genes=60, n_comps=15, qc_threshold_mode="fixed", min_genes=20)
+    steps = ["qc_metrics", "filtering", "normalization", "log_transform", "highly_variable_genes",
+             "scaling", "pca", "neighbors", "clustering"]
+    out, res = run_pipeline(inp.copy(), steps, params)
+    assert res.errors == {}
+    rec = next(h for h in provenance.read_provenance(out)["history"] if h["step"] == "highly_variable_genes")
+    assert rec["params"]["n_receptor_genes_left_out"] > 0
+    col = out.uns["scview_active_clustering"]
+    subcluster(out, col, "0", 0.8)
+    script = replay_script.build_script(out, dataset_id="t", dataset_name="test")
+    assert script.count("leave_out_receptor_genes(adata, 'vdj')") == 1
+    assert "exclude_receptor='vdj'" in script
+    assert {d["status"] for d in replay_script.describe(out)} == {"exact"}
+    m = run_manifest.build_manifest(out, dataset_id="t", dataset_name="test")
+    hv = next(st for st in m["steps"] if st["step"] == "highly_variable_genes")["params"]
+    assert hv["hvg_exclude_receptor"] == "vdj" and hv["n_receptor_genes_left_out"] > 0
+
+    rep = _replay(tmp_path, inp, out)
+    assert (rep.var["highly_variable"].to_numpy() == out.var["highly_variable"].to_numpy()).all()
+    assert not rep.var["highly_variable"].to_numpy()[:8].any()
+    for c in (col, f"{col}_sub"):
+        assert (rep.obs[c].astype(str) == out.obs[c].astype(str)).all(), c
+
+
+def test_an_hvg_step_recorded_before_the_rule_replays_without_it():
+    a = _with_history([("highly_variable_genes", {"n_top_genes": 2000, "hvg_flavor": "seurat"}),
+                       ("subcluster", {"column": "c", "group": "1", "resolution": 0.5, "target": "c_sub"})])
+    script = replay_script.build_script(a, dataset_id="t", dataset_name="test")
+    assert "\nleave_out_receptor_genes(" not in script and "exclude_receptor='" not in script
+
+
 def test_fast_leiden_replays_exactly_with_scanpys_n_iterations(tmp_path):
     """sc.tl.leiden(..., n_iterations=2) gives fast Leiden's labels: the clustering, a
     resolution kept from the sweep and a sub-clustering, which follow its setting."""
@@ -142,6 +180,9 @@ _STEPS = [
     ("log_transform", {}),
     ("highly_variable_genes", {"n_top_genes": 2000, "hvg_flavor": "seurat_v3",
                                "hvg_batch_key": "stim"}),
+    ("highly_variable_genes", {"n_top_genes": 2000, "hvg_flavor": "seurat", "hvg_exclude_receptor": "vdj_constant",
+                               "receptor_genes_left_out": ["IGHV3-23", "IGKC"], "n_receptor_genes_left_out": 2,
+                               "n_variable_genes": 1998}),
     ("scaling", {"normalization_method": "pearson_residuals", "theta": 100.0}),
     ("pca", {"n_comps": 50}),
     ("uncorrected_embedding", {"n_neighbors": 15, "umap_min_dist": 0.5}),

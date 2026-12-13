@@ -51,7 +51,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core import leiden, normalization, numba_warm, provenance
+from scview.core import leiden, normalization, numba_warm, provenance, receptor_genes
 from scview.core import resolution_sweep as rs
 from scview.core.anndata_adaptor import CLUSTERING_CANDIDATES
 from scview.core.obs_writes import forget_column_results
@@ -187,6 +187,9 @@ class Recorded:
     # Hand edits to the reference since it was clustered (groups merged by renaming, a merged
     # or sub-clustered column, labels imported into it): the control re-clusters without them
     reference_edits: list[str] = field(default_factory=list)
+    # The immune receptor genes the run's variable-gene step left out (core/receptor_genes.py;
+    # "off" for a run recorded before 1.01): every setting leaves out the same
+    receptor_mode: str = receptor_genes.OFF
 
     @property
     def current(self) -> Setting:
@@ -254,6 +257,16 @@ def _method_resolution(adata, reference: str, history: list[dict], notes: list[s
         return str(recorded.get("clustering_method") or method), float(recorded["clustering_resolution"])
     notes.append("No clustering resolution is recorded: using 1.0, scanpy's default.")
     return method, 1.0
+
+
+def _receptor_mode(hvg: dict[str, Any], notes: list[str]) -> str:
+    """The run's receptor-gene rule, said in ``notes`` when it left genes out."""
+    mode = receptor_genes.recorded_mode(hvg)
+    if mode != receptor_genes.OFF and int(hvg.get("n_receptor_genes_left_out") or 0):
+        what = "V, D, J and constant" if mode == receptor_genes.VDJ_CONSTANT else "V, D and J"
+        notes.append(f"Immune receptor {what} genes are left out of every setting's variable genes, "
+                     "as the run left them out.")
+    return mode
 
 
 def _reference_codes(adata, reference: str) -> tuple[np.ndarray, list[str]]:
@@ -348,6 +361,7 @@ def recorded(adata, reference: str | None = None) -> Recorded:
         leiden_iterations=leiden.recorded_iterations(adata, reference),
         regress_out=_recorded_regress_out(adata, history, notes),
         reference_edits=reference_edits(history, reference),
+        receptor_mode=_receptor_mode(hvg, notes),
     )
 
 
@@ -653,6 +667,8 @@ class _Inputs:
     log: Any  # log-normalised, as the pipeline's variable-gene step saw it
     obs: pd.DataFrame  # the batch keys' columns only
     current_hvgs: np.ndarray | None
+    # The genes the recorded receptor rule leaves out of every setting's variable genes
+    receptor: np.ndarray | None = None
 
 
 def _inputs(adata, rec: Recorded) -> _Inputs:
@@ -700,8 +716,11 @@ def _with_obs(adata, rec: Recorded, counts, log) -> _Inputs:
     obs = adata.obs[list(dict.fromkeys(keys))].copy() if keys else pd.DataFrame(index=adata.obs_names)
     hv = adata.var.get("highly_variable")
     current = np.asarray(hv, dtype=bool) if hv is not None else None
+    raw = adata.raw.var if adata.raw is not None else None
+    left_out = receptor_genes.receptor_gene_names([adata.var, raw], rec.receptor_mode)
+    receptor = adata.var_names.astype(str).isin(sorted(left_out)) if left_out else None
     return _Inputs(var_names=adata.var_names.copy(), counts=counts, log=log, obs=obs,
-                   current_hvgs=current)
+                   current_hvgs=current, receptor=receptor)
 
 
 # ---------------------------------------------------------------------------
@@ -733,7 +752,10 @@ def _select(inp: _Inputs, s: Setting, rec: Recorded) -> np.ndarray:
         tmp.var_names = inp.var_names
         df = sc.pp.highly_variable_genes(tmp, n_top_genes=n, flavor=s.flavor, batch_key=batch_key,
                                          inplace=False)
-    return np.asarray(df["highly_variable"], dtype=bool)
+    mask = np.asarray(df["highly_variable"], dtype=bool)
+    if inp.receptor is not None:  # as pipeline._receptor_rule: left out after the flavour chose
+        mask &= ~inp.receptor
+    return mask
 
 
 def _pcs(inp: _Inputs, mask: np.ndarray, s: Setting, rec: Recorded) -> np.ndarray:
@@ -904,7 +926,8 @@ def fingerprint(adata, rec: Recorded) -> str:
         if key:
             h.update(_hash(adata.obs[key].to_numpy()))
     params = (rec.method, rec.resolution, rec.target_sum, rec.n_comps, rec.n_neighbors,
-              rec.batch_key, rec.hvg_batch_key, M.shape, nnz, float(M.sum()), rec.leiden_iterations)
+              rec.batch_key, rec.hvg_batch_key, M.shape, nnz, float(M.sum()), rec.leiden_iterations,
+              rec.receptor_mode)
     h.update(repr(params).encode())
     return h.hexdigest()
 
@@ -992,6 +1015,7 @@ def keep(adata, setting: Setting, rec: Recorded) -> dict[str, Any]:
                     "clustering_method": eff.method, "clustering_resolution": rec.resolution,
                     "n_comps": rec.n_comps, "n_neighbors": eff.n_neighbors,
                     "batch_key": rec.batch_key, "column": column,
+                    "hvg_exclude_receptor": rec.receptor_mode,
                     "from": "variable-gene sensitivity check",
                     **({"leiden_iterations": rec.leiden_iterations} if eff.method == "leiden" else {})},
         )
