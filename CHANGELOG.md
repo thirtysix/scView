@@ -56,7 +56,8 @@ All notable changes to scView are documented here. The format is based on
 - MCP `differential_expression` on a group of over ~65,000 cells failed with "Request body too large": `/de` and
   `/de/methods` take a selection as `n_cells` + bitmask, like `/labels`.
 - The unclean-restart notice after an out-of-memory stop works where /tmp is per job (batch nodes): the run marker
-  lives in the data folder.
+  lives in the data folder. A stop by signal, such as `compose down` during a run, is never reported as an
+  out-of-memory kill.
 
 ## [1.0.0] - 2026-12-12
 
