@@ -307,13 +307,16 @@ def _in_place_file(adaptor, adata, output_path: str, uns_before) -> str | None:
 
 
 def _open_elsewhere(path: str) -> bool:
-    """Whether an HDF5 handle of ``path`` is open in this process (a header read, a dataset's
-    retired backed object still read by a request): HDF5 shares one cache between the handles
-    of a file, which an in-place write would leave stale under them."""
+    """Whether ``path`` is open elsewhere in this process: an HDF5 handle (a header read, a
+    dataset's retired backed object still read by a request: HDF5 shares one cache between the
+    handles of a file, which an in-place write would leave stale under them), or any file
+    descriptor on it (a download streaming the file, a results zip copying it), which would
+    send bytes from before and after the write. The copy leaves both on the old file."""
     import h5py
 
     try:
         ids = h5py.h5f.get_obj_ids(h5py.h5f.OBJ_ALL, h5py.h5f.OBJ_FILE)
+        target = os.stat(path)
     except Exception:  # noqa: BLE001 - not known: as if open, the copy is always safe
         return True
     for fid in ids:
@@ -324,6 +327,16 @@ def _open_elsewhere(path: str) -> bool:
                 return True
         except (OSError, ValueError, UnicodeDecodeError):
             continue
+    fds = "/proc/self/fd"
+    if not os.path.isdir(fds):  # not Linux: descriptors cannot be listed
+        return False
+    for fd in os.listdir(fds):
+        try:
+            st = os.stat(os.path.join(fds, fd))
+        except OSError:
+            continue  # closed meanwhile
+        if st.st_ino == target.st_ino and st.st_dev == target.st_dev:
+            return True
     return False
 
 

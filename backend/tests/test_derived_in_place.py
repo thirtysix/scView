@@ -150,6 +150,21 @@ async def test_a_save_while_the_file_is_open_elsewhere_copies_it(client, dataset
     assert list(adaptor.adata.obs["mine"].astype(str)[:3]) == ["picked", "other", "third"]
 
 
+async def test_a_save_while_the_file_is_being_downloaded_copies_it(client, dataset_manager, backed):
+    # A download streams the file from an open descriptor: written in place meanwhile, it
+    # would send bytes from before and after the save. The copy leaves it the old file.
+    did = _register(Path(dataset_manager.data_dir))
+    await _label(client, did, "mine", "picked", [0], True)
+    path = dataset_manager.get_dataset(did).h5ad_path
+    inode = os.stat(path).st_ino
+    with open(path, "rb") as stream:
+        head = stream.read(1024)
+        assert obs_writes._open_elsewhere(path)
+        await _label(client, did, "mine", "other", [1], False)
+        assert os.fstat(stream.fileno()).st_ino == inode and stream.read(1024)
+    assert head.startswith(b"\x89HDF") and os.stat(path).st_ino != inode
+
+
 def test_requests_wait_for_the_file_while_a_save_has_it_closed(tmp_path, backed):
     p = tmp_path / "d.h5ad"
     _counts().write_h5ad(p)
