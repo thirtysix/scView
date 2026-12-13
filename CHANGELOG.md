@@ -52,6 +52,8 @@ All notable changes to scView are documented here. The format is based on
 ### Fixed
 - TF/pathway activity of one source per cell no longer copies the whole matrix: on the atlas the rise fell from
   16.4 GB to 10.0 GB, within the 10.2 GB it reserves.
+- Memory checks made while a label edit is being saved wait for the save, instead of reserving almost nothing for
+  reading the dataset in.
 - A scoring or marker request whose client went away left a dataset read into memory until the next such call.
 - MCP `differential_expression` on a group of over ~65,000 cells failed with "Request body too large": `/de` and
   `/de/methods` take a selection as `n_cells` + bitmask, like `/labels`.
