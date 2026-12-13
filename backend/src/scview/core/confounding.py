@@ -410,7 +410,8 @@ def _shown(vals: Sequence[str]) -> str:
 
 
 _REGION_DIFFERENCE = {"composition": "a difference in composition",
-                      "per_donor": "a difference between the donors' values"}
+                      "per_donor": "a difference between the donors' values",
+                      "trend": "a gene's trend"}
 
 
 def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
@@ -436,7 +437,8 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
         return []
     hits = aliased_columns(obs, sides, skip=[*skip, sample_key], named=named, max_levels=REGION_MAX_LEVELS)
     differs = _REGION_DIFFERENCE.get(what, "a gene's difference")
-    versus = f"a {labels[0]} vs {labels[1]} one" if len(labels) == 2 else "one between the sides"
+    versus = (f"a {labels[0]} vs {labels[1]} one" if len(labels) == 2
+              else "one along the levels" if what == "trend" else "one between the sides")
     out: list[str] = []
     if hits:
         first = hits[0]
@@ -575,12 +577,18 @@ def level_coincidence(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: 
         parts = [f"{k}: {c} of {n} '{sample_key}' values are '{val}' ({o:.0%} of all samples)"
                  for k, (val, c, n, o) in dominated.items()]
         parts += [f"no '{val}' samples in {_listed(ks)}" for val, ks in missing.items()]
+        single = [str(val) for val in per.columns if int((per[val] > 0).sum()) == 1]
+        if single:  # a level's own value: as a covariate it stands for that level
+            advice = (f"{_shown(single)} {'is' if len(single) == 1 else 'are'} on one level only, so "
+                      f"'{col}' cannot be a covariate here (it would stand for that level): compare "
+                      f"within one '{col}' value, or leave those samples out.")
+        else:
+            advice = (f"Add '{col}' as a covariate (each value spans several levels, so it can be "
+                      f"fitted), or compare within one '{col}' value.")
         out.append({"column": col, "dominated": {k: list(t) for k, t in dominated.items()},
                     "missing": missing,
                     "message": (f"'{col}' and the levels coincide in part ({'; '.join(parts)}): "
-                                f"{differs} is then partly a '{col}' difference at those levels. Add "
-                                f"'{col}' as a covariate (its values span several levels, so it can be "
-                                f"fitted), or compare within one '{col}' value.")})
+                                f"{differs} is then partly a '{col}' difference at those levels. {advice}")})
     return out
 
 
@@ -600,10 +608,9 @@ def technology_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip
     one = [h for h in one_sided_levels(obs, sides, skip=skipped, sample_key=sample_key,
                                        extra=extra, what=what) if h["column"] not in done]
     out += [h["message"] for h in one]
-    done |= {h["column"] for h in one}
-    region = region_warnings(obs, sides, skip=skipped, sample_key=sample_key, what=what)
-    out += region
-    done |= {c for c in obs.columns for m in region if m.startswith(f"'{c}'")}
+    out += region_warnings(obs, sides, skip=skipped, sample_key=sample_key, what=what)
+    # An aliased column is said once; a value on one level only is said above and again here
+    # with the rest of what the column does across the levels.
     out += [h["message"] for h in level_coincidence(obs, sides, skip=[*skipped, *done],
                                                     sample_key=sample_key, extra=extra, what=what)]
     return out

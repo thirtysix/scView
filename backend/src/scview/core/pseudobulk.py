@@ -774,6 +774,15 @@ class TrendDEResult:
     asked_genes: list[dict] = field(default_factory=list)
 
 
+def check_trend_method(method: str) -> None:
+    """PseudobulkError for a model the trend does not take (before any read)."""
+    if method not in TREND_METHODS:
+        named = METHOD_NAMES.get(method, method)
+        raise PseudobulkError(
+            f"A trend is tested with limma-voom or edgeR QL; {named} does not take it in this version "
+            "(pick voom or edger_ql).")
+
+
 def pseudobulk_trend(
     adata,
     level_of_cell: np.ndarray,
@@ -798,11 +807,7 @@ def pseudobulk_trend(
     from scview.core import trend as tr
     from scview.core import voom as vm
 
-    if method not in TREND_METHODS:
-        named = METHOD_NAMES.get(method, method)
-        raise PseudobulkError(
-            f"A trend is tested with limma-voom or edgeR QL; {named} does not take it in this version "
-            "(pick voom or edger_ql).")
+    check_trend_method(method)
     if covariates is not None and covariates.shape[1] > MAX_COVARIATES:
         raise PseudobulkError(f"At most {MAX_COVARIATES} covariates.")
     try:
@@ -1182,6 +1187,12 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
     if p is None:
         return [], None
     name = METHOD_NAMES.get(p.get("pb_method") or "deseq2", "DESeq2")
+    if p.get("mode") == "trend":  # api/v1/de.py /de/trend
+        per = ", ".join(f"{k} {v}" for k, v in (p.get("n_samples") or {}).items())
+        covs = "".join(f" + {c}" for c in p.get("covariates") or [])
+        detail = (f"{p['pb_label']} ({name}{covs}; donor samples per level: {per}): {p.get('n_sig')} of "
+                  f"{p.get('n_tested')} genes with a linear trend at adj. p < 0.05 (log2FC = change per level step)")
+        return ["\n## Pseudobulk DE trend (last run; donors as replicates)", f"- {detail} [{TAG}]."], detail
     ruv = f" + RUV k={p['ruv_k']}" if p.get("ruv_k") else ""
     ruv += "".join(f" + {c}" for c in p.get("covariates") or [])
     detail = (f"{p['pb_label']} ({name}{ruv}; {p.get('n_samples_a')} vs {p.get('n_samples_b')} "
