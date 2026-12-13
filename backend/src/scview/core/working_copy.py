@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 import numpy as np
@@ -464,6 +465,10 @@ class HeldRead:
 
     def __init__(self) -> None:
         self.tasks: list[asyncio.Future] = []
+        # Called once the hold has ended (after its give-back), however the block ended;
+        # ``failed``: it ended with an error or its request was cancelled (the client went away).
+        self.on_end: list[Callable[[], None]] = []
+        self.failed = False
 
     async def run(self, fn, *args):
         return await self.run_with(None, fn, *args)
@@ -476,6 +481,34 @@ class HeldRead:
         if edit is not None:
             edit.tasks.append(task)
         return await asyncio.shield(task)
+
+
+_settling: set = set()  # settles started after a hold ended (kept from the garbage collector)
+
+
+def settle_when_cut(dm, dataset_id: str, held: HeldRead) -> None:
+    """For work that read a backed dataset in (``read_in``) and settles the copy after it ends
+    (``DatasetManager.settle_read_in``): when the block ends early (its request cancelled because
+    the client went away, or an error), settle once the work's threads have ended and the hold
+    is let go, as the request would have. Without it the copy stayed on the adaptor until the
+    next such call (QA round 13, bug 6: a scoring call cut by the client left 3.8 GB held for
+    minutes with nothing running). The caller still awaits ``settle_read_in`` after a block
+    that ended normally."""
+
+    def _settle() -> None:
+        if not held.failed:
+            return
+        task = asyncio.ensure_future(dm.settle_read_in(dataset_id))
+        _settling.add(task)
+
+        def _done(t) -> None:
+            _settling.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("Settling the read-in of %s failed: %s", dataset_id, t.exception())
+
+        task.add_done_callback(_done)
+
+    held.on_end.append(_settle)
 
 
 def _pin(dm, ids: tuple[str, ...]):
@@ -589,9 +622,20 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
             hold()
             unpin()
 
+    let_go = release
+
+    def release() -> None:
+        let_go()
+        for fn in held.on_end:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - the hold has ended whatever a follow-up does
+                logger.warning("After a held read of %s: %s", dataset_id, e)
+
     try:
         yield held
     except BaseException as exc:
+        held.failed = True
         # As ``dataset_edit``: work that failed holding what it read must not keep it alive
         # through the error's traceback while the memory is given back.
         from scview.core.obs_writes import clear_frames

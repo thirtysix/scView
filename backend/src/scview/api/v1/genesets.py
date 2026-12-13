@@ -520,6 +520,8 @@ async def _held_score(dm, dataset_id: str, adaptor, method: str, what: str, fn):
     copy = await asyncio.to_thread(_read_in_bytes, adaptor) if need else 0
     async with working_copy.reading(dm, dataset_id, need, working_copy.subject(dm, dataset_id, need, what),
                                     read_in=copy, instead=_INSTEAD.get(method, ""), kind="geneset_score") as held:
+        if copy:
+            working_copy.settle_when_cut(dm, dataset_id, held)
         out = await _in_thread(fn, dataset_id, held)
     if copy:  # read in from its file: kept only while the working reserve stays free beside it
         await dm.settle_read_in(dataset_id)

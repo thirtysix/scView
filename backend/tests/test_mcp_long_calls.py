@@ -178,3 +178,54 @@ def test_label_tables_expire(tmp_path):
     assert label_tables.sweep(tmp_path) == 1 and not old.exists()
     with pytest.raises(label_tables.TableNotFound):
         label_tables.read(tmp_path, kept["table_id"])
+
+
+async def test_a_cut_scoring_request_ends_its_hold_with_the_work_and_settles_its_read_in(
+        client, dataset_manager, monkeypatch):
+    """Bug 6 (QA round 13): a scoring request whose client went away (uvicorn / the MCP SDK cancel
+    its task) holds its read until the scoring thread ends, then lets go AND settles the backed
+    read-in, as a finished request does. On 1.0.0 the settle was skipped: the read-in copy stayed
+    on the adaptor (3.8 GB at the atlas) until the next scoring call. A raw ASGI call."""
+    from scview.api.v1 import genesets
+    from scview.core import memory_budget
+    from scview.mcp import api
+
+    did = _register(dataset_manager, "lcut")
+    gb = 1 << 30
+    monkeypatch.setattr(memory_budget, "read_budget",  # CI runners have no container limit
+                        lambda *a, **k: memory_budget.MemoryBudget(8 * gb, 1 * gb, True, "container limit"))
+    monkeypatch.setattr(genesets, "_scoring_need", lambda adaptor, method: 1000)
+    monkeypatch.setattr(genesets, "_read_in_bytes", lambda adaptor: 500)  # as read in from a backed file
+    settled: list[tuple[str, bool]] = []
+
+    async def settle(dataset_id):
+        settled.append((dataset_id, dataset_id in dataset_manager._reading))
+        return False
+
+    monkeypatch.setattr(dataset_manager, "settle_read_in", settle)
+    reached, gate = _held(monkeypatch, "scview.api.v1.genesets._score_genes")
+    body = {"gene_set": [f"G{i}" for i in range(10)], "score_name": "cut", "save": True}
+    task = asyncio.ensure_future(api._call("POST", f"/datasets/{did}/genesets/score", None, body, None, None))
+    try:
+        assert await asyncio.to_thread(reached.wait, 30)
+        assert did in dataset_manager._reading
+        task.cancel()  # the client went away
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.2)
+        assert did in dataset_manager._reading and settled == []  # the scoring still runs: still held
+        act = (await client.get(f"{API}/datasets/{did}/activity")).json()
+        assert [c["kind"] for c in act["compute"]] == ["geneset_score"]
+    finally:
+        gate.set()
+    for _ in range(100):
+        if settled:
+            break
+        await asyncio.sleep(0.05)
+    assert settled == [(did, False)]  # once the work ended and its hold was let go
+    assert did not in dataset_manager._reading
+    assert (await client.get(f"{API}/datasets/{did}/activity")).json()["compute"] == []
+    # A call that ends normally settles in the request, once.
+    settled.clear()
+    r = await client.post(f"{API}/datasets/{did}/genesets/score", json={**body, "save": False})
+    assert r.status_code == 200 and settled == [(did, False)]

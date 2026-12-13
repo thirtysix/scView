@@ -319,6 +319,8 @@ async def get_markers(
                                                 f"Marker genes for '{groupby_column}'")
                     async with working_copy.reading(dm, dataset_id, need, what, read_in=copy,
                                                     instead=MARKERS_INSTEAD) as read:
+                        if copy:
+                            working_copy.settle_when_cut(dm, dataset_id, read)
                         await read.run_with(held, _compute_and_save, dm, dataset_id, adaptor,
                                             groupby_column)
                     read_in = copy
