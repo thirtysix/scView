@@ -998,3 +998,27 @@ def test_a_step_s_caution_reaches_the_result_as_in_memory(large_copy, monkeypatc
         chunked="on"), str(large_copy), RunControl(before_step=None))
     assert r.status == "complete", (r.errors, r.notes)
     assert "ran instead" in r.cautions["cell_type_annotation"]
+
+
+@pytest.mark.parametrize("flavor", ["seurat", "seurat_v3"])
+def test_receptor_v_genes_left_out_as_in_memory(tmp_path, flavor):
+    # QA round 13: V genes split B cells by clone. Large mode leaves out the same genes and
+    # records the same rule as the in-memory step (core/receptor_genes.py).
+    a = _counts(seed=3)
+    names = list(a.var_names)
+    for j, v in zip(range(100, 106), ["IGHV3-23", "IGKV3-15", "IGHV1-69", "TRBV20-1", "IGLV2-14", "IGKC"]):
+        names[j] = v
+    a.var_names = names
+    src = _write(a, tmp_path / "in" / "data.h5ad")
+    steps = ["qc_metrics", "normalization", "log_transform", "highly_variable_genes"]
+    big, res, mem, mres = _both(src, tmp_path / "derived" / "data.h5ad", steps=steps, hvg_flavor=flavor)
+    assert res.errors == mres.errors == {}
+    np.testing.assert_array_equal(big.var["highly_variable"].to_numpy(), mem.var["highly_variable"].to_numpy())
+    hv = set(big.var_names[big.var["highly_variable"].to_numpy(dtype=bool)])
+    assert not hv & {"IGHV3-23", "IGKV3-15", "IGHV1-69", "TRBV20-1", "IGLV2-14"}
+    rec = [h["params"] for h in provenance.read_provenance(big)["history"] if h["step"] == "highly_variable_genes"][-1]
+    mrec = [h["params"] for h in provenance.read_provenance(mem)["history"]
+            if h["step"] == "highly_variable_genes"][-1]
+    assert rec["hvg_exclude_receptor"] == "vdj" and rec["n_receptor_genes_left_out"] > 0
+    for k in ("hvg_exclude_receptor", "receptor_genes_left_out", "n_receptor_genes_left_out", "n_variable_genes"):
+        assert rec[k] == mrec[k], k

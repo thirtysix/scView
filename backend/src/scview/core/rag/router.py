@@ -168,6 +168,9 @@ _RESULT_FACET_HINTS = {
            # cluster QC cautions (core/cluster_qc.py): nuclei_mito, low_content, noncoding/sex markers
            "mito in nuclei", "mitochondrial in nuclei", "cytoplasm", "low rna", "less rna", "rna content",
            "non-coding", "noncoding", "pseudogene", "snorna", "mirna", "sex genes", "xist", "split by sex",
+           # clusters led by immune receptor V genes (cluster QC receptor_split / receptor_clone, v1.01)
+           "v gene", "v-gene", "v segment", "receptor gene", "immunoglobulin", "ighv", "igkv", "iglv", "trav",
+           "trbv", "split by receptor", "split by clone", "clonal", "expanded clone",
            # clusters almost all from one sample (confounding.single_sample_for, cluster QC note)
            "one sample", "single sample", "one donor", "single donor", "sample-specific",
            "donor-specific", "from one patient",

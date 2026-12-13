@@ -606,9 +606,10 @@ def match_genes(genes, names, aliases=None):
 ''',
     "subcluster": '''
 def subcluster(adata, column, group, resolution, batch_key=None, n_top_genes=2000, n_pcs=30,
-               n_neighbors=15, seed=0, n_iterations=-1):
+               n_neighbors=15, seed=0, n_iterations=-1, exclude_receptor="off"):
     """Split one group of a column on its own graph into <column>_sub, as scView does:
-    log-normalised expression of the group's cells, Seurat HVGs, scaled PCA,
+    log-normalised expression of the group's cells, Seurat HVGs (less the immune receptor
+    genes exclude_receptor names), scaled PCA,
     Harmony when the dataset was corrected, a neighbour graph and Leiden
     (two passes for fast Leiden, when the dataset's clustering was made that way)."""
     labels = adata.obs[column]
@@ -639,6 +640,10 @@ def subcluster(adata, column, group, resolution, batch_key=None, n_top_genes=200
     if use_batch:
         sub.obs[batch_key] = adata.obs.loc[mask, batch_key].astype(str).to_numpy()
     sc.pp.highly_variable_genes(sub, n_top_genes=min(n_top_genes, sub.n_vars), flavor="seurat")
+    left = receptor_gene_names([adata.var, adata.raw.var if adata.raw is not None else None],
+                               exclude_receptor)
+    sub.var["highly_variable"] = (sub.var["highly_variable"].to_numpy(dtype=bool)
+                                  & ~sub.var_names.astype(str).isin(sorted(left)))
     sub = sub[:, sub.var["highly_variable"]].copy()
     sc.pp.scale(sub, max_value=10)
     sc.tl.pca(sub, n_comps=max(2, min(n_pcs, n - 1, sub.n_vars - 1)), random_state=seed)
@@ -970,9 +975,26 @@ def _aucell_helper() -> str:
 _HELPERS["aucell"] = _aucell_helper()
 
 
+def _receptor_genes_helper() -> str:
+    """core/receptor_genes.py's rule (which immune receptor genes are left out of the variable
+    genes), copied into the script so the replay leaves out the genes scView left out."""
+    import inspect
+
+    from scview.core import receptor_genes
+
+    lines = ["import re", ""]
+    lines += [f"{name} = {_lit(getattr(receptor_genes, name))}" for name in receptor_genes.REPLAY_CONSTANTS]
+    for obj in receptor_genes.REPLAY_CODE:
+        lines += ["", "", inspect.getsource(obj).rstrip("\n")]
+    return "\n".join(lines) + "\n"
+
+
+_HELPERS["receptor_genes"] = _receptor_genes_helper()
+
+
 # The order helpers are written in (later ones call earlier ones).
 _HELPER_ORDER = ("looks_like_counts", "keep_raw_counts", "find_counts", "var_from_hvg_frame",
-                 "counts_hvg", "pearson_residuals", "per_cell_qc", "doublet_calls",
+                 "counts_hvg", "receptor_genes", "pearson_residuals", "per_cell_qc", "doublet_calls",
                  "mad_thresholds", "apply_thresholds", "fixed_drop", "type_mito_drop", "refilter_types",
                  "markers_key", "louvain",
                  "harmony", "scanorama", "lognorm_scoring", "subcluster", "gene_programs", "infer_cnv",
@@ -985,7 +1007,7 @@ _HELPER_NEEDS = {
     "counts_hvg": ("keep_raw_counts", "find_counts", "var_from_hvg_frame"),
     "per_cell_qc": ("looks_like_counts",),
     "lognorm_scoring": ("looks_like_counts",),
-    "subcluster": ("looks_like_counts", "harmony"),
+    "subcluster": ("looks_like_counts", "harmony", "receptor_genes"),
     "refilter_types": ("looks_like_counts",),
     "gene_programs": ("find_counts",),
     "infer_cnv": ("looks_like_counts", "find_counts"),
@@ -2664,6 +2686,25 @@ def _hvg(p: dict, ctx: _Ctx) -> Snippet:
     if p.get("hvg_flavor") == "all_genes":
         return Snippet(EXACT, ["# A targeted panel: every gene is used, no variable-gene selection.",
                                'adata.var["highly_variable"] = True'])
+    snippet = _hvg_flavour(p, ctx)
+    snippet.code += _receptor_lines(p, ctx, "adata")
+    return snippet
+
+
+def _receptor_lines(p: dict, ctx: _Ctx, on: str) -> list[str]:
+    """The receptor-gene rule the step recorded (core/receptor_genes.py), none when it kept them."""
+    from scview.core import receptor_genes
+
+    mode = receptor_genes.recorded_mode(p)
+    if mode == receptor_genes.OFF:
+        return []
+    _need(ctx, "receptor_genes")
+    return [f"# Immune receptor genes ({comment_text(receptor_genes.LABELS[mode], 60)}) left out of the "
+            "variable genes, as scView did.",
+            f"leave_out_receptor_genes({on}, {_lit(mode)})"]
+
+
+def _hvg_flavour(p: dict, ctx: _Ctx) -> Snippet:
     n = p.get("n_top_genes", 2000)
     batch = p.get("hvg_batch_key") or None
     if "pearson_residuals" in (p.get("normalization_method"), p.get("hvg_flavor")):
@@ -3332,6 +3373,12 @@ def _subset(p: dict, ctx: _Ctx) -> Snippet:
     ], note)
 
 
+def _receptor_mode(p: dict) -> str:
+    from scview.core import receptor_genes
+
+    return receptor_genes.recorded_mode(p)
+
+
 def _subcluster(p: dict, ctx: _Ctx) -> Snippet:
     from scview.core import subcluster as sub
 
@@ -3343,7 +3390,8 @@ def _subcluster(p: dict, ctx: _Ctx) -> Snippet:
         f"{_lit(p.get('resolution', sub.DEFAULT_RESOLUTION))}, batch_key={_lit(p.get('batch_key'))}, "
         f"n_top_genes={_lit(sub.N_TOP_GENES)}, n_pcs={_lit(sub.N_PCS)}, "
         f"n_neighbors={_lit(sub.N_NEIGHBORS)}, seed={_lit(sub.SEED)}"
-        + (f", n_iterations={_lit(_iterations(p))}" if _iterations(p) != -1 else "") + ")",
+        + (f", n_iterations={_lit(_iterations(p))}" if _iterations(p) != -1 else "")
+        + (f", exclude_receptor={_lit(_receptor_mode(p))}" if _receptor_mode(p) != "off" else "") + ")",
     ])
 
 
@@ -3377,6 +3425,7 @@ def _keep_hvg_setting(p: dict, ctx: _Ctx) -> Snippet:
         code.append(f"# NOTE: flavour {comment_text(flavor, 40)} ranks the counts in scView; the "
                     "Seurat flavour on the log values stands in for it here.")
         code.append(f"sc.pp.highly_variable_genes(tmp, n_top_genes={_lit(p.get('n_top_genes', 2000))})")
+    code += _receptor_lines(p, ctx, "tmp")
     code += [
         'tmp = tmp[:, tmp.var["highly_variable"]].copy()',
         "sc.pp.scale(tmp, max_value=10)",

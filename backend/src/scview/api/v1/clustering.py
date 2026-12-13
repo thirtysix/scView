@@ -31,6 +31,7 @@ from scview.core import cluster_distances as cd
 from scview.core import large_mode
 from scview.core import hvg_sensitivity as hs
 from scview.core import merge_check as mc
+from scview.core import receptor_genes
 from scview.core import resolution_sweep as rs
 from scview.core import subcluster as sc_sub
 from scview.core import working_copy
@@ -66,6 +67,9 @@ class SubclusterRequest(BaseModel):
     column: str
     group: str
     resolution: float = sc_sub.DEFAULT_RESOLUTION
+    # Immune receptor genes left out of the group's variable genes (core/receptor_genes.py):
+    # vdj (default) | vdj_constant | off; true / false read as vdj / off
+    hvg_exclude_receptor: str | bool | None = None
 
 
 class HvgSetting(BaseModel):
@@ -284,8 +288,9 @@ async def subcluster_group(
                          "it re-runs variable genes and PCA on the group's values for every gene in memory")
         output_path = str(dm.derived_h5ad_path(dataset_id, adaptor.h5ad_path))
         try:  # on obs alone, before any memory: a typo is a 400, not a memory refusal
+            exclude = receptor_genes.check_mode(body.hvg_exclude_receptor)
             mask = sc_sub.check_request(adaptor.adata, body.column, body.group, body.resolution)
-        except sc_sub.SubclusterError as exc:
+        except (sc_sub.SubclusterError, receptor_genes.ReceptorModeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         # Only the group's rows are read and only obs and uns saved (``labels_only``): no
         # read-in of a backed dataset, unless its file is an older format (read in whole
@@ -305,7 +310,7 @@ async def subcluster_group(
             work = editable(adaptor, labels_only=True)
             before = uns_snapshot(work)
             result = sc_sub.subcluster(work, body.column, body.group, body.resolution,
-                                       batch_key=recorded_batch_key(work))
+                                       batch_key=recorded_batch_key(work), exclude_receptor=exclude)
             save_edit(adaptor, work, output_path, before)
             return result
 

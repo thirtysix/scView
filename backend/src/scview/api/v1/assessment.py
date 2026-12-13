@@ -23,7 +23,7 @@ from scview.core import (
 )
 from scview.core import assessment_gate, assessment_memory as amem, large_mode, large_run, leiden, working_copy
 from scview.core.assessment_gate import Budget
-from scview.core import batch_methods, label_curation, qc_states, scaling, spatial, targeted_panel
+from scview.core import batch_methods, label_curation, qc_states, receptor_genes, scaling, spatial, targeted_panel
 from scview.core.obs_writes import (
     dataset_edit, edit_room, editable, save_edit, uns_snapshot,
 )
@@ -580,6 +580,7 @@ def _run_params(raw: dict[str, Any] | None) -> PipelineParams:
         params.umap_3d = check_umap_3d(params.umap_3d)
         params.regress_out = scaling.check_regress_out(params.regress_out)
         params.batch_method = batch_methods.check_method(params.batch_method)
+        params.hvg_exclude_receptor = receptor_genes.check_mode(params.hvg_exclude_receptor)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     return params

@@ -20,7 +20,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-from scview.core import column_values, leiden, memory_budget, provenance
+from scview.core import column_values, leiden, memory_budget, provenance, receptor_genes
 from scview.core.obs_writes import forget_column_results
 
 logger = logging.getLogger(__name__)
@@ -204,12 +204,16 @@ def subcluster(
     group: str,
     resolution: float = DEFAULT_RESOLUTION,
     batch_key: str | None = None,
+    exclude_receptor: str = receptor_genes.DEFAULT_MODE,
 ) -> dict[str, Any]:
     """Split ``group`` of ``column`` into sub-clusters on its own graph, writing
     ``target_column(column)``. ``batch_key`` (the dataset's Harmony key) is
-    corrected for within the group too, as for the whole dataset."""
+    corrected for within the group too, as for the whole dataset. ``exclude_receptor``
+    (core/receptor_genes.py) leaves immune receptor genes out of the group's variable genes:
+    a B or T cell group is where V genes would split it by clone (QA round 13)."""
     import scanpy as sc
 
+    exclude_receptor = receptor_genes.check_mode(exclude_receptor)
     mask = check_request(adata, column, group, resolution)
     n = int(mask.sum())
     sub = _log_expression(adata, mask)
@@ -223,7 +227,13 @@ def subcluster(
     if use_batch:
         sub.obs[batch_key] = adata.obs.loc[mask, batch_key].astype(str).to_numpy()
 
-    sc.pp.highly_variable_genes(sub, n_top_genes=min(N_TOP_GENES, sub.n_vars), flavor="seurat")
+    n_top = min(N_TOP_GENES, sub.n_vars)
+    sc.pp.highly_variable_genes(sub, n_top_genes=n_top, flavor="seurat")
+    raw = adata.raw.var if adata.raw is not None else None
+    left_out = receptor_genes.receptor_gene_names([adata.var, raw], exclude_receptor)
+    out = sub.var_names.astype(str).isin(sorted(left_out)) & sub.var["highly_variable"].to_numpy(dtype=bool)
+    if out.any():  # as pipeline._receptor_rule: left out after the flavour chose
+        sub.var["highly_variable"] = sub.var["highly_variable"].to_numpy(dtype=bool) & ~out
     full = sub
     sub = full[:, full.var["highly_variable"]].copy()
     # The all-genes matrix is let go now. An AnnData sits in reference cycles, so it stayed
@@ -258,8 +268,10 @@ def subcluster(
 
     sizes = [int((codes == k.split(".")[-1]).sum()) for k in new_cats]
     params = {"column": column, "group": group, "resolution": resolution, "target": target,
-              "n_top_genes": int(sub.n_vars), "n_pcs": n_comps, "n_neighbors": min(N_NEIGHBORS, n - 1),
-              "batch_key": batch_key if use_batch else None, "leiden_iterations": n_iterations}
+              "n_top_genes": int(n_top), "n_pcs": n_comps, "n_neighbors": min(N_NEIGHBORS, n - 1),
+              "batch_key": batch_key if use_batch else None, "leiden_iterations": n_iterations,
+              "hvg_exclude_receptor": exclude_receptor, "n_receptor_genes_left_out": int(out.sum()),
+              "n_variable_genes": int(sub.n_vars)}
     try:
         provenance.record_step(adata, step="subcluster",
                                tool="scanpy HVG + PCA + neighbors + leiden on the group's cells",
@@ -268,4 +280,5 @@ def subcluster(
         logger.warning("Could not record sub-clustering provenance: %s", e)
     return {"column": target, "group": group, "n_cells": n, "n_subclusters": len(new_cats),
             "groups": new_cats, "sizes": sizes, "representation": rep,
-            "batch_key": batch_key if use_batch else None}
+            "batch_key": batch_key if use_batch else None,
+            "hvg_exclude_receptor": exclude_receptor, "n_receptor_genes_left_out": int(out.sum())}

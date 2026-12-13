@@ -38,6 +38,7 @@ import { PreflightRunNote } from "@/components/common/PreflightNote";
 import { StoreByRowsOffer } from "@/components/common/StoreByRowsOffer";
 import { getStoragePlan, type StoragePlan } from "@/api/storage";
 import { FastLeidenInfo } from "@/components/common/FastLeidenInfo";
+import { Help } from "@/components/common/Help";
 import { TargetedPanelNote, type TargetedPanelInfo } from "@/components/qc/TargetedPanelNote";
 import { LabelCurationNote, type LabelCuration } from "@/components/qc/LabelCurationNote";
 import { DoubletMethodInfo } from "@/components/qc/DoubletMethodInfo";
@@ -65,6 +66,7 @@ import {
   BATCH_METHOD_OPTION_LABELS,
   flattenStepParams,
   HVG_FLAVOR_OPTION_LABELS,
+  RECEPTOR_GENES_OPTION_LABELS,
   normalizationMethod,
   NORMALIZATION_LABELS,
 } from "@/lib/pipelineParams";
@@ -409,6 +411,14 @@ const STEP_PARAMS: Record<string, ParamConfig[]> = {
       default: "seurat",
     },
     { param: "hvg_batch_key", label: "HVG batch column", type: "select", options: [], default: "" },
+    {
+      param: "hvg_exclude_receptor",
+      label: "Immune receptor genes",
+      type: "select",
+      options: ["vdj", "vdj_constant", "off"],
+      optionLabels: RECEPTOR_GENES_OPTION_LABELS,
+      default: "vdj",
+    },
   ],
   scaling: [
     // Covariates regressed out of the variable genes before their z-scores (none = off)
@@ -1804,6 +1814,8 @@ export function DataAssessmentPanel() {
                                         <DoubletMethodInfo>{pc.label}</DoubletMethodInfo>
                                       ) : pc.param === "leiden_iterations" ? (
                                         <FastLeidenInfo>{pc.label}</FastLeidenInfo>
+                                      ) : pc.param === "hvg_exclude_receptor" ? (
+                                        <Help id="run.receptor-genes">{pc.label}</Help>
                                       ) : (
                                         pc.label
                                       )}

@@ -25,6 +25,8 @@ export const FLAG_LABELS: Record<ClusterFlag, string> = {
   noncoding_markers: "Non-coding markers",
   sex_markers: "Sex genes lead",
   one_donor: "Mostly one donor",
+  receptor_split: "Split by V genes",
+  receptor_clone: "Clonal (V genes)",
 };
 
 const FLAG_STYLES: Record<ClusterFlag, string> = {
@@ -43,6 +45,8 @@ const FLAG_STYLES: Record<ClusterFlag, string> = {
   noncoding_markers: "border-slate-200 bg-slate-50 text-slate-600",
   sex_markers: "border-slate-200 bg-slate-50 text-slate-600",
   one_donor: "border-purple-200 bg-purple-50 text-purple-700",
+  receptor_split: "border-orange-200 bg-orange-50 text-orange-800",
+  receptor_clone: "border-purple-200 bg-purple-50 text-purple-700",
 };
 
 const MALAT1_TITLE =
