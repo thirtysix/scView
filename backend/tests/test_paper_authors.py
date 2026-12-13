@@ -338,6 +338,10 @@ async def test_api_fetches_authors_in_the_background_then_finds_by_author(client
     assert body["results"][0]["matched_by"] == ["first author: Stephenson E"]
     assert body["authors"] == {"state": "ready", "n_papers": 5, "n_known": 5} and "authors_note" not in body
     assert len(discover.requests) == 1  # five DOIs: one request, once
+    # The dataset's detail shows its paper, from the table on disk
+    r = await client.get(f"{API}/public-import/discover/datasets/{STEPHENSON_VID}")
+    assert r.json()["paper"]["line"] == "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
+    assert len(discover.requests) == 1
 
 
 @pytest.mark.asyncio

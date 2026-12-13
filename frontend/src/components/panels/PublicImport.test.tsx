@@ -98,6 +98,35 @@ describe("PublicImport", () => {
     expect(detail).toHaveTextContent(VID);
   });
 
+  it("shows each dataset's paper, why it matched, and a note when author names are not searched", async () => {
+    const paper = {
+      authors: "Stephenson E et al. (last: Haniffa M)",
+      n_authors: 68,
+      journal: "Nat Med",
+      year: 2021,
+      title: "Single-cell multi-omics analysis of the immune response in COVID-19",
+      line: "Stephenson E et al. (last: Haniffa M), Nat Med 2021",
+    };
+    api.searchDiscover.mockResolvedValue({
+      ...SEARCH,
+      results: [{ ...REC, paper, matched_by: ["first author: Stephenson E"] }],
+      authors: { state: "fetching", n_papers: 395, n_known: 100 },
+      authors_note: "Author names are being fetched from Crossref (100 of 395 papers so far).",
+    });
+    api.getDiscoverDataset.mockResolvedValue({ ...DETAIL, paper });
+    render(<PublicImport onClose={() => {}} />);
+    expect(await screen.findByText("Stephenson E et al. (last: Haniffa M), Nat Med 2021")).toBeInTheDocument();
+    expect(screen.getByTestId("public-matched-by")).toHaveTextContent("Matched first author: Stephenson E");
+    expect(screen.getByTestId("public-authors-note")).toHaveTextContent("being fetched from Crossref");
+    expect(screen.getByPlaceholderText(/author/)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByText("Healthy human liver: B cells"));
+    });
+    expect(await screen.findByTestId("public-paper")).toHaveTextContent(
+      "Stephenson E et al. (last: Haniffa M), Nat Med 2021 (68 authors)",
+    );
+  });
+
   it("imports with progress, then opens the dataset on Data Assessment", async () => {
     let finish: (id: string) => void = () => {};
     api.importDiscoverDataset.mockImplementation(

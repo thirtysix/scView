@@ -1,9 +1,9 @@
 """Import a public dataset from CELLxGENE Discover (``core/public_import.py``).
 
 ``GET /public-import/status``; ``GET /public-import/discover/datasets`` (search the
-cached listing, with the papers' authors from Crossref); ``GET /public-import/discover/datasets/{version_id}`` (one version,
-with the disk check); ``POST /public-import/discover/import-stream`` (download +
-register, SSE); ``POST /public-import/jobs/{job_id}/cancel``. All 403 unless
+cached listing, with the papers' authors from Crossref); ``GET
+/public-import/discover/datasets/{version_id}`` (one version, with the disk check);
+``POST /public-import/discover/import-stream`` (download + register, SSE); ``POST /public-import/jobs/{job_id}/cancel``. All 403 unless
 ``PUBLIC_IMPORT_ENABLED`` (default: on in private mode, off in public mode).
 """
 
@@ -119,6 +119,11 @@ async def dataset_detail(
     except pi.PublicImportError as e:
         raise _http(e)
     memory = await asyncio.to_thread(pi.memory_before_download, rec)
+    # Its paper when the author table has it already (read from disk: the import path never asks Crossref).
+    works = await asyncio.to_thread(paper_authors.store(settings.DATA_DIR).works)
+    work = works.get(str(rec.get("collection_doi") or "").lower())
+    if work:
+        rec = {**rec, "paper": pi.paper_summary(work)}
     return {**rec, "download_url": pi.file_url(rec["dataset_version_id"]),
             "disk": _disk(settings, rec["size_bytes"]), "memory": memory,
             "license_url": pi.LICENSE_URL}
