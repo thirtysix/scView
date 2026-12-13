@@ -238,8 +238,11 @@ def lognorm_bytes(adaptor, n_rows: int | None = None) -> int:
 # with the per-request fixed part), on a CSC the read and its whole CSR conversion (2.3-2.4x);
 # plus the network table, its weights and read buffers (Kang: +100-130 MiB). TF / pathway
 # activity, TF motifs and genes along pseudotime reserved the read alone (2-4x under before the
-# block fixes, 1.6-2.4x after).
-SCORING_FACTOR = {False: 1.05, True: 2.2}  # by CSC on disk
+# block fixes, 1.6-2.4x after). v1.02, backed Stephenson atlas (647k cells, L 9.6 GB) and a 90k
+# liver set, CSR and CSC, two servers x cold/warm each: CSR rose 1.02-1.05x L + the fixed part on
+# the atlas (TF motifs 10.03 GB against 10.20 held: 1.7% margin) and 1.04-1.09x on the liver set;
+# 1.12 leaves 8-15% (CollecTRI kept scores 21-24% over); CSC held 1.11-1.19x its rise as it was.
+SCORING_FACTOR = {False: 1.12, True: 2.2}  # by CSC on disk
 SCORING_EXTRA = 160 * 1024**2
 
 

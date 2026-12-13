@@ -572,10 +572,11 @@ def test_spatial_read_estimate_counts_the_section_only(tmp_path, monkeypatch):
 @pytest.mark.parametrize("csc", [False, True])
 def test_scoring_counts_the_layout_and_a_fixed_part(monkeypatch, csc):
     """TF / pathway activity, TF motifs and genes along pseudotime: the read, its CSR
-    conversion on a CSC, and the network and buffers (v0.98: 2-4x under on the read alone)."""
+    conversion on a CSC, and the network and buffers (v0.98: 2-4x under on the read alone; v1.02:
+    CSR 1.05 left 1.7% on the backed atlas's TF motifs, 1.12 leaves 8%)."""
     monkeypatch.setattr(activity, "lognorm_bytes", lambda _a, n=None: GB if n is None else GB // 4)
     monkeypatch.setattr(activity, "lognorm_by_columns", lambda _a: csc)
-    f = 2.2 if csc else 1.05
+    f = 2.2 if csc else 1.12
     assert activity.scoring_bytes(None) == int(GB * f + activity.SCORING_EXTRA)
     assert activity.scoring_bytes(None, 10) == int(GB // 4 * f + activity.SCORING_EXTRA)
     monkeypatch.setattr(activity, "lognorm_bytes", lambda _a, n=None: 0)
