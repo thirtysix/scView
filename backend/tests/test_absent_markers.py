@@ -253,3 +253,26 @@ def test_a_rename_keeps_the_absent_record(monkeypatch):
     label_qualifiers.follow_rename(a, "ann")
     rec = json.loads(a.uns["ann_qualifiers"])
     assert rec["clusters"]["1"]["absent"]["genes"] == ["MS4A1"]
+
+
+def test_a_large_run_reads_the_genes_from_its_gene_store(monkeypatch):
+    """A large dataset's X is on disk by rows: the check asks the run's gene store for its few genes."""
+    monkeypatch.setattr(am, "ontology_on_disk", lambda: None)
+    a = _annotated()
+    X = a.X.tocsc()
+    asked = []
+
+    class _Backend:
+        def gene_columns(self, genes):
+            asked.append(list(genes))
+            return X[:, [list(a.var_names).index(g) for g in genes]]
+
+    a.X = None  # nothing to read in memory: only the gene store answers
+    a.raw = None
+    token = pipeline._LARGE.set(_Backend())
+    try:
+        found = pipeline._absent_markers(a, "leiden", "ann")
+    finally:
+        pipeline._LARGE.reset(token)
+    assert asked and set(asked[0]) <= set(a.var_names)
+    assert set(found) == {"1"} and found["1"]["genes"] == ["MS4A1"]
