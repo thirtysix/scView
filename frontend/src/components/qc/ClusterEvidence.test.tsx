@@ -56,6 +56,18 @@ describe("ClusterEvidenceList", () => {
     expect(await hoverTip(screen.getAllByText("Markers")[0]!)).toMatch(/beating 9 of 10/);
   });
 
+  it("names an absent-marker line and explains it on hover", async () => {
+    getClusterEvidence.mockResolvedValue({ ...REPORT, clusters: [
+      { group: "1", n_cells: 13449, label: null, decided: false, flags: [], lines: [
+        { kind: "absent", fired: true, text: "Labelled Plasma cells in 'ann_marker', but MS4A1 in 97% of its cells; plasma cells lack it (Nutt 2015, doi 10.1038/nri3795): its cells may be another type or a mixture." },
+      ] },
+    ] });
+    render(<ClusterEvidenceList datasetId="d1" column="leiden" />);
+    expect(await screen.findByText(/MS4A1 in 97% of its cells/)).toBeInTheDocument();
+    expect(details().map((d) => d.open)).toEqual([true]);
+    expect(await hoverTip(screen.getByText("Absent marker"))).toMatch(/plasma cells lose MS4A1/);
+  });
+
   it("keeps only the groups asked for, all open", async () => {
     render(<ClusterEvidenceList datasetId="d1" column="leiden" only={["7"]} />);
     expect(await screen.findByText(/best p 1e-2.1/)).toBeInTheDocument();

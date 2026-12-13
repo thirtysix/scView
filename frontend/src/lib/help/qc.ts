@@ -18,6 +18,8 @@ export const QC_HELP: Record<string, string> = {
     "What leads the cluster's marker list. Sex genes (XIST, Y genes) first: cells of one sex or donor split from their type. Mostly small RNAs, pseudogenes or unnamed genes: a technical cluster more likely than a cell type. A caution, not a label.",
   "evidence.cnv":
     "The share of the cluster's cells in CNV-high clusters of the saved copy-number result (Unified View > Copy number). Mostly CNV-high marks likely tumour cells: scView never labels such a cluster Low-quality cells. Inferred from expression, not a diagnosis.",
+  "evidence.absent":
+    "A gene the label's cell type lacks, by its textbook definition (plasma cells lose MS4A1, T cells have no CD19), is in at least half of the cluster's cells. The cluster may be another type, a mixture, or the label may rest on genes two types share. The genes and their sources are a small curated table.",
   "clusterqc.mito_cells":
     "Share of the cluster's cells with any mitochondrial read. In nuclei the median cell has none, so a median of 0% hides contamination; a cluster where far more nuclei carry mito reads has cytoplasm or whole cells in it. Hover a value for its mean share of reads.",
   "evidence.types":
