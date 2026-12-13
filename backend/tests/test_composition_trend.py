@@ -171,3 +171,38 @@ def test_route_and_co_pilot_line():
     lines, detail = comp.grounding_lines(_DM.a, obs)
     assert "linear trend over L1 < L2 < L3 < L4 < L5" in detail
     assert any("per step" in ln and "linear trend FDR" in ln for ln in lines)
+
+
+def test_a_mean_share_slope_against_the_trend_s_direction_is_said():
+    """Lead live check (v1.01): CD14 with Site + sex read points_per_step +0.74 beside t -0.52. The
+    points are the slope of the mean shares (one sample with many pulls it up); t is the trend on each
+    sample's log-odds. As with two conditions, the rows whose two directions differ are named."""
+    from tests.test_composition import _obs as obs_of
+
+    samples = ([f"low__d{i}" for i in range(1, 5)] + [f"mid__d{i}" for i in range(5, 9)]
+               + [f"high__d{i}" for i in range(9, 13)])
+    # rare: 2% in every low sample, 1.5% at mid, 0.5% in three high samples and 15% in one (mean 4.1%)
+    counts = [[20, 300, 680]] * 4 + [[15, 380, 605]] * 4 + [[5, 450, 545]] * 3 + [[150, 450, 400]]
+    r = composition_test(obs_of(samples, counts, ["rare", "up", "rest"]), "cond", "donor", "group",
+                         conditions=["low", "mid", "high"], trend="linear")
+    by = {g.group: g for g in r.groups}
+    rare = by["rare"]
+    assert rare.points_per_step > 0 and rare.stat < 0 and rare.ratio_per_step < 1 and rare.direction_differs
+    assert by["up"].points_per_step > 0 and by["up"].stat > 0 and not by["up"].direction_differs
+    note = next(n for n in r.notes if "opposite directions" in n)
+    assert note.startswith("For rare, points_per_step (the slope of the mean shares along the levels) and the "
+                           "test's t point in opposite directions.")
+    assert "log-odds scale, where" in note and note.endswith("read the direction from t and ratio_per_step.")
+    assert r.to_dict()["groups"][0]["direction_differs"] is True
+
+
+def test_people_with_samples_on_several_levels_are_worded_for_levels():
+    obs = _obs("unpaired")
+    n = obs["donor"].astype(str).str.extract(r"(\d+)$")[0].astype(int)
+    obs["person"] = pd.Categorical("p" + (n % 5).astype(str))
+    r = composition_test(obs, "level", "donor", "group", trend="linear", donor_key="person")
+    w = next(x for x in r.warnings if x.startswith("Samples are not independent"))
+    assert "The levels vary within 'person'" in w and "on more than one level" in w and "both sides" not in w
+    unordered = composition_test(obs, "level", "donor", "group", donor_key="person")
+    w = next(x for x in unordered.warnings if x.startswith("Samples are not independent"))
+    assert "The conditions vary within 'person'" in w and "on more than one condition" in w
