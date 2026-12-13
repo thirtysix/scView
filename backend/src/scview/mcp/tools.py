@@ -729,17 +729,21 @@ async def sex_check(
     """Each sample's sex from its expression (XIST vs Y-chromosome genes): female / male /
     mixed / ambiguous / undetermined with the evidence, against any sex metadata column, and the
     warnings: mismatches (possible swaps), mixed samples, and sex confounded with a condition
-    (then XIST and Y genes top any comparison between them)."""
-    d = await _get(f"{_ds(dataset_id)}/qc/sex", column=column)
-    out = {"dataset_id": dataset_id,
-           **pick(d, "column", "reason", "species", "metadata_column", "female_genes", "male_genes",
-                  "female_genes_missing", "male_genes_missing",
-                  "source", "summary", "warnings", "notes"),
-           "samples": table(d.get("groups") or [], ["name", "n_cells", "call", "confidence", "metadata",
-                                                    "mismatch", "frac_female", "frac_male", "evidence"],
-                            clamp(limit)),
-           "confounding": [pick(c, "condition", "kind", "levels") for c in d.get("confounding") or []]}
-    return dumps(out, _max_chars(limit))
+    (then XIST and Y genes top any comparison between them). A job past 20 s (job_status)."""
+
+    async def reply() -> str:
+        d = await _get(f"{_ds(dataset_id)}/qc/sex", column=column)
+        out = {"dataset_id": dataset_id,
+               **pick(d, "column", "reason", "species", "metadata_column", "female_genes", "male_genes",
+                      "female_genes_missing", "male_genes_missing",
+                      "source", "summary", "warnings", "notes"),
+               "samples": table(d.get("groups") or [], ["name", "n_cells", "call", "confidence", "metadata",
+                                                        "mismatch", "frac_female", "frac_male", "evidence"],
+                                clamp(limit)),
+               "confounding": [pick(c, "condition", "kind", "levels") for c in d.get("confounding") or []]}
+        return dumps(out, _max_chars(limit))
+
+    return await jobs.quick_or_job("sex_check", dataset_id, reply, _max_chars(limit), body={"column": column})
 
 
 @tool(READ)
@@ -1685,118 +1689,131 @@ async def differential_expression(
     notable = dropped genes detected in one side far more than the other, each with its reason)
     and numeric_readings (each text value of a numeric covariate and the number used).
     genes=[...] reports named genes whatever their result, or why untested. Across conditions
-    prefer method='pseudobulk'."""
-    asked = list(genes or [])  # `genes` is the route's rows below
-    if group_a is not None or group_b is not None:
-        if not (column and group_a and group_b):
-            raise ToolError("Between groups needs column, group_a and group_b.")
-        body: dict[str, Any] = {"split_by": column, "group_a": group_a, "group_b": group_b,
-                                "within_column": within_column, "within_value": within_value,
-                                "replicate_key": replicate_key, "method": method, "pb_method": pb_method}
-        if min_pct is not None:
-            body["min_pct"] = min_pct
-        if layer:
+    prefer method='pseudobulk'. A job past 20 s (job_status) with the same answer as its result."""
+
+    async def reply() -> str:
+        nonlocal filter, genes
+        asked = list(genes or [])  # `genes` is the route's rows below
+        if group_a is not None or group_b is not None:
+            if not (column and group_a and group_b):
+                raise ToolError("Between groups needs column, group_a and group_b.")
+            body: dict[str, Any] = {"split_by": column, "group_a": group_a, "group_b": group_b,
+                                    "within_column": within_column, "within_value": within_value,
+                                    "replicate_key": replicate_key, "method": method, "pb_method": pb_method}
+            if min_pct is not None:
+                body["min_pct"] = min_pct
+            if layer:
+                if method == "pseudobulk":
+                    raise ToolError("Proteins are tested cell-level (wilcoxon, t-test, logreg); per donor: "
+                                    "per_donor_expression(layer='protein').")
+                body["layer"] = layer
+            if asked and method == "pseudobulk":
+                body["genes"] = asked
+            if covariates or donor_key or numeric_covariates:
+                if method != "pseudobulk":
+                    raise ToolError("covariates, numeric_covariates and donor_key are for method='pseudobulk'.")
+                body.update({"covariates": covariates, "donor_key": donor_key,
+                             "numeric_covariates": numeric_covariates})
+            r = await _post(f"{_ds(dataset_id)}/de/compare", body)
+        else:
             if method == "pseudobulk":
-                raise ToolError("Proteins are tested cell-level (wilcoxon, t-test, logreg); per donor: "
-                                "per_donor_expression(layer='protein').")
-            body["layer"] = layer
-        if asked and method == "pseudobulk":
-            body["genes"] = asked
-        if covariates or donor_key or numeric_covariates:
-            if method != "pseudobulk":
-                raise ToolError("covariates, numeric_covariates and donor_key are for method='pseudobulk'.")
-            body.update({"covariates": covariates, "donor_key": donor_key,
-                         "numeric_covariates": numeric_covariates})
-        r = await _post(f"{_ds(dataset_id)}/de/compare", body)
-    else:
-        if method == "pseudobulk":
-            raise ToolError("Pseudobulk compares two groups: give column, group_a and group_b.")
-        if filter is None:
-            if not (column and group):
-                raise ToolError("Give column + group_a + group_b, column + group, or a filter.")
-            filter = CellFilter(op="and", items=[{"kind": "category", "column": column, "values": [group]}])
-        idx = await _indices(dataset_id, filter)
-        body = {"indices": idx.tolist(), "label": group or "selection", "method": method}
-        if min_pct is not None:
-            body["min_pct"] = min_pct
-        if layer:
-            body["layer"] = layer
-        r = await _post(f"{_ds(dataset_id)}/de", body)
-    genes = r.get("genes") or []
-    has_p = any(g.get("pval_adj") is not None for g in genes)
+                raise ToolError("Pseudobulk compares two groups: give column, group_a and group_b.")
+            if filter is None:
+                if not (column and group):
+                    raise ToolError("Give column + group_a + group_b, column + group, or a filter.")
+                filter = CellFilter(op="and", items=[{"kind": "category", "column": column, "values": [group]}])
+            idx = await _indices(dataset_id, filter)
+            body = {"indices": idx.tolist(), "label": group or "selection", "method": method}
+            if min_pct is not None:
+                body["min_pct"] = min_pct
+            if layer:
+                body["layer"] = layer
+            r = await _post(f"{_ds(dataset_id)}/de", body)
+        genes = r.get("genes") or []
+        has_p = any(g.get("pval_adj") is not None for g in genes)
 
-    def sig(g: dict[str, Any]) -> bool:
-        lfc = g.get("logfoldchange") or 0.0
-        p = g.get("pval_adj")
-        return abs(lfc) >= lfc_min and (p is not None and p <= padj_max if has_p else True)
+        def sig(g: dict[str, Any]) -> bool:
+            lfc = g.get("logfoldchange") or 0.0
+            p = g.get("pval_adj")
+            return abs(lfc) >= lfc_min and (p is not None and p <= padj_max if has_p else True)
 
-    def key(g: dict[str, Any]) -> tuple:
-        p = g.get("pval_adj")
-        return (p if p is not None else 1.0, -abs(g.get("logfoldchange") or 0.0))
+        def key(g: dict[str, Any]) -> tuple:
+            p = g.get("pval_adj")
+            return (p if p is not None else 1.0, -abs(g.get("logfoldchange") or 0.0))
 
-    up = sorted((g for g in genes if (g.get("logfoldchange") or 0) > 0 and sig(g)), key=key)
-    down = sorted((g for g in genes if (g.get("logfoldchange") or 0) < 0 and sig(g)), key=key)
-    if not has_p:  # logistic regression: no p values; rank by coefficient
-        up = sorted(up, key=lambda g: -(g.get("stat") or 0))
-        down = sorted(down, key=lambda g: g.get("stat") or 0)
-    n = clamp(limit)
-    cols = ["gene", "logfoldchange", "pval_adj", "pval"] if has_p else ["gene", "logfoldchange", "stat"]
-    out: dict[str, Any] = {
-        "dataset_id": dataset_id, "result_id": r.get("result_id"), "label": r.get("label"),
-        "method": r.get("method"), "n_a": r.get("n_selected"), "n_b": r.get("n_rest"),
-        **pick(r, "replicate_key", "n_donors_a", "n_donors_b", "n_donors_column", "n_samples_a", "n_samples_b",
-               "design", "pb_method", "counts_source", "min_pct", "n_genes_skipped", "covariates", "layer"),
-        "n_genes_tested": r.get("n_genes_tested") or len(genes),
-        "rule": f"padj <= {padj_max} and |log2FC| >= {lfc_min}" if has_p else f"|coef| ranked, |log2FC| >= {lfc_min}",
-        "n_up": len(up), "n_down": len(down), "columns": cols,
-        "up": [[num(g.get(c)) for c in cols] for g in up[:n]],
-        "down": [[num(g.get(c)) for c in cols] for g in down[:n]],
-        "warnings": _de_warnings(r),
-    }
-    if not out.get("covariates"):
-        out.pop("covariates", None)
-    if r.get("numeric_readings"):  # how each numeric covariate's text was read
-        out["numeric_readings"] = {
-            name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
-                   "columns": ["value", "number", "n_samples"],
-                   "rows": [[x["value"], num(x["number"]), x["n_samples"]] for x in nr.get("rows") or []]}
-            for name, nr in r["numeric_readings"].items()}
-    if r.get("fold_change_note"):
-        out["fold_change_note"] = r["fold_change_note"]
-    sig_note = (r.get("significance") or {}).get("note")
-    if sig_note and not up and not down:
-        out["none_significant"] = sig_note
-    if (out["method"] != "pseudobulk" and not r.get("underreplicated")
-            and (r.get("n_donors_a") or 0) >= 2 and (r.get("n_donors_b") or 0) >= 2):
-        # The UI's caption says the same: a cell-level test treats cells as independent.
-        out["warnings"].append(
-            f"cell-level test across donors ({r.get('n_donors_a')} vs {r.get('n_donors_b')}): cells are "
-            "treated as independent, so p values are optimistic when the sides also differ by donor; "
-            "confirm with method='pseudobulk' or per_donor_expression")
-    if any(g.get("pval") == 0 for g in up[:n] + down[:n]):
-        out["note"] = P0_NOTE
-    comp = r.get("composition") or {}
-    if comp.get("groups") and comp.get("warn"):
-        out["composition_shift"] = [pick(g, "group", "share_a", "share_b", "diff_points", "p")
-                                    for g in comp["groups"][:5] if g.get("flagged")]
-    if r.get("gene_filter"):  # pseudobulk: what each filter left out, and the on/off genes among them by name
-        f = dict(r["gene_filter"])
-        if f.get("notable"):
-            f["notable"] = [pick(g, "gene", "reason") for g in f["notable"]]
-        out["gene_filter"] = f
-    if not asked:
-        return dumps(out, _max_chars(limit))
-    # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each
-    # carrying 42 samples' counts): their per-sample counts are summarised when they do not fit.
-    rows_ = r.get("asked_genes") or _asked_rows(asked, r)
-    if len(json.dumps(compact.rounded(rows_), default=str)) > ASKED_CHARS:
-        rows_ = [_counts_summary(g) for g in rows_]
-        out["asked_genes_note"] = (
-            "Each asked gene's per-sample counts are summarised per side (samples, nonzero, median, "
-            "min, max) to fit; per_donor_expression(genes=[...]) gives each sample's values.")
-    head = json.loads(dumps(out, _max_chars(limit)))
-    head["asked_genes"] = compact.rounded(rows_)
-    return json.dumps(head, separators=(",", ":"), default=str)
+        up = sorted((g for g in genes if (g.get("logfoldchange") or 0) > 0 and sig(g)), key=key)
+        down = sorted((g for g in genes if (g.get("logfoldchange") or 0) < 0 and sig(g)), key=key)
+        if not has_p:  # logistic regression: no p values; rank by coefficient
+            up = sorted(up, key=lambda g: -(g.get("stat") or 0))
+            down = sorted(down, key=lambda g: g.get("stat") or 0)
+        n = clamp(limit)
+        cols = ["gene", "logfoldchange", "pval_adj", "pval"] if has_p else ["gene", "logfoldchange", "stat"]
+        out: dict[str, Any] = {
+            "dataset_id": dataset_id, "result_id": r.get("result_id"), "label": r.get("label"),
+            "method": r.get("method"), "n_a": r.get("n_selected"), "n_b": r.get("n_rest"),
+            **pick(r, "replicate_key", "n_donors_a", "n_donors_b", "n_donors_column", "n_samples_a", "n_samples_b",
+                   "design", "pb_method", "counts_source", "min_pct", "n_genes_skipped", "covariates", "layer"),
+            "n_genes_tested": r.get("n_genes_tested") or len(genes),
+            "rule": f"padj <= {padj_max} and |log2FC| >= {lfc_min}" if has_p else f"|coef| ranked, |log2FC| >= {lfc_min}",
+            "n_up": len(up), "n_down": len(down), "columns": cols,
+            "up": [[num(g.get(c)) for c in cols] for g in up[:n]],
+            "down": [[num(g.get(c)) for c in cols] for g in down[:n]],
+            "warnings": _de_warnings(r),
+        }
+        if not out.get("covariates"):
+            out.pop("covariates", None)
+        if r.get("numeric_readings"):  # how each numeric covariate's text was read
+            out["numeric_readings"] = {
+                name: {"unit": nr.get("unit"), "n_values": nr.get("n_values"),
+                       "columns": ["value", "number", "n_samples"],
+                       "rows": [[x["value"], num(x["number"]), x["n_samples"]] for x in nr.get("rows") or []]}
+                for name, nr in r["numeric_readings"].items()}
+        if r.get("fold_change_note"):
+            out["fold_change_note"] = r["fold_change_note"]
+        sig_note = (r.get("significance") or {}).get("note")
+        if sig_note and not up and not down:
+            out["none_significant"] = sig_note
+        if (out["method"] != "pseudobulk" and not r.get("underreplicated")
+                and (r.get("n_donors_a") or 0) >= 2 and (r.get("n_donors_b") or 0) >= 2):
+            # The UI's caption says the same: a cell-level test treats cells as independent.
+            out["warnings"].append(
+                f"cell-level test across donors ({r.get('n_donors_a')} vs {r.get('n_donors_b')}): cells are "
+                "treated as independent, so p values are optimistic when the sides also differ by donor; "
+                "confirm with method='pseudobulk' or per_donor_expression")
+        if any(g.get("pval") == 0 for g in up[:n] + down[:n]):
+            out["note"] = P0_NOTE
+        comp = r.get("composition") or {}
+        if comp.get("groups") and comp.get("warn"):
+            out["composition_shift"] = [pick(g, "group", "share_a", "share_b", "diff_points", "p")
+                                        for g in comp["groups"][:5] if g.get("flagged")]
+        if r.get("gene_filter"):  # pseudobulk: what each filter left out, and the on/off genes among them by name
+            f = dict(r["gene_filter"])
+            if f.get("notable"):
+                f["notable"] = [pick(g, "gene", "reason") for g in f["notable"]]
+            out["gene_filter"] = f
+        if not asked:
+            return dumps(out, _max_chars(limit))
+        # The asked genes come back whole, never cut with the tables (QA-10: 5 of 10 shown, each
+        # carrying 42 samples' counts): their per-sample counts are summarised when they do not fit.
+        rows_ = r.get("asked_genes") or _asked_rows(asked, r)
+        if len(json.dumps(compact.rounded(rows_), default=str)) > ASKED_CHARS:
+            rows_ = [_counts_summary(g) for g in rows_]
+            out["asked_genes_note"] = (
+                "Each asked gene's per-sample counts are summarised per side (samples, nonzero, median, "
+                "min, max) to fit; per_donor_expression(genes=[...]) gives each sample's values.")
+        head = json.loads(dumps(out, _max_chars(limit)))
+        head["asked_genes"] = compact.rounded(rows_)
+        return json.dumps(head, separators=(",", ":"), default=str)
+
+    # Pseudobulk on an atlas, or a cell-level test of a large group, can pass 20 s (QA round 13:
+    # 27-34 s): a job then, which goes on if the call is cut off.
+    call = {"column": column, "group_a": group_a, "group_b": group_b, "within_column": within_column,
+            "within_value": within_value, "group": group, "method": method, "pb_method": pb_method,
+            "replicate_key": replicate_key, "covariates": covariates, "donor_key": donor_key,
+            "numeric_covariates": numeric_covariates, "layer": layer, "min_pct": min_pct, "genes": genes,
+            "filter": filter.model_dump() if filter is not None else None}
+    return await jobs.quick_or_job("differential_expression", dataset_id, reply,
+                                   10**9 if genes else _max_chars(limit), body=call, exclusive=False)
 
 
 ASKED_CHARS = 6000  # asked genes' rows with every sample's counts up to this size; summarised above it

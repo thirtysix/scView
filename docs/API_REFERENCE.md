@@ -898,7 +898,7 @@ from memory (`POST /datasets/{id}/close`; it stays in the library). Regulation a
 answers within 20 s or with a `job_id` for `job_status` (the work goes on if the call is cut off;
 `job_status` without a `job_id` lists the jobs):
 `score_gene_set`, `set_labels`, `rename_category`, `combine_columns`, `remove_saved_score`,
-`import_labels`, `paga`, `pseudotime` and the tools above; label edits of one dataset run in the
+`import_labels`, `differential_expression`, `sex_check`, `paga`, `pseudotime` and the tools above; label edits of one dataset run in the
 order asked. 93 tools in all.
 
 ---

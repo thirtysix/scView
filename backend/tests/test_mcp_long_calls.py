@@ -232,3 +232,23 @@ async def test_a_cut_scoring_request_ends_its_hold_with_the_work_and_settles_its
     settled.clear()
     r = await client.post(f"{API}/datasets/{did}/genesets/score", json={**body, "save": False})
     assert r.status_code == 200 and settled == [(did, False)]
+
+
+async def test_differential_expression_and_sex_check_past_the_wait_are_jobs_with_the_same_answer(
+        client, dataset_manager, monkeypatch):
+    """Pseudobulk DE (34 s) and the sex check (35 s) passed 20 s on the atlas (v1.01 check)."""
+    did = _register(dataset_manager, "ljobs")
+    de = {"dataset_id": did, "column": "stim", "group_a": "STIM", "group_b": "CTRL", "genes": ["G0", "nope"]}
+    sex = {"dataset_id": did, "column": "donor_id"}
+    quick = [await _call("differential_expression", de), await _call("sex_check", sex)]
+    assert "job_id" not in quick[0] and quick[0]["result_id"] and len(quick[0]["asked_genes"]) == 2
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
+    for (tool, args), before in zip((("differential_expression", de), ("sex_check", sex)), quick):
+        r = await _call(tool, args)
+        assert r["status"] == "running" and r["kind"] == tool
+        done = (await _finish(r["job_id"]))["result"]
+        if tool == "differential_expression":  # a new result id, the same genes
+            assert done["result_id"] != before["result_id"]
+            assert done["asked_genes"] == before["asked_genes"] and done["n_up"] == before["n_up"]
+        else:
+            assert done == before
