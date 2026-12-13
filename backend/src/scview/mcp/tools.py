@@ -2915,11 +2915,19 @@ async def _dotplot_within(dataset_id: str, genes: list[str], groupby: str, layer
 
 @tool(READ)
 async def job_status(
-    job_id: Annotated[str, Field(description="From the tool that started the job.")],
+    job_id: Annotated[str, Field(description="From the tool that started the job. Empty: list the jobs (latest "
+                                             "first), e.g. when a call was cut off before its job id came back.")] = "",
     wait_seconds: Annotated[float, Field(ge=0, le=50, description="Wait up to this long for it to finish.")] = 20,
+    dataset_id: Annotated[str, Field(description="With no job_id: only this dataset's jobs.")] = "",
 ) -> str:
     """A job's state: running (with its latest progress line), or complete with its result,
-    error, or cancelled. Waits up to wait_seconds (max 50) for it to finish first."""
+    error, or cancelled. Waits up to wait_seconds (max 50) for it to finish first. Without a
+    job_id: the jobs this server holds (kind, dataset, status, seconds), latest first."""
+    if not job_id.strip():
+        listed = [j for j in reversed(list(jobs._jobs.values())) if not dataset_id or j.dataset_id == dataset_id]
+        return dumps({"n_jobs": len(listed), "jobs": [
+            {k: v for k, v in j.summary().items() if k not in ("result", "error")} | {"failed": bool(j.error)}
+            for j in listed[:20]], "note": "job_status(job_id) gives one job's result."})
     job = jobs.get(job_id)
     if job is None:
         raise ToolError(f"No job '{job_id}' (jobs are kept in memory and lost when scView restarts).")

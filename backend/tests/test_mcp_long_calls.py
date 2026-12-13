@@ -135,7 +135,10 @@ async def test_a_job_goes_on_when_the_call_that_started_it_is_cancelled(client, 
     with pytest.raises(asyncio.CancelledError):
         await task
     gate.set()
-    job = next(j for j in list(jobs._jobs.values()) if j.kind == "set_labels" and j.dataset_id == did)
+    # the call was cut before its job id came back: job_status lists the dataset's jobs
+    listed = await _call("job_status", {"dataset_id": did})
+    assert [(j["kind"], j["status"]) for j in listed["jobs"]] == [("set_labels", "running")]
+    job = jobs.get(listed["jobs"][0]["job_id"])
     await asyncio.wait_for(job.done.wait(), 30)
     assert job.status == "complete" and job.result["n_labelled"] == 120
     counts = dict((await _call("describe_column", {"dataset_id": did, "column": "gone"}))["counts"])

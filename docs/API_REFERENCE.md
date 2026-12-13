@@ -895,7 +895,8 @@ from memory (`POST /datasets/{id}/close`; it stays in the library). Regulation a
 `tf_pathway_activity_de` (`POST /activity/{network}/de`), `cytokine_response` (`POST
 /cytokines/activity`), `tf_motif_candidates` (`/tf-motifs/status`, `prepare`, `run`), `cluster_qc`
 (`GET /cluster-qc`) and `sample_pseudobulk_qc` (`GET /qc/pseudobulk`). Work that can take long
-answers within 20 s or with a `job_id` for `job_status` (the work goes on if the call is cut off):
+answers within 20 s or with a `job_id` for `job_status` (the work goes on if the call is cut off;
+`job_status` without a `job_id` lists the jobs):
 `score_gene_set`, `set_labels`, `rename_category`, `combine_columns`, `remove_saved_score`,
 `import_labels`, `paga`, `pseudotime` and the tools above; label edits of one dataset run in the
 order asked. 93 tools in all.
