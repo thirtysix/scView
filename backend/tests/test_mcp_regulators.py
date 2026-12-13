@@ -106,7 +106,9 @@ async def test_cytokine_response_matches_the_route(client, dataset_manager, sign
 async def test_tf_motif_candidates_status_prepare_hint_run_and_last(client, dataset_manager, test_settings,
                                                                     monkeypatch):
     tt._species_human(monkeypatch)
-    did = tt._register(dataset_manager, tt._dataset(), "mtf")
+    a = tt._dataset()
+    a.obs["half"] = np.where(np.arange(a.n_obs) % 2, "odd", "even")  # no markers stored for it
+    did = tt._register(dataset_manager, a, "mtf")
     st = await _call("tf_motif_candidates", {"dataset_id": did})
     assert st["table_built"] is False and st["assembly"] == "hg38" and "prepare=True" in st["note"]
     assert "prepare=True" in await _call("tf_motif_candidates", {"dataset_id": did, "column": "cluster"},
@@ -118,6 +120,7 @@ async def test_tf_motif_candidates_status_prepare_hint_run_and_last(client, data
     assert {m["motif"]: m for m in a["top"]}["TFA"]["tf_expressed"]["gene"] == "TFA"
     rest = (await client.get(f"{API}/datasets/{did}/tf-motifs")).json()
     assert r["result_id"] == rest["result_id"] and r["table_built"] is True
+    assert "get_markers" in await _call("tf_motif_candidates", {"dataset_id": did, "column": "half"}, error=True)
     last = await _call("tf_motif_candidates", {"dataset_id": did})
     assert last["last_run"]["result_id"] == rest["result_id"]
 

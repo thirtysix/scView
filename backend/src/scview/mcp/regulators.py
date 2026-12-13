@@ -327,7 +327,13 @@ async def tf_motif_candidates(
     async def reply() -> dict[str, Any]:
         if not ds.get("prepared"):
             await _prepare(ds["species"], ds["assembly"])
-        d = await _post(f"{_ds(dataset_id)}/tf-motifs/run", body)
+        try:
+            d = await _post(f"{_ds(dataset_id)}/tf-motifs/run", body)
+        except ToolError as e:
+            if "No marker genes" in str(e):  # the route names the UI's tab
+                raise ToolError(f"{e} Here: get_markers(dataset_id, column={column!r}) computes them, then call "
+                                "this again (the motif table stays built).") from None
+            raise
         return {**state, "table_built": True, **_motif_reply(d, dataset_id, n, per_group)}
 
     return await jobs.quick_or_job("tf_motif_candidates", dataset_id, reply, _max_chars(limit), body=body,
