@@ -60,18 +60,42 @@ _TopN = Field(default=de_methods.TOP_N, ge=5, le=de_methods.MAX_TOP_N)
 ProteinLayer = Literal["protein", "protein_counts"]
 
 
-class DERequest(BaseModel):
-    indices: list[int]  # cell indices forming the "selection" group
+class _Selection(BaseModel):
+    """The selected cells: ``indices``, or ``n_cells`` + ``bitmask`` (base64, cell i at bit i % 8
+    of byte i // 8: ``selection_facts.decode_cells``), as ``POST /labels`` takes them. A list of
+    indices over ~65,000 cells passed the 512 KB JSON cap (v1.01 atlas check: a 121,283-cell
+    group refused); its bitmask over 647,366 cells is 108 KB."""
+
+    indices: list[int] | None = None  # cell indices forming the "selection" group
+    n_cells: int | None = None
+    bitmask: str | None = None
+
+    @model_validator(mode="after")
+    def _one_selection(self):
+        if (self.indices is None) == (self.bitmask is None):
+            raise ValueError("Give the cells as indices, or as n_cells and bitmask (one of them).")
+        return self
+
+    def cells(self, n_obs: int) -> list[int]:
+        """The selected cells' indices; 400 when the bitmask was made on another dataset."""
+        if self.indices is not None:
+            return self.indices
+        try:
+            return selection_facts.decode_cells({"n_cells": self.n_cells, "bitmask": self.bitmask}, n_obs).tolist()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+class DERequest(_Selection):
     label: str = "selection"  # display label for the selection group
     min_pct: float = _MinPct
     method: CellMethod = "wilcoxon"
     layer: ProteinLayer | None = None
 
 
-class DEMethodsRequest(BaseModel):
+class DEMethodsRequest(_Selection):
     """Selection vs rest under every cell-level test (``/de/methods``)."""
 
-    indices: list[int]
     label: str = "selection"
     min_pct: float = _MinPct
     top_n: int = _TopN
@@ -866,7 +890,7 @@ async def differential_expression(
     large_mode.check(adaptor, "Differential expression", _DE_WHY)
 
     adata = adaptor.adata
-    mask = _selection_mask(adata, body.indices)
+    mask = _selection_mask(adata, body.cells(int(adata.n_obs)))
     n_sel = int(mask.sum())
 
     def _run() -> tuple[_CellTest, dict | None]:
@@ -904,7 +928,7 @@ async def differential_expression_methods(
         raise HTTPException(status_code=404, detail="Dataset not found.")
     large_mode.check(adaptor, "Differential expression", _DE_WHY)
     adata = adaptor.adata
-    mask = _selection_mask(adata, body.indices)
+    mask = _selection_mask(adata, body.cells(int(adata.n_obs)))
     n_sel = int(mask.sum())
 
     def _run() -> dict:

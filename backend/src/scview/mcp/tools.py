@@ -122,6 +122,19 @@ async def _indices(dataset_id: str, flt: CellFilter) -> np.ndarray:
     return np.flatnonzero(bits[: r["n_cells"]])
 
 
+async def _selection(dataset_id: str, flt: CellFilter) -> dict[str, Any]:
+    """The cells matching a filter as a route takes a selection (``/de``, ``/labels``): their
+    indices, or ``n_cells`` + the packed bitmask when that is shorter (a list of 100k+ indices
+    passes the 512 KB JSON body cap). ``n_matching`` alongside, for the caller's checks."""
+    r = await _post(f"{_ds(dataset_id)}/cells/filter", {"filter": flt.model_dump(), "mask": True})
+    bits = np.unpackbits(np.frombuffer(base64.b64decode(r["mask"]), dtype=np.uint8), bitorder="little")
+    idx = np.flatnonzero(bits[: r["n_cells"]])
+    list_chars = int((np.floor(np.log10(np.maximum(idx, 1))) + 2).sum())  # each index's digits and a comma
+    if list_chars <= len(r["mask"]):
+        return {"indices": idx.tolist(), "n_matching": len(idx)}
+    return {"n_cells": int(r["n_cells"]), "bitmask": r["mask"], "n_matching": len(idx)}
+
+
 # --- data ----------------------------------------------------------------------------------
 
 _LIST_KEYS = ("id", "name", "status", "n_cells", "n_genes", "source", "format", "file_format",
@@ -1752,8 +1765,9 @@ async def differential_expression(
                 if not (column and group):
                     raise ToolError("Give column + group_a + group_b, column + group, or a filter.")
                 filter = CellFilter(op="and", items=[{"kind": "category", "column": column, "values": [group]}])
-            idx = await _indices(dataset_id, filter)
-            body = {"indices": idx.tolist(), "label": group or "selection", "method": method}
+            cells = await _selection(dataset_id, filter)
+            cells.pop("n_matching")
+            body = {**cells, "label": group or "selection", "method": method}
             if min_pct is not None:
                 body["min_pct"] = min_pct
             if layer:
