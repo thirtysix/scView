@@ -107,10 +107,20 @@ async def reopen_backed(dm, dataset_id: str, adaptor):
 
     The edit is saved whatever happens here: a reopen that does not fit now is logged and
     left to the next request that opens the dataset (``get_or_load_dataset``), never raised.
-    Returns the new adaptor, or None then. Call it inside the ``dataset_edit``."""
+    Returns the new adaptor, or None then. Call it inside the ``dataset_edit``.
+
+    An edit saved into the backed object's own file (``obs_writes.save_edit`` in place, the
+    adaptor still serving that object: ``saved_backed_in_place``) opens nothing: the adaptor's
+    tables are the saved ones, so it stays (QA round 13: each reopen of the 647k-cell atlas left
+    the server answering nobody for about half a minute)."""
     from scview.core import obs_writes, request_pins
     from scview.core.dataset_manager import DatasetMemoryError
 
+    if (adaptor is not None and getattr(adaptor, "saved_backed_in_place", False) and _backed(adaptor)
+            and dm.get_dataset(dataset_id) is adaptor):
+        adaptor.saved_backed_in_place = False
+        dm.saved_in_place(dataset_id, adaptor, adaptor.h5ad_path)
+        return adaptor
     request_pins.give_back_after()  # the old adaptor is freed only once the request has ended
     dm.evict(dataset_id)
     if adaptor is not None:

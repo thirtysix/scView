@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import os
+import time
 import traceback
 import weakref
 
 from scview.core.uns_keys import markers_key
+
+logger = logging.getLogger(__name__)
 
 # One set per event loop: an asyncio.Lock belongs to the loop it was first
 # contended on (one loop in the server; a fresh one per test).
@@ -233,6 +237,13 @@ def save_edit(adaptor, adata, output_path: str, uns_before: dict[str, int] | Non
     in-place save cannot tell what went, and the entry stayed in the file (a merged
     category's old marker table came back after a restart).
 
+    Any other dataset whose derived file is the file it was opened from (every save after the
+    first) is saved INTO that file (``_save_in_place``): obs, var and the entries named, behind
+    large mode's rollback journal, X neither read nor copied. A backed dataset saved so keeps its
+    open adaptor (``adaptor.saved_backed_in_place``: ``working_copy.reopen_backed`` then opens
+    nothing). The first save, an older file, or a file other requests are still reading is
+    copied as before (``write_derived``).
+
     Ends by giving the save's freed memory back (gc + malloc_trim): glibc keeps it per
     worker thread, and QA round 12 found 57 label saves on a backed 709k-cell atlas
     holding 8 GB of 16 that a trim returned (each save frees ~0.7 GB it had used)."""
@@ -257,8 +268,118 @@ def _save_edit(adaptor, adata, output_path, uns_before, obsm_keys, obsp_keys, va
         adaptor.write_in_place(obs=True, uns_keys=changed, uns_removed=removed,
                                obsm_keys=list(obsm_keys or ()), obsp_keys=list(obsp_keys or ()), var=var)
         return
+    if hasattr(adaptor, "saved_backed_in_place"):
+        adaptor.saved_backed_in_place = False
+    if _save_in_place(adaptor, adata, output_path, uns_before, obsm_keys, obsp_keys, var,
+                      source_unchanged, uns_removed):
+        return
     write_derived(adata, output_path, adaptor.h5ad_path, uns_before, obsm_keys, obsp_keys, var=var,
                   source_unchanged=source_unchanged)
+
+
+# A save written into the derived file in place (``_save_in_place``) waits this many quarter
+# seconds for the file's lock (a header read open elsewhere) before it copies the file instead.
+IN_PLACE_LOCK_TRIES = 8
+
+
+def _in_place_file(adaptor, adata, output_path: str, uns_before) -> str | None:
+    """Why this save cannot be written into the derived file in place, or None when it can:
+    the edited object is the adaptor's own (``editable``), opened from ``output_path`` itself
+    (not a first save beside another file), an anndata >= 0.8 file, with no large unread uns
+    entries the copy would leave out (``uns_left_out``), and ``uns_before`` says what changed."""
+    if uns_before is None:
+        return "no snapshot of uns"
+    if not hasattr(adaptor, "closed_for_write") or adata is not getattr(adaptor, "adata", None):
+        return "not the dataset's own object"
+    source = getattr(adaptor, "h5ad_path", None)
+    try:
+        if not (source and os.path.exists(output_path) and os.path.samefile(source, output_path)):
+            return "first save beside another file"
+    except OSError:
+        return "first save beside another file"
+    if not _current_h5ad(output_path):
+        return "a file from anndata < 0.8"
+    from scview.core import uns_left_out
+
+    if uns_left_out.dropped(output_path, adata):
+        return "large unread uns entries to leave out"
+    return None
+
+
+def _open_elsewhere(path: str) -> bool:
+    """Whether an HDF5 handle of ``path`` is open in this process (a header read, a dataset's
+    retired backed object still read by a request): HDF5 shares one cache between the handles
+    of a file, which an in-place write would leave stale under them."""
+    import h5py
+
+    try:
+        ids = h5py.h5f.get_obj_ids(h5py.h5f.OBJ_ALL, h5py.h5f.OBJ_FILE)
+    except Exception:  # noqa: BLE001 - not known: as if open, the copy is always safe
+        return True
+    for fid in ids:
+        try:
+            name = fid.name
+            name = name.decode() if isinstance(name, bytes) else str(name)
+            if os.path.exists(name) and os.path.samefile(name, path):
+                return True
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+    return False
+
+
+def _save_in_place(adaptor, adata, output_path, uns_before, obsm_keys, obsp_keys, var,
+                   source_unchanged, uns_removed) -> bool:
+    """Write the edit into the derived file the dataset was opened from (``large_mode.write_file``:
+    only the obs columns that changed, the uns / obsm / obsp entries named, each where the one it
+    replaces was, behind a rollback journal; compacted once it has grown a fifth). QA round 13:
+    each label edit on the 647k-cell atlas copied the whole 7.1 GB file (55-110 s) and opened the
+    dataset again. False when it cannot (``_in_place_file``), when other requests are still
+    reading the backed file after ``IN_PLACE_WAIT_SECONDS`` or another handle has it open:
+    nothing was written then, and the caller copies the file as before."""
+    why = _in_place_file(adaptor, adata, output_path, uns_before)
+    if why is not None:
+        logger.info("Saving %s by a copy: %s", output_path, why)
+        return False
+    import h5py
+
+    from scview.core import h5_names, large_mode, uns_history
+
+    backed = bool(getattr(adata, "isbacked", False))
+    start = time.monotonic()
+    with adaptor.closed_for_write() as closed:
+        if not closed:
+            logger.info("Saving %s by a copy: other requests are reading it", output_path)
+            return False
+        if _open_elsewhere(output_path):
+            logger.info("Saving %s by a copy: the file is open elsewhere in this process", output_path)
+            return False
+        with h5py.File(output_path, "r") as f:
+            in_file = {g: set(h5_names.names(f[g])) if g in f else set() for g in ("uns", "obsm")}
+        # As ``write_derived``: what changed since the snapshot, and with ``source_unchanged`` what the
+        # dataset gained in memory since it was read (a backed dataset's markers, never saved before).
+        fresh_uns = [k for k, v in adata.uns.items()
+                     if uns_before.get(k) != id(v) or (source_unchanged and k not in in_file["uns"])]
+        gone = list(dict.fromkeys(k for k in (*uns_before, *uns_removed) if k not in adata.uns))
+        obsm = list(obsm_keys or ())
+        if source_unchanged:
+            obsm += [k for k in adata.obsm if k not in in_file["obsm"]]
+        uns_history.before_save(output_path, adata)
+        for frame in (adata.obs, adata.var):  # as write_derived: anndata refuses the name
+            if frame.index.name is not None and frame.index.name in frame.columns:
+                frame.index.name = None
+        try:
+            large_mode.write_file(adata, output_path, obs=True, uns_keys=fresh_uns, uns_removed=gone,
+                                  obsm_keys=list(dict.fromkeys(obsm)),
+                                  obsp_keys=list(dict.fromkeys(obsp_keys or ())), var=var,
+                                  tries=IN_PLACE_LOCK_TRIES)
+        except large_mode.FileBusy:
+            logger.info("Saving %s by a copy: another handle holds the file's lock", output_path)
+            return False
+    if backed:
+        adaptor.saved_backed_in_place = True
+    logger.info("Saved %s in place (%d uns entries, %.2f s)", output_path, len(fresh_uns) + len(gone),
+                time.monotonic() - start)
+    return True
 
 
 def uns_snapshot(adata) -> dict[str, int]:
