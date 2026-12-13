@@ -535,7 +535,8 @@ def hold(dm, dataset_id: str, need: int, what: str):
 
 @asynccontextmanager
 async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ...] | list[str] = (),
-                  wait: float = 0, read_in: int = 0, instead: str = "", alternative: str = ""):
+                  wait: float = 0, read_in: int = 0, instead: str = "", alternative: str = "",
+                  kind: str | None = None):
     """Hold room for a read of ``need`` bytes (0: nothing to read, nothing is checked) until
     the block and the threads it started with ``held.run`` have ended, however they end.
     ``DatasetManager.reserve`` first: other open datasets closed, least recently used (never
@@ -546,10 +547,22 @@ async def reading(dm, dataset_id: str, need: int, what: str, also: tuple[str, ..
     (``DatasetManager.reserve``'s ``read_wait``), queued behind them instead of refused.
     ``read_in``: the bytes of ``need`` that read a backed dataset in, and ``instead``, what does
     the work without that: both said in the refusal (``DatasetMemoryError.explained``);
-    ``alternative``, a clause after the memory advice's "or", whatever the read."""
+    ``alternative``, a clause after the memory advice's "or", whatever the read. ``kind``: the
+    work is listed in ``GET /datasets/{id}/activity`` (``activity_registry``) until the hold ends,
+    so also while its threads finish after the request is gone."""
     held = HeldRead()
     ids = (dataset_id, *also)
     release = unpin = _pin(dm, ids)
+    if kind is not None:
+        from scview.core import activity_registry
+
+        leave = activity_registry.enter(dataset_id, kind)
+
+        def unpin_and_leave(_unpin=unpin) -> None:
+            _unpin()
+            leave()
+
+        release = unpin = unpin_and_leave
     if need > 0:
         try:
             guard = dm.hold_read(ids, 0)  # not dropped to make the room
