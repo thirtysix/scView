@@ -755,7 +755,8 @@ class TrendDEResult:
     (gene, log2 change per level step, p, adjusted p) of the linear term. ``bend`` (when the
     quadratic term was tested) maps a gene to (bend in log2, statistic, p, adjusted p): the
     bend is how far the quadratic part puts the middle of the range above the line joining
-    the end levels (``trend.bend_unit``; positive = a peak, negative = a dip), the statistic
+    the end levels (``trend.bend_unit``; positive = a peak or a rise that levels off, negative =
+    a dip), the statistic
     has its sign (R's .Q t, or signed sqrt F, times -1) and the FDR is over the bend tests
     alone."""
 

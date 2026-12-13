@@ -15,7 +15,8 @@ Effects are given per level step: the slope of the least-squares line through th
 means on the test's scale, ``coefficient / ||scores - mean||`` (the linear column is
 ``(scores - mean) / ||scores - mean||``). With scores given, per unit of score. A bend
 (the quadratic column) is given as the height of the middle of the range over the straight
-line joining the end levels (``bend_unit``): positive for a peak, negative for a dip.
+line joining the end levels (``bend_unit``): positive for a peak, negative for a dip (a rise or
+fall that levels off bends too: the middle then sits off the end line as well).
 """
 
 from __future__ import annotations
