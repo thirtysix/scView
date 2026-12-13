@@ -65,6 +65,10 @@ sample, sent together), an .h5ad with spliced and unspliced layers, or STARsolo'
   curl -F "files=@sample1.loom" -F "files=@sample2.loom" BASE/api/v1/datasets/<id>/velocity/attach
 An .h5ad uploaded with spliced and unspliced layers has them attached at upload. Then get_velocity.
 
+A per-cell label table (barcode + label columns; .csv/.tsv, gzipped too) of any size for import_labels:
+  curl -F "file=@labels.tsv.gz" BASE/api/v1/datasets/<id>/labels/upload-table   -> {"table_id": ...}
+then import_labels(dataset_id, column, table_id=..., dry_run=True), and again without dry_run. Kept 24 h.
+
 Or drag the files onto the UI's Data tab. Then list_datasets.
 """
 
@@ -74,7 +78,7 @@ async def upload_instructions() -> str:
     """How to add files from your own machine: the MCP server runs inside scView's container and
     cannot read your disk, so local files go up over the REST API (curl recipes for one file, a
     multi-file or folder upload with its side files, a side file or RNA velocity counts for an existing
-    dataset),
+    dataset, a label table for import_labels),
     or through the UI's Data tab. import_server_path reads files already on the server."""
     s = api.settings()
     text = UPLOAD_RECIPE
@@ -278,7 +282,7 @@ async def import_labels(
         "joint embedding's combined label column made."))],
     labels: Annotated[dict[str, str | None] | None, Field(description=(
         "Cell name (barcode, as in the dataset's obs names) -> label. For a few thousand cells; "
-        "a bigger table goes as path or through the REST upload (see the tool's description)."))] = None,
+        "a bigger table goes up once as a file and is named by table_id (see the tool's description)."))] = None,
     values: Annotated[list[str | None] | None, Field(description=(
         "One label per cell in the dataset's order (match by order): refused unless the count "
         "equals the dataset's cells."))] = None,
@@ -286,15 +290,19 @@ async def import_labels(
         "CSV or TSV text with a header row: a barcode column and a label column."))] = None,
     path: Annotated[str | None, Field(max_length=4096, description=(
         "Or a CSV/TSV (.gz too) ON THE SERVER under MCP_IMPORT_DIRS, as import_server_path reads."))] = None,
+    table_id: Annotated[str | None, Field(max_length=64, description=(
+        "Or a table uploaded to the server beforehand (curl -F file=@labels.tsv.gz "
+        ".../api/v1/datasets/<id>/labels/upload-table returns it; kept 24 h): the way for an atlas-sized "
+        "table, uploaded once, then dry-run and imported by id."))] = None,
     barcode_column: Annotated[str | None, Field(description=(
-        "table/path: the column of cell names (default: the first column)."))] = None,
+        "table/path/table_id: the column of cell names (default: the first column)."))] = None,
     label_column: Annotated[str | None, Field(description=(
-        "table/path: the column of labels (default: the one other column)."))] = None,
+        "table/path/table_id: the column of labels (default: the one other column)."))] = None,
     match: Annotated[Literal["name", "order"], Field(description=(
-        "table/path: by cell name (default), or by order: row i labels cell i, refused unless the "
+        "table/path/table_id: by cell name (default), or by order: row i labels cell i, refused unless the "
         "row count equals the cell count."))] = "name",
     sample_column: Annotated[str | None, Field(description=(
-        "table/path by order: the table's sample column, checked row by row against the dataset's "
+        "table/path/table_id by order: the table's sample column, checked row by row against the dataset's "
         "column with those values (refused, naming the samples, when they do not line up). Default: "
         "any other column of the table whose values are a dataset column."))] = None,
     new_column: Annotated[bool, Field(description=(
@@ -312,28 +320,60 @@ async def import_labels(
     count (n_changed: cells whose label changes); refused when under min_match of the rows match (a
     barcode format that differs) or, by order, when the counts differ or the table's sample column
     does not line up with the dataset's sample by sample. Recorded; a table read from a file replays from that file.
-    A big table on your machine: curl -F file=@labels.csv -F column=NAME [-F label_column=...]
-    http://127.0.0.1:8080/api/v1/datasets/<id>/labels/import-file (same fields as form fields)."""
-    given = [k for k, v in (("labels", labels), ("values", values), ("table", table), ("path", path))
-             if v is not None]
+    A big table on your machine (an atlas's 647,366 rows are far over a tool call's 512 KB): upload it
+    once, curl -F file=@labels.tsv.gz http://127.0.0.1:8080/api/v1/datasets/<id>/labels/upload-table
+    (answers table_id, its columns and row count), then import_labels(table_id=..., dry_run=True) and
+    again without dry_run. A job past 20 s (job_status), as set_labels."""
+    given = [k for k, v in (("labels", labels), ("values", values), ("table", table), ("path", path),
+                            ("table_id", table_id)) if v is not None]
     if len(given) != 1:
-        raise ToolError("Give one of labels, values, table or path.")
+        raise ToolError("Give one of labels, values, table, path or table_id.")
     body: dict[str, Any] = {"column": column, "new_column": new_column, "strip_suffix": strip_suffix,
                             "min_match": min_match, "dry_run": dry_run}
     if labels is not None:
         body["labels"] = labels
     elif values is not None:
         body["values"] = values
-    else:
-        text, name = (await asyncio.to_thread(_read_label_file, path)) if path else (table, None)
-        body.update(table=text, filename=name, barcode_column=barcode_column, label_column=label_column,
-                    match=match, sample_column=sample_column)
-    r = await _post(f"/datasets/{dataset_id}/labels/import", body)
-    out = {"dataset_id": dataset_id, **r}
-    if not dry_run:
-        out["next"] = (f"crosstab the new column against a known one to check it; set_labels edits it; "
-                       f"colour by '{r.get('column')}' in the UI")
-    return dumps(out)
+    if path is not None:  # refused at once when the server allows no such path
+        await asyncio.to_thread(_allowed_roots)
+    elif table_id is not None:
+        await asyncio.to_thread(_table_by_id, table_id, False)  # an unknown id: refused at once
+
+    async def reply() -> str:
+        if labels is None and values is None:
+            if path:
+                text, name = await asyncio.to_thread(_read_label_file, path)
+            elif table_id:
+                text, name = await asyncio.to_thread(_table_by_id, table_id)
+            else:
+                text, name = table, None
+            body.update(table=text, filename=name, barcode_column=barcode_column, label_column=label_column,
+                        match=match, sample_column=sample_column)
+        r = await _post(f"/datasets/{dataset_id}/labels/import", body)
+        out = {"dataset_id": dataset_id, **r}
+        if not dry_run:
+            out["next"] = (f"crosstab the new column against a known one to check it; set_labels edits it; "
+                           f"colour by '{r.get('column')}' in the UI")
+        return dumps(out)
+
+    key = {"column": column, "source": given[0], "path": path, "table_id": table_id, "dry_run": dry_run,
+           "match": match, "new_column": new_column}
+    return await jobs.quick_or_job("import_labels", dataset_id, reply, body=key, edit=not dry_run,
+                                   exclusive=False)
+
+
+def _table_by_id(table_id: str, read: bool = True) -> tuple[str, str] | None:
+    """(text, file name) of a table uploaded with /labels/upload-table; ``read`` False: only
+    that it is there."""
+    from scview.core import label_tables
+
+    try:
+        if not read:
+            label_tables.path_of(api.settings().DATA_DIR, table_id)
+            return None
+        return label_tables.read(api.settings().DATA_DIR, table_id)
+    except label_tables.TableNotFound as e:
+        raise ToolError(str(e)) from None
 
 
 # --- how a dataset's matrices are stored ---------------------------------------------------------

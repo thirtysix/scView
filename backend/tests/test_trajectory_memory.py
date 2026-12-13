@@ -417,14 +417,13 @@ async def test_a_failed_computation_gives_its_reservation_back(client, dataset_m
 
 
 async def test_a_long_pseudotime_or_paga_call_answers_with_a_job(client, dataset_manager, monkeypatch):
-    from scview.mcp import trajectory as mt
     from tests.test_hvg_sensitivity import _register as register
 
     did = register(dataset_manager, _graphed(), "mjob")
     root = {"dataset_id": did, "root_column": "stage", "root_value": "early"}
     quick = await _call("pseudotime", root)  # within the wait: the reply itself, as before
     assert quick["root_named_column"] == "scview_dpt_early" and "job_id" not in quick
-    monkeypatch.setattr(mt, "WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
     reached, gate = threading.Event(), threading.Event()
     real = tr.compute_dpt
 
@@ -455,5 +454,5 @@ async def test_a_long_pseudotime_or_paga_call_answers_with_a_job(client, dataset
     # an error is the job's error past the wait, the tool's error within it
     bad = await _call("pseudotime", {**root, "root_value": "nope"})
     assert (await _finish(bad["job_id"]))["status"] == "error"
-    monkeypatch.setattr(mt, "WAIT_SECONDS", 20.0)
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 20.0)
     assert "No cells have stage = 'nope'" in await _call("pseudotime", {**root, "root_value": "nope"}, error=True)

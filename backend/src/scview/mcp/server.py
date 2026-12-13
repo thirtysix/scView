@@ -30,30 +30,30 @@ from pydantic import ConfigDict, model_validator
 from starlette.types import Receive, Scope, Send
 
 from scview.mcp import (  # noqa: F401 - these register their tools
-    api, bulk, checks, files, modalities, params, spatial, tools, trajectory,
+    api, bulk, checks, files, modalities, params, regulators, spatial, tools, trajectory,
 )
 
 INSTRUCTIONS = """\
 scView: single-cell RNA-seq analysis running locally; these tools call the same routes as its browser UI.
-- Start: list_datasets, get_dataset (columns, steps, storage: in memory/backed/large mode), assess_dataset; close_dataset
-  drops one from memory (stays in the library). preflight before a big run. Long work is a job (run_pipeline, annotate_celltypist,
-  milo, import_public_dataset, cnv, joint_embedding; others wait 20 s first): job_status(job_id, wait_seconds=50); cancel_job.
+- Start: list_datasets, get_dataset (columns, steps, storage), assess_dataset, preflight; close_dataset frees memory.
+  Jobs: run_pipeline, annotate_celltypist, milo, cnv, import_public_dataset, joint_embedding; the rest (label edits and
+  scoring too) answer in 20 s or give a job_id. job_status(job_id, wait_seconds=50); cancel_job. Jobs go on if a call is cut.
 - Conditions with donors: be donor-aware. differential_expression(method="pseudobulk") within a cell type,
   per_donor_expression, composition_test (donors as replicates), not cell-level p alone. Read the warnings.
 - Cell types: annotate_celltypist (celltypist_models: your tissue's), marker_db_check, annotation_crosscheck; set_labels
-  (a cluster's name, or donor AND day), rename_category (rename or merge), import_labels, subset_dataset. Cluster checks:
-  count_split_check, merge_check, variable_gene_check. Copy number: get_cnv, then cnv (reference_groups = normal cells).
+  (a cluster's name, or donor AND day), rename_category, import_labels (big table: upload, then table_id), subset_dataset.
+  Checks: cluster_qc, count_split_check, merge_check, variable_gene_check, sample_pseudobulk_qc, sex_check. Copy number:
+  get_cnv, then cnv. Regulation: tf_pathway_activity, tf_pathway_activity_de, cytokine_response, tf_motif_candidates.
   Bulk: deconvolution, deconvolution_check. coexpression. enrichment: a DE result_id (ORA or GSEA), genes or a group.
 - plot returns a PNG (embedding, violin, dotplot, ATAC coverage). Spatial: plot(embedding="spatial"), spatial_autocorr,
   spatial_domains, nhood_enrichment, cooccurrence, spatial_niches, spot_composition; joint_embedding pools slides.
 - Multiome (atac_status first): atac_fragment_qc, atac_lsi, wnn, atac_gene_activity, atac_differential, atac_links,
   atac_motif_enrichment, atac_chromvar. CRISPR: guide_assignment, mixscape. Hashing: hashing_demux, hashing_samples.
-  CITE-seq: differential_expression / per_donor_expression with layer="protein"; wnn(modality="protein").
-- Trajectory: paga(groupby), pseudotime(root_column + root_value, or root_cell; its warnings flag a wrong root), pseudotime_genes.
-  Velocity: velocity (a job; order/root check the direction), get_velocity, velocity_direction; plot(overlay=...).
-- The server cannot read your disk: upload a file (curl -F "file=@data.h5ad" http://127.0.0.1:8080/api/v1/datasets/upload);
-  upload_instructions has folder and side-file recipes; import_server_path reads server paths when allowed.
-- Results show in the browser UI too (http://127.0.0.1:3000). Tables come as the top rows with the total (limit <= 200).
+  CITE-seq: layer="protein" on differential_expression / per_donor_expression; wnn(modality="protein"). Trajectory:
+  paga(groupby), pseudotime(root_column + root_value, or root_cell; warnings flag a wrong root), pseudotime_genes; velocity
+  (a job; order/root check the direction), get_velocity, velocity_direction; plot(overlay=...). Results show in the UI too.
+- Upload a file (curl -F "file=@data.h5ad" http://127.0.0.1:8080/api/v1/datasets/upload): upload_instructions has the
+  folder, side-file and label-table recipes. Tables come as the top rows with the total (limit <= 200).
 """
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]", "backend"}  # backend: nginx in compose

@@ -24,7 +24,7 @@ from pydantic import Field
 
 from scview.mcp import jobs
 from scview.mcp.compact import DEFAULT_LIMIT, clamp, dumps, pick, table
-from scview.mcp.spatial import NEXT, WAIT_SECONDS, _body, _result, _started
+from scview.mcp.spatial import _body, _result, _started
 from scview.mcp.tools import (
     P0_NOTE,
     READ,
@@ -50,33 +50,9 @@ ATTACH = ("velocity counts are not attached: upload_instructions has the curl re
 
 # --- a call that may take minutes: answered at once when it is quick, else a job ----------------
 
-async def _no_cancel(job: jobs.Job) -> None:
-    job.cancel_requested = False  # it runs to its end and saves: never reported as cancelled
-    raise ToolError(f"A {job.kind} computation cannot be stopped once it has started: it ends by itself and "
-                    "saves its result. job_status(job_id) has it.")
-
-
 async def _quick_or_job(kind: str, dataset_id: str, body: dict[str, Any], reply, limit: int) -> str:
-    """Run ``reply()`` (the route call and what the tool adds to it) as a job. Ended within
-    WAIT_SECONDS: its reply as the tool gave it before it was a job, its error as the tool's
-    error. Still working: the job id, and ``job_status`` gives the same reply as ``result``."""
-    for j in jobs.running(kind):
-        if j.dataset_id == dataset_id:
-            raise ToolError(f"Job {j.id} ({kind}) is still running on this dataset; wait for it with job_status.")
-
-    async def run(job: jobs.Job, on_event) -> None:
-        await on_event("result", await reply())
-
-    job = jobs.new(kind, dataset_id, "", body, progress_line=_line, finish=_result, runner=run,
-                   cancel_route=_no_cancel, max_chars=_max_chars(limit))
-    await jobs.wait(job, WAIT_SECONDS)
-    if job.status == "complete":
-        return dumps(job.result, _max_chars(limit))
-    if job.status != "running":
-        raise ToolError(job.error or f"The {kind} computation ended without a result.")
-    return dumps({**job.summary(), "note": (f"Still computing after {WAIT_SECONDS:.0f} s (a large dataset): it goes on "
-                                            "and saves its result whether or not you wait."), "next": NEXT},
-                 _max_chars(limit))
+    """``jobs.quick_or_job``: one computation of a kind per dataset at a time; it saves its result."""
+    return await jobs.quick_or_job(kind, dataset_id, reply, _max_chars(limit), body=body, saves=True)
 
 
 # --- PAGA ----------------------------------------------------------------------------------------
