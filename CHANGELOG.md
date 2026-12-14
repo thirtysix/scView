@@ -6,6 +6,20 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- CellTypist annotation cautions when many cells come from tissues the model was not trained on: the check
+  reads each cell's tissue (obs `tissue`), not only the dataset's list, and speaks at 20% or more of the cells
+  with a known tissue (at least 50 cells). A brain model on lung cancer with brain metastases passed the old
+  dataset-level check and named lung epithelium endothelial at median confidence 0.86; the new caution says 85%
+  of the cells (8,198 of 9,634) are from other tissues. Skipped when you give the tissue or the model is an
+  immune one. The CellTypist summary also returns the counts (`cells_outside_model_tissue`).
+
+### Fixed
+- The CellTypist memory estimate counts the model genes the dataset has, the copy of the counts CellTypist
+  works on, and its own clustering when the data has none. It assumed 6,000 genes and no copy, which put it
+  about 30% high on Kang. Measured against the new estimate: within 3% on Kang (13,836 to 41,508 cells) and a
+  lung cancer dataset.
+
 ## [1.2.0] - 2026-12-13
 
 ### Added
