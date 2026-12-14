@@ -125,6 +125,54 @@ def tissue_caution(model: Iterable[str] | None, dataset: Iterable[str] | None, s
             "tissue, or use the AI or marker-score method.")
 
 
+OUTSIDE_SHARE = 0.2  # cells of a known tissue the model was not trained on: caution from this share
+OUTSIDE_MIN_CELLS = 50
+_OBS_TISSUE = re.compile(r"^obs '([^']+)'")
+
+
+def cells_outside(adata, entry: dict) -> dict | None:
+    """Of the cells whose obs tissue names a known organ, those from organs the model was not
+    trained on: {column, n_known, n_outside, share, tissues: [[value, n], ...] largest first}.
+    None when the tissue was given as a hint or not read from obs, the model names no organ or
+    only ones found in every tissue (immune, vessels, stroma), or no cell's tissue is known.
+    Read from obs on request, so it follows a later subset of the cells."""
+    from scview.core.marker_tissues import EVERYWHERE, organs
+
+    m = {_SAME_ORGAN.get(o, o) for o in entry.get("model_organs") or ()}
+    found = _OBS_TISSUE.match(str(entry.get("dataset_tissue_from") or ""))
+    column = entry.get("dataset_tissue_column") or (found.group(1) if found else None)
+    if not m or m <= EVERYWHERE or not column or column not in adata.obs.columns:
+        return None
+    counts = adata.obs[column].astype(object).dropna().astype(str).value_counts()
+    n_known, outside = 0, []
+    for value, n in counts.items():
+        d = {_SAME_ORGAN.get(o, o) for o in organs(value)}
+        if not d:
+            continue  # "axilla", "pleural effusion": no organ known, counted neither way
+        n_known += int(n)
+        if not d & m:
+            outside.append([str(value), int(n)])
+    if not n_known:
+        return None
+    n_out = sum(n for _, n in outside)
+    return {"column": column, "n_known": n_known, "n_outside": n_out,
+            "share": round(n_out / n_known, 4), "tissues": outside}
+
+
+def outside_caution(model: Iterable[str] | None, out: dict | None) -> str:
+    """A sentence when ``OUTSIDE_SHARE`` or more of the cells of a known tissue (and at least
+    ``OUTSIDE_MIN_CELLS``) come from tissues the model was not trained on; "" otherwise."""
+    if not out or out["n_outside"] < OUTSIDE_MIN_CELLS or out["share"] < OUTSIDE_SHARE:
+        return ""
+    shown = ", ".join(f"{v} {n:,}" for v, n in out["tissues"][:4])
+    more = f" and {len(out['tissues']) - 4} more" if len(out["tissues"]) > 4 else ""
+    return (f"{out['share'] * 100:.0f}% of the cells with a known tissue ({out['n_outside']:,} of "
+            f"{out['n_known']:,}, obs '{out['column']}': {shown}{more}) come from tissues the model "
+            f"was not trained on ({', '.join(sorted(model or ()))}): cell types the model does not "
+            "know get the nearest one it has, often at high confidence. Trust the labels of those "
+            "cells only after a check, or use a model of their tissue, or the AI or marker-score method.")
+
+
 def disease_caution(adata, column: str, entry: dict) -> str:
     """A sentence when a model trained on healthy (or non-tumour) tissue labelled a disease dataset
     or one with CNV-high cells; "" otherwise. With a copy-number result, the CNV-high cells that got
@@ -272,8 +320,11 @@ def summarize(adata, column: str) -> dict | None:
     finite = conf[np.isfinite(conf)]
     overall = float(np.median(finite)) if finite.size else None
     cautions: list[str] = []
+    whole = tissue_caution(entry.get("model_organs"), entry.get("dataset_organs"),
+                           entry.get("dataset_tissue_from", ""))
+    outside = cells_outside(adata, entry)
     for text in (
-        tissue_caution(entry.get("model_organs"), entry.get("dataset_organs"), entry.get("dataset_tissue_from", "")),
+        whole or outside_caution(entry.get("model_organs"), outside),
         species_warning(entry.get("model_species", ""), entry.get("dataset_species", "")),
         overlap_caution(entry.get("gene_overlap"), entry.get("n_shared_genes"),
                         entry.get("n_model_genes")),
@@ -297,6 +348,7 @@ def summarize(adata, column: str) -> dict | None:
         "dataset_species": entry.get("dataset_species"),
         "model_organs": entry.get("model_organs"),
         "dataset_organs": entry.get("dataset_organs"),
+        "cells_outside_model_tissue": outside,
         "gene_overlap": entry.get("gene_overlap"),
         "n_model_genes": entry.get("n_model_genes"),
         "n_shared_genes": entry.get("n_shared_genes"),

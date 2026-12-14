@@ -273,3 +273,71 @@ def test_step_cautions_an_immune_model_on_a_kidney_dataset(monkeypatch):
                                                     annotation_groupby="cluster", annotation_tissue="PBMC",
                                                     annotation_overwrite=True))
     assert not any("immune cell types" in c for c in fit.summarize(a, "ct")["cautions"])
+
+
+def _tissues(a: ad.AnnData, spec: dict[str, int]) -> None:
+    a.obs["tissue"] = pd.Categorical([t for t, n in spec.items() for _ in range(n)])
+
+
+def test_cells_outside_counts_cells_of_tissues_the_model_was_not_trained_on():
+    """Pilot round 3 (v1.03): a brain model on lung cancer with brain metastases passed the
+    dataset-level check (brain is one of its tissues) and named lung epithelium endothelial."""
+    a = ad.AnnData(X=np.zeros((100, 1), dtype="float32"))
+    _tissues(a, {"lung": 60, "brain": 15, "liver": 10, "axilla": 15})
+    entry = {"model_organs": ["nervous"], "dataset_tissue_from": "obs 'tissue' (axilla, brain, liver, lung)"}
+    out = fit.cells_outside(a, entry)
+    assert out == {"column": "tissue", "n_known": 85, "n_outside": 70, "share": round(70 / 85, 4),
+                   "tissues": [["lung", 60], ["liver", 10]]}  # axilla names no organ: neither way
+    text = fit.outside_caution(["nervous"], out)
+    assert text.startswith("82% of the cells with a known tissue (70 of 85") and "lung 60" in text
+    # the column recorded at run time wins over the sentence
+    assert fit.cells_outside(a, {"model_organs": ["nervous"], "dataset_tissue_column": "tissue"}) == out
+
+
+@pytest.mark.parametrize("entry", [
+    {"model_organs": ["immune"], "dataset_tissue_from": "obs 'tissue' (lung)"},  # immune is everywhere
+    {"model_organs": [], "dataset_tissue_from": "obs 'tissue' (lung)"},
+    {"model_organs": ["nervous"], "dataset_tissue_from": "the tissue given ('brain')"},  # a hint
+    {"model_organs": ["nervous"], "dataset_tissue_from": "obs 'organ' (brain)"},  # no such column
+])
+def test_cells_outside_is_none_without_a_per_cell_tissue_or_a_tissue_model(entry):
+    a = ad.AnnData(X=np.zeros((20, 1), dtype="float32"))
+    _tissues(a, {"lung": 10, "brain": 10})
+    assert fit.cells_outside(a, entry) is None
+
+
+def test_outside_caution_needs_a_share_and_a_count():
+    out = {"column": "tissue", "n_known": 1000, "n_outside": 150, "share": 0.15, "tissues": [["liver", 150]]}
+    assert fit.outside_caution(["lung"], out) == ""  # under 20%
+    assert fit.outside_caution(["lung"], {**out, "n_known": 200, "n_outside": 40, "share": 0.2}) == ""  # < 50
+    assert "20% of the cells" in fit.outside_caution(["lung"], {**out, "n_outside": 200, "share": 0.2})
+    assert fit.outside_caution(["lung"], None) == ""
+
+
+def test_step_cautions_a_tissue_model_on_cells_mostly_of_other_tissues(monkeypatch):
+    from scview.core import pipeline as P
+
+    _fake_celltypist(monkeypatch, HUMAN, details="cell types of the adult human prefrontal cortex")
+    monkeypatch.setattr(P, "_markers_for_column", lambda adata, col: None)
+    a = _counts(HUMAN)
+    _tissues(a, {"brain": 4, "lung": 36})
+    a.obs["tissue"] = a.obs["tissue"].astype(str).astype("category")
+    params = P.PipelineParams(annotation_method="celltypist", annotation_target="ct", annotation_groupby="cluster",
+                              celltypist_model="Adult_Human_PrefrontalCortex.pkl")
+    ret = P._run_cell_type_annotation(a, params)
+    assert ret["dataset_tissue_column"] == "tissue" and "nervous" in ret["model_organs"]
+    s = fit.summarize(a, "ct")
+    assert s["cells_outside_model_tissue"]["n_outside"] == 36
+    # 36 cells: under OUTSIDE_MIN_CELLS, so no caution at this size
+    assert not any("come from tissues the model" in c for c in s["cautions"])
+    monkeypatch.setattr(fit, "OUTSIDE_MIN_CELLS", 10)
+    s = fit.summarize(a, "ct")
+    assert any("90% of the cells with a known tissue (36 of 40" in c for c in s["cautions"])
+    # the whole-dataset caution is not repeated beside it
+    assert not any("trained on nervous cells, and this dataset" in c for c in s["cautions"])
+    # the user's tissue hint: no per-cell check
+    P._run_cell_type_annotation(a, P.PipelineParams(annotation_method="celltypist", annotation_target="ct",
+                                                    annotation_groupby="cluster", annotation_tissue="brain",
+                                                    celltypist_model="Adult_Human_PrefrontalCortex.pkl",
+                                                    annotation_overwrite=True))
+    assert fit.summarize(a, "ct")["cells_outside_model_tissue"] is None
