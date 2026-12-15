@@ -6,6 +6,13 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- A run whose memory fit was within 0.5 GB of the switch to large mode could get a different answer from its
+  own preflight a moment earlier: memory freed by earlier work but not yet given back to the system moved
+  "used" by about 0.35 GB between the two readings. Near the switch both now give that memory back first and
+  read again, so they agree. Seen on 2 of 20 pilot datasets (CellTypist refused as "would convert to large
+  mode" right after the preflight said it fit).
+
 ## [1.3.0] - 2026-12-15
 
 ### Added

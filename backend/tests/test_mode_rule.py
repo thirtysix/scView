@@ -203,3 +203,61 @@ def test_an_old_layout_file_gets_the_doublet_plan_it_has_once_open(tmp_path):
     mem = preflight.doublet_plan(ad.read_h5ad(path), PipelineParams())
     assert disk is not None and disk.hvg is not None
     assert (disk.channels, disk.hvg, disk.costed) == (mem.channels, mem.hvg, mem.costed)
+
+
+def _swinging_budget(monkeypatch, limit: int, floor: int, held: int) -> list[int]:
+    """A budget whose "used" is ``floor + held`` until memory is given back
+    (``release_memory``), then ``floor`` until the next allocation (``held`` again after
+    each read that follows): freed memory glibc keeps. Returns the give-back count."""
+    state = {"held": held}
+    calls: list[int] = []
+
+    def read(*a, **k):
+        used = floor + state["held"]
+        state["held"] = held  # the moment's heap comes back with the next work
+        return memory_budget.MemoryBudget(limit, used, True, "container limit")
+
+    def release():
+        calls.append(1)
+        state["held"] = 0
+
+    monkeypatch.setattr(memory_budget, "read_budget", read)
+    monkeypatch.setattr(memory_budget, "release_memory", release)
+    return calls
+
+
+async def test_a_fit_at_the_switch_is_read_after_giving_memory_back(dataset_manager, monkeypatch):
+    """Pilot round 4 (8d7fad46, e6b9fd9a): the preflight said in memory by ~0.05 GB and the
+    run, 0.04 s later, found "used" 0.35 GB higher (freed heap glibc still held) and went to
+    large-dataset mode. Near the switch both now give memory back and read the floor, so
+    they agree however the raw reading swings between them."""
+    from scview.core.dataset_manager import LOAD_MARGIN, working_reserve
+
+    did = _register(dataset_manager)
+    await dataset_manager.get_or_load_dataset(did)
+    _cached(monkeypatch, 0)
+    limit, floor, held = 6 * GB, int(1.0 * GB), int(0.35 * GB)
+    # in memory at the floor by 0.1 GB; large-dataset mode with the held heap counted
+    need = int((limit - floor - working_reserve(limit) - 0.1 * GB) / LOAD_MARGIN)
+    monkeypatch.setattr(large_run, "in_memory_need", lambda *a: (need, need))
+    calls = _swinging_budget(monkeypatch, limit, floor, held)
+    pre, run = _both(dataset_manager, did, STEPS, "auto")
+    assert not pre["chunked"] and not run.chunked
+    assert pre["free_bytes"] == run.free_bytes == limit - floor
+    assert len(calls) == 2  # one give-back each
+
+    # Without the give-back the same readings flip it (the round-4 refusal).
+    assert large_run.mode_rule("auto", lambda: (need, need), used=floor + held, limit=limit).chunked
+
+
+async def test_a_fit_far_from_the_switch_gives_nothing_back(dataset_manager, monkeypatch):
+    """The give-back holds the GIL (0.25 s after a Kang run): only near the switch."""
+    did = _register(dataset_manager)
+    await dataset_manager.get_or_load_dataset(did)
+    _cached(monkeypatch, 0)
+    for need, chunked in ((int(0.5 * GB), False), (20 * GB, True)):
+        monkeypatch.setattr(large_run, "in_memory_need", lambda *a, n=need: (n, n))
+        calls = _swinging_budget(monkeypatch, 6 * GB, GB, int(0.35 * GB))
+        pre, run = _both(dataset_manager, did, STEPS, "auto")
+        assert pre["chunked"] is chunked and run.chunked is chunked
+        assert calls == []
