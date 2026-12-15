@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+
 ### Added
 - CellTypist annotation cautions when many cells come from tissues the model was not trained on: the check
   reads each cell's tissue (obs `tissue`), not only the dataset's list, and speaks at 20% or more of the cells
@@ -18,7 +20,9 @@ All notable changes to scView are documented here. The format is based on
 - The CellTypist memory estimate counts the model genes the dataset has, the copy of the counts CellTypist
   works on, and its own clustering when the data has none. It assumed 6,000 genes and no copy, which put it
   about 30% high on Kang. Measured against the new estimate: within 3% on Kang (13,836 to 41,508 cells) and a
-  lung cancer dataset.
+  lung cancer dataset; 0.92-1.09 of the measured rise on the pilot's large runs (75k to 159k cells). scView's
+  own clustering (`scview_leiden_r0.5`) now counts as a clustering in every estimate: the first version of this
+  fix missed it and sent 6 of 20 pilot datasets to large mode for CellTypist.
 
 ## [1.2.0] - 2026-12-13
 
