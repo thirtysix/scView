@@ -26,3 +26,23 @@ async def test_de_bend_through_mcp(client, dataset_manager):
     text = await _call("differential_expression", {"dataset_id": did, "column": "dose", "group_a": "low",
                                                    "group_b": "high", "trend": "linear+quadratic"}, error=True)
     assert "give `levels` too" in text
+
+
+async def test_gsea_by_bend_through_mcp(client, dataset_manager):
+    """enrichment(method="gsea", ranking="bend") on a trend that tested a bend (v1.04)."""
+    did = _register(dataset_manager, "gbd", _with_dose)
+    base = {"dataset_id": did, "column": "dose", "levels": ["low", "mid", "high"], "replicate_key": "sample",
+            "within_column": "cluster", "within_value": "A"}
+    plain = await _call("differential_expression", base)
+    bent = await _call("differential_expression", {**base, "trend": "linear+quadratic"})
+    gsea = {"dataset_id": did, "method": "gsea", "collections": ["h.all"], "min_size": 5}
+    r = await _call("enrichment", {**gsea, "de_result_id": bent["result_id"], "ranking": "bend"})
+    assert r["ranking"] == "bend" and "bend statistic" in r["rank_metric_label"]
+    assert "peak at the middle levels" in r["note"]
+    lin = await _call("enrichment", {**gsea, "de_result_id": bent["result_id"]})
+    assert lin["ranking"] == "linear" and "peak" not in lin["note"] and lin["result_id"] != r["result_id"]
+    text = await _call("enrichment", {**gsea, "de_result_id": plain["result_id"], "ranking": "bend"}, error=True)
+    assert "tested a bend" in text
+    text = await _call("enrichment", {"dataset_id": did, "de_result_id": bent["result_id"], "ranking": "bend"},
+                       error=True)
+    assert 'method="gsea"' in text
