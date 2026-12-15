@@ -237,20 +237,27 @@ def _check_rename(adaptor, column: str, old: str) -> None:
         raise HTTPException(status_code=404, detail=f"'{old}' is not a category of '{column}'.")
 
 
-def _rename_is_labels_only(adaptor, column: str, old: str, new: str) -> bool:
+def _rename_is_labels_only(adaptor, column: str, old: str, new: str,
+                           stored: label_qualifiers.Stored | None = None) -> bool:
     """Whether this rename changes obs and uns alone, so a dataset on disk need not be read
     in: a new name for one category. A merge of two categories works its markers out again,
-    and a column with label qualifiers works those out again: both read the matrix."""
+    and so does a column's label qualifiers unless their record can follow the new name
+    (``stored``: ``label_qualifiers.stored_for_rename``; v1.04, 30 s on a 66,833-cell
+    dataset on disk): both read the matrix. A large dataset's qualifiers are dropped, as before."""
     adata = adaptor.adata
     if column not in adata.obs.columns or adata.obs[column].dtype.name != "category":
         return False
     cats = list(adata.obs[column].cat.categories)
-    return old in cats and new not in cats and label_qualifiers.read(adata, column) is None
+    if old not in cats or new in cats:
+        return False
+    if label_qualifiers.read(adata, column) is None:
+        return True
+    return stored is not None and not getattr(adaptor, "is_large", False)
 
 
 MERGE_SAVE_EXTRA = 32 * preflight.MiB
 
-# What a merge (or a rename in a column with label qualifiers) can do instead when its read
+# What a merge (or a rename its label qualifiers cannot follow) can do instead when its read
 # does not fit: labels written alone read no matrix (QA round 12: a backed atlas was told only
 # to raise the memory limit to 28 GB). Said after ``more_memory_advice``'s "or".
 MERGE_ALTERNATIVE = ("label the cells in a user column instead, which reads no matrix (select them "
@@ -308,7 +315,9 @@ async def rename_obs_category(
         # Checked on the tables before anything is read in: a missing label is a 404, not a
         # merge that reads a backed dataset in first (QA round 11: 5.6 GB of 6 for a 404).
         _check_rename(adaptor, column, body.old)
-        light = _rename_is_labels_only(adaptor, column, body.old, new)
+        # the column's label qualifiers, from their record when the new name cannot change them
+        stored = await asyncio.to_thread(label_qualifiers.stored_for_rename, adaptor.adata, column, body.old, new)
+        light = _rename_is_labels_only(adaptor, column, body.old, new, stored)
         backed = await edit_room(dm, dataset_id, adaptor, labels_only=light, alternative=MERGE_ALTERNATIVE)
 
         def _run() -> None:
@@ -336,7 +345,8 @@ async def rename_obs_category(
             _follow_rename(adata, column, body.old, new, merge)
             category_order.follow_rename(adata, column, body.old, new, merge)
             cell_ontology.follow_rename(adata, column, body.old, new, merge)
-            label_qualifiers.follow_rename(adata, column, large=large_layout.is_large(adata))
+            label_qualifiers.follow_rename(adata, column, large=large_layout.is_large(adata),
+                                           stored=None if merge else stored)
             try:  # in History and the replay script (QA round 10: a merge was in neither)
                 provenance.record_step(adata, step="rename_category", tool="scView label rename",
                                        params={"column": column, "old": body.old, "new": new, "merge": merge})
