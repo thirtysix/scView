@@ -162,6 +162,9 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "the trend's quadratic term too: genes that peak or dip mid-way along the levels (an interferon response "
      "at moderate severity), Bend in log2 = how far the middle levels sit above the line joining the end "
      "levels, Bend FDR; the linear results do not change"),
+    ("Unified View > DE > Ordered (trend) > GSEA > Rank by", "bend GSEA, peak, dip",
+     "GSEA of a trend that tested a bend: trend ranks every gene by its rise or fall over the levels, bend "
+     "by its bend statistic (positive NES = the set's genes peak at the middle levels, negative = they dip)"),
     ("Unified View > Activity > TFs (CollecTRI)", "", "transcription factor activity"),
     ("Unified View > Activity > Pathways (PROGENy)", "", "pathway activity"),
     ("Unified View > Activity > Cytokine response", "CytoSig", "CytoSig cytokine response per group"),

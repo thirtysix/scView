@@ -119,3 +119,10 @@ async def test_linear_and_bend_are_two_stored_results(client, dataset_manager, p
     assert "ranked by bend" in entries[b["result_id"]]["label"]
     assert "ranked by bend" not in entries[a["result_id"]]["label"]
     assert entries[b["result_id"]]["params"]["ranking"] == "bend"
+
+
+def test_the_feature_guide_names_the_choice():
+    from scview.core import feature_guide
+
+    assert "Unified View > DE > Ordered (trend) > GSEA > Rank by" in feature_guide.full_guide()
+    assert "Rank by" not in feature_guide.compact_guide()  # its parent is in the full guide only
