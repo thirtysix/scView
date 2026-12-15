@@ -88,6 +88,7 @@ import logging
 import os
 import time
 import zlib
+import functools
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -179,8 +180,9 @@ class Header:
     large: bool = False
     # Variable genes (var["highly_variable"]), what PCA reads; None: no such column (every gene).
     n_hvg: int | None = None
-    # An obs clustering a reset to counts keeps (``CLUSTER_COLUMNS``): the ambient RNA
-    # step estimates rho on it instead of clustering the cells itself.
+    # An obs clustering a reset to counts keeps (``CLUSTER_COLUMNS``, or the column
+    # uns['scview_active_clustering'] names): the ambient RNA step estimates rho on it and
+    # CellTypist votes over it, instead of clustering the cells themselves.
     has_clusters: bool = False
     estimated: bool = False  # cells / genes estimated from a sample (text tables)
     guess: bool = False  # nothing in the file could be read (RDS): sizes are a guess
@@ -194,6 +196,9 @@ class Header:
     side_seconds: float = 0.0
     note: str = ""  # what the numbers rest on, when not read exactly
     seconds: float = 0.0
+    # The genes of the matrix CellTypist reads (counts layer, else .raw, else X) of an open
+    # dataset (``header_of``): its estimate counts the model genes the data has. Not in to_dict.
+    gene_names: Any = field(default=None, repr=False, compare=False)
 
     @property
     def x(self) -> Matrix | None:
@@ -203,7 +208,12 @@ class Header:
         return next((m for m in self.matrices if m.where == where), None)
 
     def to_dict(self) -> dict:
-        d = asdict(self)
+        names, self.gene_names = self.gene_names, None
+        try:
+            d = asdict(self)
+        finally:
+            self.gene_names = names
+        d.pop("gene_names", None)
         d["matrices"] = [m.to_dict() for m in self.matrices]
         return d
 
@@ -271,6 +281,23 @@ def _n_columns(node) -> int:
     return 1 if isinstance(order, (str, bytes)) else len(order)
 
 
+def _h5_active_clustering(f, obs) -> bool:
+    """``uns['scview_active_clustering']`` names a column of ``obs``: scView's own clustering
+    (``scview_leiden_r0.5``), which the ambient step and CellTypist use first
+    (``cluster_qc.default_grouping``, ``pipeline._resolve_annotation_groupby``)."""
+    import h5py
+
+    from scview.core import h5_names
+
+    uns = f.get("uns")
+    d = uns.get("scview_active_clustering") if isinstance(uns, h5py.Group) else None
+    if not isinstance(d, h5py.Dataset) or d.shape != ():
+        return False
+    v = d[()]
+    name = v.decode() if isinstance(v, bytes) else str(v)
+    return bool(name) and h5_names.has(obs, name)
+
+
 def _read_h5ad(path: Path) -> Header:
     import h5py
 
@@ -280,7 +307,8 @@ def _read_h5ad(path: Path) -> Header:
     with h5py.File(path, "r") as f:
         obs = f.get("obs")
         h.obs_columns = _n_columns(obs)
-        h.has_clusters = isinstance(obs, h5py.Group) and any(c in obs for c in CLUSTER_COLUMNS)
+        h.has_clusters = isinstance(obs, h5py.Group) and (
+            any(c in obs for c in CLUSTER_COLUMNS) or _h5_active_clustering(f, obs))
         h.var_columns = _n_columns(f.get("var"))
         # var is a group of columns, or in older files one compound dataset (Kang's).
         var = f.get("var")
@@ -914,10 +942,14 @@ def header_from_adata(adata) -> Header:
         h.varm_bytes += _array_bytes(v)
     h.obs_columns = adata.obs.shape[1]
     h.var_columns = adata.var.shape[1]
-    h.has_clusters = any(c in adata.obs.columns for c in CLUSTER_COLUMNS)
+    active = adata.uns.get("scview_active_clustering")
+    h.has_clusters = (isinstance(active, str) and active in adata.obs.columns) or any(
+        c in adata.obs.columns for c in CLUSTER_COLUMNS)
     if "highly_variable" in adata.var.columns:
         h.n_hvg = int(np.count_nonzero(adata.var["highly_variable"].to_numpy()))
     h.unit = _unit_of(adata)
+    h.gene_names = (adata.var_names if "counts" in adata.layers or adata.raw is None
+                    else adata.raw.var_names)
     return h
 
 
@@ -1251,6 +1283,7 @@ class _State:
     clusters: bool = False  # a clustering the ambient RNA step can estimate rho on
     bbknn_graph: bool = False  # batch correction made the graph (BBKNN): neighbours keep it
     unit: str = "cell"  # the header's: "bin" slows Leiden (leiden_seconds)
+    gene_names: Any = None  # the header's (open datasets only): CellTypist's shared genes
 
     @classmethod
     def from_header(cls, h: Header) -> "_State":
@@ -1262,7 +1295,7 @@ class _State:
                    h.obsm_bytes + h.obsp_bytes + h.varm_bytes + h.uns_bytes + _frames_bytes(h)
                    + (h.n_cells or 0) * LOAD_PER_CELL + LOAD_FIXED,
                    processed=bool(h.obsm) or h.matrix("raw/X") is not None, n_hvg=h.n_hvg,
-                   clusters=h.has_clusters, unit=h.unit)
+                   clusters=h.has_clusters, unit=h.unit, gene_names=h.gene_names)
 
     def matrices(self) -> list[Matrix]:
         return [mm for mm in [self.x, self.raw, *self.layers.values()] if mm is not None]
@@ -1345,12 +1378,12 @@ def _step_reset(s: _State, params) -> tuple[int, _State, float]:
     if counts is not None:
         x = _like(counts, "X", s.n, s.m)
         return counts.nbytes, _State(s.n, s.m, x, layers, None, s.other // 2, s.held,
-                                     s.processed, clusters=s.clusters, unit=s.unit), 0.05 + counts.nbytes * 1.5e-9
+                                     s.processed, clusters=s.clusters, unit=s.unit, gene_names=s.gene_names), 0.05 + counts.nbytes * 1.5e-9
     if s.raw is not None:  # a new object: the adaptor keeps the old one
         x = _like(s.raw, "X", s.n, s.raw.n_genes)
         return s.raw.nbytes, _State(s.n, s.raw.n_genes, x, {}, None, s.other // 2,
                                     s.held + s.resident(), s.processed,
-                                    clusters=s.clusters, unit=s.unit), 0.05 + s.raw.nbytes * 1.5e-9
+                                    clusters=s.clusters, unit=s.unit, gene_names=s.gene_names), 0.05 + s.raw.nbytes * 1.5e-9
     return 0, s, 0.1
 
 
@@ -1622,7 +1655,7 @@ def _step_filter(s: _State, params) -> tuple[int, _State, float]:
     mask = 0 if x1 is None else (x1.nnz if x1.sparse else n2 * s.m)
     transient = max(cells_peak, max(genes_peak, mask) - cells_freed)
     new = _State(n2, m2, x2, layers2, raw1, s.other, s.held, s.processed, n_hvg=s.n_hvg,
-                 clusters=s.clusters, unit=s.unit)
+                 clusters=s.clusters, unit=s.unit, gene_names=s.gene_names)
     return max(0, transient), new, 0.2 + FILTER_SECONDS_PER_BYTE * sum(mm.nbytes for mm in old)
 
 
@@ -1829,7 +1862,10 @@ def _step_clustering(s: _State, params) -> tuple[int, _State, float]:
         secs = LEIDEN_SMALL[-1][0] + LEIDEN_SMALL[-1][1] * s.n
     else:
         secs = leiden_seconds(s.n, leiden_iterations(params), s.unit)
-    return 60 * MiB + s.n * 9000, s, secs
+    from dataclasses import replace
+
+    # a clustering now exists: CellTypist votes over it (pipeline._resolve_annotation_groupby)
+    return 60 * MiB + s.n * 9000, replace(s, clusters=True), secs
 
 
 def leiden_iterations(params) -> int:
@@ -1986,12 +2022,54 @@ def _step_scores(s: _State, params) -> tuple[int, _State, float]:
     return (int(1.5 * ln.nbytes) if not ln.sparse else int(0.6 * ln.nbytes)), s, 0.05 + ln.nnz * 2e-8
 
 
+# CellTypist (pipeline._annotate_celltypist, celltypist 1.7.1): a copy of the counts, normalised
+# and log-transformed (CT_INPUT_PER_VALUE per stored value), then ``(X - mean) / sd`` over the
+# model genes the data has, densely in float64: two cells x shared genes copies at once.
+# Measured v1.03 (anon rise, 2 CPUs, celltypist 1.7.1): Kang x1 / x2 / x3 (13,836 to 41,508 cells,
+# 4,350 shared genes of Immune_All_Low's 6,639) 981 / 1,975 / 2,974 MiB, this model 962 / 1,924 /
+# 2,886 (the old one, 6,000 genes and no input copy: 1,267 / 2,533 / 3,800); NSCLC epithelium (9,778
+# cells, brain model, 3,537 shared) 673, this model 686. Pilot round 3: the old one said 3.6 GB on
+# Wilk 2020 and the run went to large mode by 0.1 GB.
+CT_DENSE_COPIES = 2
+CT_INPUT_PER_VALUE = 8  # float32 value + int32 index
+CT_FALLBACK_GENES = 6000  # model genes when the model's file is not on disk yet
+CT_OVERCLUSTER_PER_CELL = 40_000  # its own over-clustering (Kang, no clustering: +525 MiB)
+
+
+@functools.lru_cache(maxsize=16)
+def _celltypist_features(model: str) -> frozenset[str] | None:
+    """The genes of a downloaded CellTypist model; None when it is not on disk (or unreadable)."""
+    if _celltypist_missing(model):
+        return None
+    try:
+        from celltypist import models
+
+        return frozenset(str(g) for g in models.Model.load(model=model).features)
+    except Exception:  # noqa: BLE001 — the estimate falls back to CT_FALLBACK_GENES
+        return None
+
+
+def celltypist_genes(model: str, gene_names, n_genes: int) -> int:
+    """The model genes CellTypist will scale: those of ``gene_names`` (an open dataset's) the
+    model has, else the model's gene count, else ``CT_FALLBACK_GENES``; at most ``n_genes``."""
+    feats = _celltypist_features(model if model.endswith(".pkl") else model + ".pkl")
+    if feats is None:
+        return min(n_genes, CT_FALLBACK_GENES)
+    if gene_names is None:
+        return min(n_genes, len(feats))
+    return min(n_genes, sum(1 for g in gene_names if g in feats))
+
+
 def _step_annotation(s: _State, params) -> tuple[int, _State, float]:
     method = _annotation_method(params)
     ln = s.lognorm()
     if method == "celltypist" and ln is not None:
-        # CellTypist scales the model's genes (about 6,000) densely, in float64.
-        return s.n * min(ln.n_genes, 6000) * 8 * 2, s, 5.0 + 2e-3 * s.n
+        model = str(_p(params, "celltypist_model", "Immune_All_Low.pkl") or "Immune_All_Low.pkl")
+        genes = celltypist_genes(model, s.gene_names, ln.n_genes)
+        need = s.n * genes * 8 * CT_DENSE_COPIES + ln.nnz * CT_INPUT_PER_VALUE
+        if not s.clusters:  # no clustering to vote over: CellTypist clusters the cells itself
+            need += s.n * CT_OVERCLUSTER_PER_CELL
+        return need, s, 5.0 + 2e-3 * s.n
     return 100 * MiB, s, 10.0 + 2e-4 * s.n  # markers per group + one LLM call or a score
 
 

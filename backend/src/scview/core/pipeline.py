@@ -1788,6 +1788,10 @@ def _annotate_celltypist(
                            "model_organs": celltypist_fit.model_organs(model_name)}
     if organs:
         run.update(dataset_organs=sorted(organs), dataset_tissue_from=tissue_from)
+        if not (params.annotation_tissue or "").strip():  # read from obs: the per-cell check's column
+            column = next((c for c in marker_tissues.TISSUE_COLUMNS if tissue_from.startswith(f"obs '{c}'")), None)
+            if column:
+                run["dataset_tissue_column"] = column
     try:
         model = models.Model.load(model=model_name)
         details = str((getattr(model, "description", None) or {}).get("details", ""))

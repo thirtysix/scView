@@ -917,3 +917,65 @@ def test_large_mode_keeps_a_share_of_the_doublet_step_and_the_write_grows_with_w
         monkeypatch.setattr(chunked, "n_workers", lambda w=w: w)
         writes[w] = pf.chunked_step("highly_variable_genes", sh, PipelineParams(), write=True)[0]
     assert writes[4] - writes[2] >= 2 * pf.CHUNKED_WRITE_PER_WORKER
+
+
+# ---------------------------------------------------------------------------
+# CellTypist (v1.03): the model genes the data has, the input copy, its own over-clustering
+# ---------------------------------------------------------------------------
+
+
+def _ct_adata(n: int = 1000, m: int = 500, clustered: bool = True) -> ad.AnnData:
+    x = sp.random(n, m, density=0.1, format="csr", dtype=np.float32, random_state=0)
+    a = ad.AnnData(X=x)
+    a.var_names = [f"G{i}" for i in range(m)]
+    a.layers["counts"] = x.copy()
+    if clustered:
+        a.obs["leiden"] = pd.Categorical(["0", "1"] * (n // 2))
+    return a
+
+
+def _ct_need(a, monkeypatch, features) -> int:
+    monkeypatch.setattr(pf, "_celltypist_features", lambda model: features)
+    params = PipelineParams(annotation_method="celltypist", celltypist_model="Immune_All_Low.pkl")
+    est = pf.estimate_run(pf.header_from_adata(a), steps=["cell_type_annotation"], params=params)
+    return next(s for s in est.steps if s.step == "cell_type_annotation").transient_bytes
+
+
+def test_celltypist_estimate_counts_the_shared_genes_and_the_input_copy(monkeypatch):
+    a = _ct_adata()
+    nnz = a.layers["counts"].nnz
+    shared = frozenset([f"G{i}" for i in range(100)] + [f"MISSING{i}" for i in range(900)])
+    need = _ct_need(a, monkeypatch, shared)
+    assert need == 1000 * 100 * 8 * pf.CT_DENSE_COPIES + nnz * pf.CT_INPUT_PER_VALUE
+    # model not on disk yet: CT_FALLBACK_GENES, capped by the dataset's genes (500)
+    assert _ct_need(a, monkeypatch, None) == 1000 * 500 * 16 + nnz * 8
+    # no clustering to vote over: CellTypist clusters the cells itself
+    b = _ct_adata(clustered=False)
+    assert _ct_need(b, monkeypatch, shared) == need + 1000 * pf.CT_OVERCLUSTER_PER_CELL
+
+
+def test_celltypist_estimate_sees_scviews_own_clustering(monkeypatch, tmp_path):
+    """Round 4 (2026-12-15): a processed dataset's clustering is ``scview_leiden_r0.5``, named
+    in uns['scview_active_clustering'] and used by the run; the estimate added CellTypist's own
+    over-clustering anyway (+40 kB a cell) and sent 6 of 20 runs to large mode."""
+    shared = frozenset(f"G{i}" for i in range(100))
+    need = _ct_need(_ct_adata(), monkeypatch, shared)
+    a = _ct_adata(clustered=False)
+    a.obs["scview_leiden_r0.5"] = pd.Categorical(["0", "1"] * 500)
+    a.uns["scview_active_clustering"] = "scview_leiden_r0.5"
+    assert _ct_need(a, monkeypatch, shared) == need
+    path = tmp_path / "a.h5ad"
+    a.write_h5ad(path)
+    assert pf.read_header(path).has_clusters
+    a.uns["scview_active_clustering"] = "gone"  # names no column: no clustering
+    assert not pf.header_from_adata(a).has_clusters
+    a.write_h5ad(path)
+    assert not pf.read_header(path).has_clusters
+
+
+def test_header_to_dict_leaves_the_gene_names_out():
+    h = pf.header_from_adata(_ct_adata(n=10, m=5))
+    assert list(h.gene_names) == [f"G{i}" for i in range(5)]
+    d = h.to_dict()
+    assert "gene_names" not in d and h.gene_names is not None
+    json.dumps(d)
