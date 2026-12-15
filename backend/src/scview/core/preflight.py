@@ -180,8 +180,9 @@ class Header:
     large: bool = False
     # Variable genes (var["highly_variable"]), what PCA reads; None: no such column (every gene).
     n_hvg: int | None = None
-    # An obs clustering a reset to counts keeps (``CLUSTER_COLUMNS``): the ambient RNA
-    # step estimates rho on it instead of clustering the cells itself.
+    # An obs clustering a reset to counts keeps (``CLUSTER_COLUMNS``, or the column
+    # uns['scview_active_clustering'] names): the ambient RNA step estimates rho on it and
+    # CellTypist votes over it, instead of clustering the cells themselves.
     has_clusters: bool = False
     estimated: bool = False  # cells / genes estimated from a sample (text tables)
     guess: bool = False  # nothing in the file could be read (RDS): sizes are a guess
@@ -280,6 +281,23 @@ def _n_columns(node) -> int:
     return 1 if isinstance(order, (str, bytes)) else len(order)
 
 
+def _h5_active_clustering(f, obs) -> bool:
+    """``uns['scview_active_clustering']`` names a column of ``obs``: scView's own clustering
+    (``scview_leiden_r0.5``), which the ambient step and CellTypist use first
+    (``cluster_qc.default_grouping``, ``pipeline._resolve_annotation_groupby``)."""
+    import h5py
+
+    from scview.core import h5_names
+
+    uns = f.get("uns")
+    d = uns.get("scview_active_clustering") if isinstance(uns, h5py.Group) else None
+    if not isinstance(d, h5py.Dataset) or d.shape != ():
+        return False
+    v = d[()]
+    name = v.decode() if isinstance(v, bytes) else str(v)
+    return bool(name) and h5_names.has(obs, name)
+
+
 def _read_h5ad(path: Path) -> Header:
     import h5py
 
@@ -289,7 +307,8 @@ def _read_h5ad(path: Path) -> Header:
     with h5py.File(path, "r") as f:
         obs = f.get("obs")
         h.obs_columns = _n_columns(obs)
-        h.has_clusters = isinstance(obs, h5py.Group) and any(c in obs for c in CLUSTER_COLUMNS)
+        h.has_clusters = isinstance(obs, h5py.Group) and (
+            any(c in obs for c in CLUSTER_COLUMNS) or _h5_active_clustering(f, obs))
         h.var_columns = _n_columns(f.get("var"))
         # var is a group of columns, or in older files one compound dataset (Kang's).
         var = f.get("var")
@@ -923,7 +942,9 @@ def header_from_adata(adata) -> Header:
         h.varm_bytes += _array_bytes(v)
     h.obs_columns = adata.obs.shape[1]
     h.var_columns = adata.var.shape[1]
-    h.has_clusters = any(c in adata.obs.columns for c in CLUSTER_COLUMNS)
+    active = adata.uns.get("scview_active_clustering")
+    h.has_clusters = (isinstance(active, str) and active in adata.obs.columns) or any(
+        c in adata.obs.columns for c in CLUSTER_COLUMNS)
     if "highly_variable" in adata.var.columns:
         h.n_hvg = int(np.count_nonzero(adata.var["highly_variable"].to_numpy()))
     h.unit = _unit_of(adata)

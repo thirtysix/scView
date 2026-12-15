@@ -954,6 +954,25 @@ def test_celltypist_estimate_counts_the_shared_genes_and_the_input_copy(monkeypa
     assert _ct_need(b, monkeypatch, shared) == need + 1000 * pf.CT_OVERCLUSTER_PER_CELL
 
 
+def test_celltypist_estimate_sees_scviews_own_clustering(monkeypatch, tmp_path):
+    """Round 4 (2026-12-15): a processed dataset's clustering is ``scview_leiden_r0.5``, named
+    in uns['scview_active_clustering'] and used by the run; the estimate added CellTypist's own
+    over-clustering anyway (+40 kB a cell) and sent 6 of 20 runs to large mode."""
+    shared = frozenset(f"G{i}" for i in range(100))
+    need = _ct_need(_ct_adata(), monkeypatch, shared)
+    a = _ct_adata(clustered=False)
+    a.obs["scview_leiden_r0.5"] = pd.Categorical(["0", "1"] * 500)
+    a.uns["scview_active_clustering"] = "scview_leiden_r0.5"
+    assert _ct_need(a, monkeypatch, shared) == need
+    path = tmp_path / "a.h5ad"
+    a.write_h5ad(path)
+    assert pf.read_header(path).has_clusters
+    a.uns["scview_active_clustering"] = "gone"  # names no column: no clustering
+    assert not pf.header_from_adata(a).has_clusters
+    a.write_h5ad(path)
+    assert not pf.read_header(path).has_clusters
+
+
 def test_header_to_dict_leaves_the_gene_names_out():
     h = pf.header_from_adata(_ct_adata(n=10, m=5))
     assert list(h.gene_names) == [f"G{i}" for i in range(5)]
