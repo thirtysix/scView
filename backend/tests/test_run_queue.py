@@ -112,7 +112,10 @@ def test_two_runs_waiting_at_once_do_not_wait_on_each_other(dataset_manager, bud
     b = _check(second, out, "second")
     a.join(5)  # once the later one waits, the earlier one leaves it out and goes on
     assert not a.is_alive() and out["first"] is None
-    assert b.is_alive() and second_events
+    # The later run is marked waiting before it sends its event, and the earlier one can go
+    # on in between: wait for the event rather than expect it the moment ``a`` ends.
+    _until(lambda: second_events)
+    assert b.is_alive()
     dataset_manager.release_run("first")
     b.join(5)
     assert out["second"] is None
