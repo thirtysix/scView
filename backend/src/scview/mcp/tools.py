@@ -2282,6 +2282,10 @@ async def enrichment(
     lfc_min: Annotated[float, Field(ge=0, description="ORA of a DE result: and |log2FC| at least this.")] = 0.25,
     n_genes: Annotated[int, Field(ge=5, le=1000, description="ORA of a marker group: its top n genes.")] = 100,
     min_size: Annotated[int | None, Field(ge=5, le=500, description="GSEA: smallest set size tested (default 15).")] = None,
+    ranking: Annotated[Literal["linear", "bend"], Field(description=(
+        "GSEA of a de_result_id: linear ranks by the DE's own result (for a trend: rise vs fall "
+        "over the levels); bend ranks by the bend test of a trend run with trend=\"linear+quadratic\" "
+        "(up = sets whose genes peak at the middle levels, down = dip)."))] = "linear",
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Pathway / gene-set enrichment (MSigDB): ORA of a DE result's up and down genes, of a
@@ -2301,18 +2305,24 @@ async def enrichment(
                for r in records[:n]]
         return table(cut, cols, n)
 
+    if ranking == "bend" and (method != "gsea" or not de_result_id):
+        raise ToolError("ranking=\"bend\" is for method=\"gsea\" of a de_result_id from a trend with "
+                        "trend=\"linear+quadratic\".")
     if method == "gsea":
         if genes:
             raise ToolError("GSEA needs a ranking: a de_result_id or a marker group, not a gene list.")
         body: dict[str, Any] = {"de_result_id": de_result_id or "", "column": column or "",
-                                "group": group or "", "collections": collections, "max_terms": n}
+                                "group": group or "", "collections": collections, "max_terms": n,
+                                "ranking": ranking}
         if min_size is not None:
             body["min_size"] = min_size
         d = await _post(f"{_ds(dataset_id)}/enrichment/gsea", body)
         out = {"dataset_id": dataset_id, "method": "gsea",
-               **pick(d, "rank_metric_label", "n_genes_ranked", "n_excluded_ribo_mito", "n_sets_tested",
+               **pick(d, "ranking", "rank_metric_label", "n_genes_ranked", "n_excluded_ribo_mito", "n_sets_tested",
                       "permutations", "collections", "warning", "panel_caution", "de_method", "result_id"),
-               "note": "leading_edge: first 10 genes; a pvalue of 0 is below 1/permutations"}
+               "note": "leading_edge: first 10 genes; a pvalue of 0 is below 1/permutations"
+                       + ("; up = the set's genes peak at the middle levels, down = they dip there"
+                          if ranking == "bend" else "")}
         for side in ("up", "down"):
             s = d.get(side) or {}
             out[side] = {**pick(s, "n_terms", "n_significant"), **terms(s.get("results") or [], gsea_cols)}

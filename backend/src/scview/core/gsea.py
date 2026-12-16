@@ -12,7 +12,11 @@ The ranking is the test's own statistic where there is one:
   ranking it has, as it gives no p-value);
 - pseudobulk DESeq2: ``sign(log2FC) * -log10(p)`` (the DE result carries no
   statistic, and p alone has no direction);
-- a marker group: scanpy's score for the group against the rest.
+- a marker group: scanpy's score for the group against the rest;
+- a trend's bend (``ranking="bend"``, /de/trend with trend="linear+quadratic"): the bend
+  test's statistic, signed like the bend (moderated t, or signed sqrt F for edgeR QL), so
+  a positive NES means the set's genes peak at the middle levels and a negative NES that
+  they dip there (``ranking_from_bend``).
 
 Cost is about gene sets x permutations in gseapy's Rust core, which releases
 the GIL, so a worker thread keeps the server answering. Measured on Kang 2018
@@ -63,7 +67,11 @@ RANK_LABELS = {
     "logreg_coef": "logistic regression coefficient",
     "signed_log10_p": "sign(log2FC) × −log10(p)",
     "marker_score": "marker score (Wilcoxon z-score vs the rest)",
+    "bend_stat": "bend statistic (+ = peak at the middle levels, − = dip)",
+    "bend_signed_log10_p": "sign(bend) × −log10(bend p)",
 }
+# What a GSEA ranks a stored DE result by: its linear result (every DE) or a trend's bend.
+RANKINGS = ("linear", "bend")
 
 
 class GseaError(ValueError):
@@ -136,6 +144,29 @@ def ranking_from_de(
             pairs.append((r["gene"], value))
         metric = "signed_log10_p"
     return build_ranking(pairs, metric, exclude_ribo_mito=exclude_ribo_mito)
+
+
+def ranking_from_bend(
+    bend: Mapping[str, Any], *, rank_by: str = "auto", exclude_ribo_mito: bool = True
+) -> Ranking:
+    """A trend's bend tests (``StoredResult.bend``: arrays "genes", "bend", "stats", "pvals")
+    ranked by the bend statistic, peaks first; by sign(bend) x -log10 p when not every gene
+    has a statistic (or ``rank_by`` is "signed_p")."""
+    genes = [str(g) for g in bend["genes"]]
+    stats = np.asarray(bend["stats"], dtype=np.float64)
+    if rank_by == "auto":
+        rank_by = "score" if len(stats) and bool(np.isfinite(stats).all()) else "signed_p"
+    if rank_by == "score":
+        return build_ranking(zip(genes, stats.tolist()), "bend_stat",
+                             exclude_ribo_mito=exclude_ribo_mito)
+    sizes = np.asarray(bend["bend"], dtype=np.float64)
+    pairs = []
+    for g, b, p in zip(genes, sizes, np.asarray(bend["pvals"], dtype=np.float64)):
+        value = None
+        if math.isfinite(b) and math.isfinite(p):
+            value = float(np.sign(b)) * -math.log10(max(float(p), _P_FLOOR))
+        pairs.append((g, value))
+    return build_ranking(pairs, "bend_signed_log10_p", exclude_ribo_mito=exclude_ribo_mito)
 
 
 def ranking_from_markers(rgg: Mapping[str, Any], group: str, *, exclude_ribo_mito: bool = True) -> Ranking:

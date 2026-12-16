@@ -76,6 +76,10 @@ export const GENES_HELP: Record<string, string> = {
     "The column and group whose marker genes are tested. Enrichment starts from the column's own markers, so a column without them needs markers computed first.",
   "enrichment.top-n":
     "How many of the group's top markers (highest fold change first, after the marker filters) Compute tests as one list. GSEA ignores it: it ranks every gene.",
+  "enrichment.gsea-bend":
+    "Every tested gene ranked by its bend statistic. NES: positive when the set's genes peak at the middle levels (higher there than the line joining the first and last levels), negative when they dip there. FDR below 0.05 is the usual cut-off. Click a row to score the leading edge.",
+  "enrichment.gsea-rank-by":
+    "Trend ranks every gene by its rise or fall over the order; bend ranks it by how far its middle levels sit above (peak) or below (dip) the line joining the end levels. The bend ranking finds sets that peak or dip mid-way.",
   "enrichment.gsea":
     "NES: positive when the set's genes sit near the top of the ranking (higher in the group, or in the first group of a DE), negative near the bottom. FDR below 0.05 is the usual cut-off. Lead: the set's genes that drive the score, out of its genes in the ranking. Click a row to score the leading edge.",
 
