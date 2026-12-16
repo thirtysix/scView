@@ -6,6 +6,19 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- GSEA of a DE trend that tested a bend can rank genes by the bend (DE > Ordered (trend) > GSEA, "Rank by:
+  trend | bend"). A positive NES means the set's genes peak at the middle levels, a negative one that they dip
+  there. On Kang with a planted middle-level peak, ranking by bend put interferon alpha response first (NES
+  +2.75, FDR 0). REST `ranking` on `/enrichment/gsea`, MCP `enrichment(ranking="bend")`; a result without a
+  bend test is refused with a sentence saying how to get one.
+
+### Changed
+- Renaming a label in a column with label qualifiers (every AI or marker-score annotation) no longer reads the
+  matrix when the new name cannot change the qualifiers: 0.7-1.0 s instead of 32-46 s on a 66,833-cell dataset,
+  and about 50 MB instead of 0.5-1.8 GB. A merge, or a new name that brings a cluster into the comparisons (for
+  example "Unassigned"), still works the qualifiers out from the matrix.
+
 ### Fixed
 - A run whose memory fit was within 0.5 GB of the switch to large mode could get a different answer from its
   own preflight a moment earlier: memory freed by earlier work but not yet given back to the system moved
