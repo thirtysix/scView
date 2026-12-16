@@ -451,3 +451,81 @@ def test_a_record_that_no_longer_fits_the_clusters_needs_the_matrix():
     assert LQ.stored_for_rename(a, "cell_type", "B cells", "T cells") is None
     assert LQ.stored_for_rename(a, "cell_type", "Nothing", "X") is None
     assert LQ.stored_for_rename(a, "cluster", "0", "zero") is None
+
+
+# Review of v1.04: a record made on other cells, or by other picking rules, needs the matrix
+
+def _block(on: dict[str, float], rng, n: int = N, genes=("A", "B", "IGKC", "MS4A1", "ACTB")) -> np.ndarray:
+    x = np.zeros((n, len(genes)), dtype=np.float32)
+    for g, share in {**on, "ACTB": 1.0}.items():
+        hit = rng.random(n) < share
+        x[hit, genes.index(g)] = 2.5 + rng.random(hit.sum()).astype(np.float32) * 0.2
+    return x
+
+
+def _small(spec: list[tuple[str, int, dict[str, float]]], labels: dict[str, str], seed: int) -> ad.AnnData:
+    rng = np.random.default_rng(seed)
+    a = ad.AnnData(X=np.vstack([_block(on, rng, n) for _, n, on in spec]))
+    a.var_names = ["A", "B", "IGKC", "MS4A1", "ACTB"]
+    a.obs_names = [f"c{i}" for i in range(a.n_obs)]
+    a.obs["cluster"] = pd.Categorical(np.concatenate([[c] * n for c, n, _ in spec]), categories=[c for c, _, _ in spec])
+    a.obs["cell_type"] = a.obs["cluster"].astype(str).map(labels).astype("category")
+    P._wilcoxon(a, "cluster", key_added=markers_key("cluster"))
+    LQ.apply(a, "cluster", "cell_type")
+    return a
+
+
+def _both_paths(a: ad.AnnData, old: str, new: str, monkeypatch) -> tuple[list[str], list[str], LQ.Stored | None]:
+    """The qualified labels the matrix gives after the rename, and the route's (the record when
+    ``stored_for_rename`` allows it)."""
+    stored = LQ.stored_for_rename(a, "cell_type", old, new)
+    by_matrix, by_route = a.copy(), a.copy()
+    _renamed(by_matrix, old, new)
+    LQ.follow_rename(by_matrix, "cell_type")
+    _renamed(by_route, old, new)
+    if stored is not None:
+        with monkeypatch.context() as m:
+            m.setattr(LQ, "_gene_qualifiers", _no_matrix)
+            LQ.follow_rename(by_route, "cell_type", stored=stored)
+    else:
+        LQ.follow_rename(by_route, "cell_type")
+    return (sorted(set(by_matrix.obs["cell_type_qualified"].astype(str))),
+            sorted(set(by_route.obs["cell_type_qualified"].astype(str))), stored)
+
+
+def test_a_reference_cluster_that_lost_cells_since_needs_the_matrix(monkeypatch):
+    """A filtering re-run on annotated data keeps obs + uns: the record's 'all' comparison pooled
+    other reference cells than today's."""
+    a = _small([("0", N, {"A": 0.95, "B": 0.95}), ("1", N, {}), ("2", 6 * N, {"A": 0.9}), ("3", N, {"MS4A1": 0.9})],
+               {"0": "Unknown", "1": "Monocytes", "2": "T cells", "3": "B cells"}, seed=3)
+    rec = json.loads(a.uns["cell_type_qualifiers"])
+    keep = ~((a.obs["cluster"] == "2").to_numpy() & (np.arange(a.n_obs) % 6 != 0))
+    a = a[keep].copy()  # most of cluster 2 gone, none of cluster 0
+    by_matrix, by_route, stored = _both_paths(a, "B cells", "Plasma cells", monkeypatch)
+    assert stored is None and by_route == by_matrix
+    assert "Unknown (B+ A+)" in by_matrix
+    assert rec["clusters"]["0"]["n_reference"] == 8 * N and rec["rules"] == LQ.RULES_VERSION
+
+
+def test_a_record_from_other_picking_rules_needs_the_matrix(monkeypatch):
+    """A record from before v0.92 (no lineage rule) put IGKC on luminal cells; every record from before
+    v1.04 lacks the rules version and is worked out again once."""
+    a = _small([("0", N, {"IGKC": 0.95, "A": 0.9, "B": 0.9}), ("1", N, {"A": 0.9}), ("2", N, {"MS4A1": 0.9}),
+                ("3", N, {})], {"0": "Luminal cells", "1": "Luminal cells", "2": "B cells", "3": "Fibroblasts"},
+               seed=5)
+    rec = json.loads(a.uns["cell_type_qualifiers"])
+    rec["clusters"]["0"]["plus"] = ["IGKC", "B"]  # as 0.66-0.91 wrote it
+    rec.pop("rules", None)
+    for e in rec["clusters"].values():
+        e.pop("n_reference", None)
+    a.uns["cell_type_qualifiers"] = json.dumps(rec)
+    a.obs["cell_type_qualified"] = a.obs["cluster"].astype(str).map(
+        {"0": "Luminal cells (IGKC+ B+)", "1": "Luminal cells", "2": "B cells", "3": "Fibroblasts"}).astype("category")
+    by_matrix, by_route, stored = _both_paths(a, "Fibroblasts", "CAFs", monkeypatch)
+    assert stored is None and by_route == by_matrix
+    assert "Luminal cells (B+)" in by_matrix
+    # the rewritten record is today's: the next rename follows it
+    LQ.follow_rename(a, "cell_type")
+    assert LQ.stored_for_rename(a, "cell_type", "Fibroblasts", "CAFs") is not None
+    a.uns["cell_type_qualifiers"] = json.dumps({**json.loads(a.uns["cell_type_qualifiers"]), "rules": 0})
+    assert LQ.stored_for_rename(a, "cell_type", "Fibroblasts", "CAFs") is None
