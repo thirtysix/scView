@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-16
+
 ### Added
 - GSEA of a DE trend that tested a bend can rank genes by the bend (DE > Ordered (trend) > GSEA, "Rank by:
   trend | bend"). A positive NES means the set's genes peak at the middle levels, a negative one that they dip
