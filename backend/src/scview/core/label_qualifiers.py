@@ -68,6 +68,12 @@ MIN_LOG_DIFF = 1.0
 MINUS_MIN_REFERENCE = 0.5
 MINUS_MAX_DETECTION = 0.1
 
+# The version of the rules that pick a cluster's genes, written into the record. BUMP IT whenever
+# anything a pick depends on changes (cutoffs, ``informative``, ``lineage_gene_ok``, ``plan``, the minus
+# slot, the scores): ``stored_for_rename`` reuses a record's genes only when it was made by these rules
+# (v1.04; a record from before v0.92 kept IGKC on luminal cells, which the lineage rule now refuses).
+RULES_VERSION = 1
+
 CUTOFFS = {
     "min_cells": MIN_CELLS, "plus_min_detection": PLUS_MIN_DETECTION, "plus_min_gain": PLUS_MIN_GAIN,
     "min_log_diff": MIN_LOG_DIFF, "minus_min_reference": MINUS_MIN_REFERENCE,
@@ -196,7 +202,7 @@ def qualifiers(sums: np.ndarray, detected: np.ndarray, sizes: np.ndarray, names:
         i, r = pos[g], [pos[x] for x in ref if x in pos]
         n_c, n_r = float(sizes[i]), float(sizes[r].sum()) if r else 0.0
         entry: dict[str, Any] = {"versus": versus, "reference": ref, "n_cells": int(n_c),
-                                 "plus": [], "minus": []}
+                                 "n_reference": int(n_r), "plus": [], "minus": []}
         if n_c < MIN_CELLS or n_r < MIN_CELLS:
             entry["skipped"] = "too few cells to compare"
             out[g] = entry
@@ -301,6 +307,7 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
         "groupby": groupby,
         "clusters": {g: {"label": labels[g], **e} for g, e in found.items()},
         "cutoffs": CUTOFFS,
+        "rules": RULES_VERSION,
     })
     logger.info("Label qualifiers: %d of %d clusters considered, %d notes -> obs['%s']",
                 n_q, len(todo), len(kept), column_name(target))
@@ -355,7 +362,7 @@ def follow_rename(adata, column: str, large: bool = False, stored: Stored | None
 
 
 # What ``qualifiers`` writes for a cluster (the record adds the label and any note)
-_GENE_FIELDS = ("versus", "reference", "n_cells", "plus", "minus", "skipped")
+_GENE_FIELDS = ("versus", "reference", "n_cells", "n_reference", "plus", "minus", "skipped")
 
 
 @dataclass(frozen=True)
@@ -373,7 +380,8 @@ def stored_for_rename(adata, column: str, old: str, new: str) -> Stored | None:
     The genes depend on a label only through ``plan`` (siblings, which a fresh name keeps,
     and ``needs_context``) and ``lineage_gene_ok``. So the recorded genes stand when every
     cluster planned after the rename was planned before with the same comparison, is in
-    the record for its current label and size, and the new name neither lets in an immune
+    the record for its current label, size and reference size (cells filtered since change the
+    pooled reference), the record was made by today's rules (``RULES_VERSION``), and the new name neither lets in an immune
     receptor gene the old one kept out nor keeps out one of its genes. A cluster the rename
     takes out of the plan ("Unknown" -> "Monocytes") loses its genes; one it puts in
     ("Monocytes" -> "Unknown") needs the matrix."""
@@ -398,6 +406,8 @@ def stored_for_rename(adata, column: str, old: str, new: str) -> Stored | None:
         key = resolve_markers_key(adata.uns, groupby)
         if todo and (key is None or adata.uns.get(key) is None):
             return Stored(found=None)  # as ``_gene_qualifiers`` without stored markers
+        if todo and rec.get("rules") != RULES_VERSION:
+            return None  # made by other picking rules (or before v1.04): worked out again once
         planned = plan(before)
         clusters = rec.get("clusters") or {}
         sizes = adata.obs[groupby].astype(str).value_counts()
@@ -406,7 +416,8 @@ def stored_for_rename(adata, column: str, old: str, new: str) -> Stored | None:
             e = clusters.get(g)
             if (planned.get(g) != (versus, ref) or not isinstance(e, dict) or e.get("versus") != versus
                     or e.get("reference") != ref or e.get("label") != before[g]
-                    or e.get("n_cells") != int(sizes.get(g, 0))):
+                    or e.get("n_cells") != int(sizes.get(g, 0))
+                    or e.get("n_reference") != int(sum(int(sizes.get(x, 0)) for x in ref))):
                 return None
             if after[g] != before[g] and not _same_lineage_genes(e, before[g], after[g]):
                 return None
