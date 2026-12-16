@@ -327,3 +327,127 @@ def test_notes_alone_write_the_column_and_stay_only_on_unchanged_labels():
     LQ.follow_rename(a, "cell_type")
     assert set(a.obs["cell_type_qualified"].astype(str)) == {
         "Classical monocytes", "Neutrophils", "T cells (radial glia markers)", "Plasma cells"}
+
+
+# -- a new name follows the record without the matrix (v1.04) ---------------------------------
+
+R_GENES = ["CD14", "LYZ", "ISG15", "IFIT3", "CD4", "GZMK", "CD3D", "MS4A1", "IGKC", "TRAC", "EPCAM", "ACTB"]
+R_BLOCKS = {
+    "0": {"CD14": 0.9, "LYZ": 0.95, "CD4": 0.7},
+    "1": {"CD14": 0.9, "LYZ": 0.95, "ISG15": 0.9, "IFIT3": 0.8},
+    "2": {"TRAC": 0.9, "GZMK": 0.8, "EPCAM": 0.7},
+    "3": {"MS4A1": 0.9, "IGKC": 0.95},
+    "4": {"CD3D": 0.9, "TRAC": 0.9, "CD4": 0.6},
+    "5": {"MS4A1": 0.9},
+}
+R_LABELS = {"0": "Monocytes", "1": "Monocytes", "2": "Unknown", "3": "B cells", "4": "T cells", "5": "B cells"}
+
+
+def _renamable() -> ad.AnnData:
+    """Six clusters: two pairs sharing a label (one pair told apart by an immunoglobulin gene), a
+    no-type label (a T-cell receptor gene among its genes), and an annotator note on three clusters,
+    one with an absent-marker entry."""
+    rng = np.random.default_rng(1)
+    blocks = []
+    for on in R_BLOCKS.values():
+        x = np.zeros((N, len(R_GENES)), dtype=np.float32)
+        for g, share in {**on, "ACTB": 1.0}.items():
+            hit = rng.random(N) < share
+            x[hit, R_GENES.index(g)] = 2.5 + rng.random(hit.sum()).astype(np.float32) * 0.2
+        blocks.append(x)
+    a = ad.AnnData(X=np.vstack(blocks))
+    a.var_names = R_GENES
+    a.obs_names = [f"c{i}" for i in range(a.n_obs)]
+    a.obs["cluster"] = pd.Categorical(np.repeat(list(R_BLOCKS), N), categories=list(R_BLOCKS))
+    a.obs["cell_type"] = a.obs["cluster"].astype(str).map(R_LABELS).astype("category")
+    P._wilcoxon(a, "cluster", key_added=markers_key("cluster"))
+    notes = {"4": {"note": "weak marker match", "kind": "weak_marker_match", "label": "T cells", "evidence": "p"},
+             "0": {"note": "radial glia markers", "kind": "immature_markers", "label": "Monocytes"},
+             "3": {"note": "absent marker CD3D detected", "kind": "absent_marker", "label": "B cells",
+                   "absent": {"genes": ["CD3D"]}}}
+    LQ.apply(a, "cluster", "cell_type", notes=notes)
+    return a
+
+
+def _renamed(a: ad.AnnData, old: str, new: str) -> None:
+    a.obs["cell_type"] = a.obs["cell_type"].cat.rename_categories({old: new})
+
+
+def _no_matrix(*_a, **_k):
+    raise AssertionError("the record path read the matrix")
+
+
+@pytest.mark.parametrize("old,new,from_record", [
+    ("Monocytes", "Classical monocytes", True),  # siblings keep their comparison
+    ("Monocytes", "Unassigned", True),  # a no-type name on clusters that share it: compared as before
+    ("Unknown", "NK cells", True),  # leaves the plan: its genes go
+    ("Unknown", "Doublets", True),  # still a one-cluster mixture, same lineage
+    ("Unknown", "T/NK doublets", False),  # now a T label: TRAC may qualify it
+    ("T cells", "Unassigned", False),  # joins the plan: genes never worked out
+    ("T cells", "CD8 T cells", True),  # not planned; its note goes with the old label
+    ("T cells", "Plasma cells", True),  # not planned, so its lineage does not matter
+    ("B cells", "Plasma cells", True),  # both B labels
+    ("B cells", "Epithelial cells", False),  # IGKC+ would be kept out: the pick changes
+])
+def test_a_new_name_follows_the_record_exactly_as_the_matrix_would(monkeypatch, old, new, from_record):
+    base = _renamable()
+    assert set(json.loads(base.uns["cell_type_qualifiers"])["clusters"]["3"]["plus"]) >= {"IGKC"}
+    stored = LQ.stored_for_rename(base, "cell_type", old, new)
+    assert (stored is not None) == from_record
+    by_matrix, by_record = base.copy(), base.copy()
+    _renamed(by_matrix, old, new)
+    LQ.follow_rename(by_matrix, "cell_type")
+    if stored is None:
+        # not caution alone: the matrix gives other genes than the record holds
+        def genes(rec):
+            return {g: (e.get("plus"), e.get("minus")) for g, e in json.loads(rec)["clusters"].items()}
+        was, now = genes(base.uns["cell_type_qualifiers"]), genes(by_matrix.uns["cell_type_qualifiers"])
+        assert any(was.get(g, ([], [])) != v for g, v in now.items())
+        return
+    _renamed(by_record, old, new)
+    monkeypatch.setattr(LQ, "_gene_qualifiers", _no_matrix)
+    ids = {k: id(v) for k, v in by_record.uns.items()}  # as obs_writes.uns_snapshot
+    LQ.follow_rename(by_record, "cell_type", stored=stored)
+    assert by_record.uns.get("cell_type_qualifiers") == by_matrix.uns.get("cell_type_qualifiers")
+    # a labels-only save writes the uns entries whose id changed: the new record must not
+    # take the freed old one's address
+    assert "cell_type_qualifiers" not in by_record.uns or id(by_record.uns["cell_type_qualifiers"]) != ids[
+        "cell_type_qualifiers"]
+    col = "cell_type_qualified"
+    assert (col in by_record.obs) == (col in by_matrix.obs)
+    if col in by_matrix.obs:
+        assert list(by_record.obs[col].cat.categories) == list(by_matrix.obs[col].cat.categories)
+        assert (by_record.obs[col].astype(str) == by_matrix.obs[col].astype(str)).all()
+
+
+def test_the_record_path_matches_without_markers_and_after_a_drop_to_per_cell_labels(monkeypatch):
+    a = _renamable()
+    del a.uns[markers_key("cluster")]  # markers gone since: only the notes stay
+    stored = LQ.stored_for_rename(a, "cell_type", "Monocytes", "Mono")
+    assert stored is not None and stored.found is None
+    b = a.copy()
+    _renamed(a, "Monocytes", "Mono")
+    LQ.follow_rename(a, "cell_type")
+    monkeypatch.setattr(LQ, "_gene_qualifiers", _no_matrix)
+    _renamed(b, "Monocytes", "Mono")
+    LQ.follow_rename(b, "cell_type", stored=stored)
+    assert a.uns["cell_type_qualifiers"] == b.uns["cell_type_qualifiers"]
+    assert (a.obs["cell_type_qualified"].astype(str) == b.obs["cell_type_qualified"].astype(str)).all()
+
+
+def test_a_record_that_no_longer_fits_the_clusters_needs_the_matrix():
+    a = _renamable()
+    rec = json.loads(a.uns["cell_type_qualifiers"])
+    rec["clusters"]["0"]["n_cells"] += 1  # made on other cells
+    a.uns["cell_type_qualifiers"] = json.dumps(rec)
+    assert LQ.stored_for_rename(a, "cell_type", "B cells", "Plasma cells") is None
+    a = _renamable()
+    rec = json.loads(a.uns["cell_type_qualifiers"])
+    rec["clusters"]["2"]["label"] = "Other"  # labels edited since
+    a.uns["cell_type_qualifiers"] = json.dumps(rec)
+    assert LQ.stored_for_rename(a, "cell_type", "B cells", "Plasma cells") is None
+    # a merge, a missing label and a column without a record: not this path
+    a = _renamable()
+    assert LQ.stored_for_rename(a, "cell_type", "B cells", "T cells") is None
+    assert LQ.stored_for_rename(a, "cell_type", "Nothing", "X") is None
+    assert LQ.stored_for_rename(a, "cluster", "0", "zero") is None

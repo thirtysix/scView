@@ -350,6 +350,56 @@ async def test_a_new_name_for_a_category_of_a_backed_dataset_reads_nothing_in(
     assert abs(saved.X - a.X).max() < 1e-6 and (saved.raw.X != _counts().X).nnz == 0
 
 
+async def test_a_new_name_in_a_column_with_label_qualifiers_reads_nothing_in(
+        client, dataset_manager, backed, monkeypatch):
+    # v1.04: every rename in a column with label qualifiers read the dataset in to work them out
+    # again (30 s on 66,833 cells on disk). A new name they cannot change follows their record.
+    import scanpy as sc
+
+    from scview.core import label_qualifiers
+    from scview.core.uns_keys import markers_key
+
+    did = _register(Path(dataset_manager.data_dir))
+    a = _counts()
+    sc.pp.normalize_total(a)
+    sc.pp.log1p(a)
+    sc.tl.rank_genes_groups(a, "grp", key_added=markers_key("grp"), use_raw=False)
+    a.obs["ct"] = a.obs["grp"].map({"a": "Mono", "b": "Mono", "c": "T cells"}).astype("category")
+    label_qualifiers.apply(a, "grp", "ct", notes={"c": {"note": "weak marker match", "label": "T cells"}})
+    assert label_qualifiers.read(a, "ct") is not None
+    a.write_h5ad(Path(dataset_manager.data_dir) / "uploads" / did / "data.h5ad")
+    assert await _is_backed(dataset_manager, did)
+
+    with monkeypatch.context() as m:
+        await _no_read_in(m)
+        r = await client.post(f"{API}/datasets/{did}/metadata/ct/rename", json={"old": "Mono", "new": "Monocytes"})
+        assert r.status_code == 200, r.text
+    assert dataset_manager.outstanding(1 * GB) == 0  # nothing held
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    assert adaptor.adata.isbacked
+    saved = ad.read_h5ad(adaptor.h5ad_path)
+    shown = dict(zip(saved.obs["grp"].astype(str), saved.obs["ct_qualified"].astype(str)))
+    assert shown["a"].startswith("Monocytes") and shown["c"] == "T cells (weak marker match)"
+    rec = label_qualifiers.read(saved, "ct")
+    assert {g: e["label"] for g, e in rec["clusters"].items() if "versus" in e} == {"a": "Monocytes",
+                                                                                    "b": "Monocytes"}
+
+    # A one-cluster label renamed to a no-type name joins the comparisons: the matrix again
+    reads, make_room = [], working_copy.make_room
+
+    async def counted(*args, **kwargs):
+        reads.append(1)
+        return await make_room(*args, **kwargs)
+    monkeypatch.setattr(working_copy, "make_room", counted)
+    r = await client.post(f"{API}/datasets/{did}/metadata/ct/rename", json={"old": "T cells", "new": "Unknown"})
+    assert r.status_code == 200, r.text
+    assert reads == [1]
+    saved = ad.read_h5ad((await dataset_manager.get_or_load_dataset(did)).h5ad_path)
+    assert set(saved.obs["ct"].cat.categories) == {"Monocytes", "Unknown"}
+    rec = label_qualifiers.read(saved, "ct")  # the note went with its label; random counts: no genes
+    assert rec is None or "note" not in rec["clusters"].get("c", {})
+
+
 def test_a_labels_only_edit_of_an_old_format_file_is_read_in(tmp_path, backed):
     import h5py
     from scview.core import obs_writes
