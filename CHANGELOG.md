@@ -17,7 +17,8 @@ All notable changes to scView are documented here. The format is based on
 - Renaming a label in a column with label qualifiers (every AI or marker-score annotation) no longer reads the
   matrix when the new name cannot change the qualifiers: 0.7-1.0 s instead of 32-46 s on a 66,833-cell dataset,
   and about 50 MB instead of 0.5-1.8 GB. A merge, or a new name that brings a cluster into the comparisons (for
-  example "Unassigned"), still works the qualifiers out from the matrix.
+  example "Unassigned"), still works the qualifiers out from the matrix. Qualifiers recorded before this
+  release are worked out again from the matrix on their first rename, and reused after that.
 
 ### Fixed
 - A run whose memory fit was within 0.5 GB of the switch to large mode could get a different answer from its
