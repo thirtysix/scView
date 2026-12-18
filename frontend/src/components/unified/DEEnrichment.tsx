@@ -6,6 +6,7 @@ import {
   runGsea,
   type EnrichmentResult,
   type GeneListEnrichmentResponse,
+  type GseaRanking,
   type GseaResponse,
   type GseaTerm,
 } from "@/api/enrichment";
@@ -27,6 +28,9 @@ import { useViewStore } from "@/stores/viewStore";
 import { errorMessage } from "@/lib/errorMessage";
 
 type Side = "up" | "down";
+
+/** What a positive and a negative NES mean when a trend's genes are ranked by their bend. */
+const BEND_LABELS = { up: "Peak at the middle levels", down: "Dip at the middle levels" } as const;
 
 /** The cut-offs a run used, to tell when the table has moved on since. */
 interface RanWith {
@@ -78,6 +82,9 @@ export function DEEnrichment({
   const [gsea, setGsea] = useState<GseaResponse | null>(null);
   const [gseaLoading, setGseaLoading] = useState(false);
   const [gseaError, setGseaError] = useState<string | null>(null);
+  // A trend that tested a bend can be ranked by the bend instead of the rise or fall.
+  const canRankByBend = result.bend != null && !!result.result_id;
+  const [gseaRanking, setGseaRanking] = useState<GseaRanking>("linear");
   // A Reactome row's diagram, coloured by this DE result.
   const [openPathway, setOpenPathway] = useState<OpenPathway | null>(null);
   const openDiagram = useCallback(
@@ -104,6 +111,7 @@ export function DEEnrichment({
     setError(null);
     setGsea(null);
     setGseaError(null);
+    setGseaRanking("linear");
     setOpenPathway(null);
   }, [result]);
 
@@ -126,7 +134,9 @@ export function DEEnrichment({
     }
   }, [datasetId, query, collections, excludeRiboMito, pThreshold, fcThreshold]);
 
-  // Every tested gene, ranked by the test's statistic (signed -log10 p for pseudobulk).
+  // Every tested gene, ranked by the test's statistic (signed -log10 p for pseudobulk), or by
+  // a trend's bend statistic when asked.
+  const byBendAsked = canRankByBend && gseaRanking === "bend";
   const runGseaForResult = useCallback(async () => {
     setGseaLoading(true);
     setGseaError(null);
@@ -135,6 +145,7 @@ export function DEEnrichment({
         ...gseaSourceFromDE(result),
         collections: Array.from(collections),
         exclude_ribo_mito: excludeRiboMito,
+        ...(byBendAsked ? { ranking: "bend" as const } : {}),
       });
       setGsea(res);
     } catch (e) {
@@ -142,7 +153,7 @@ export function DEEnrichment({
     } finally {
       setGseaLoading(false);
     }
-  }, [datasetId, result, collections, excludeRiboMito]);
+  }, [datasetId, result, collections, excludeRiboMito, byBendAsked]);
 
   const { scoreGenes, scoringName } = useGeneSetScoring(datasetId, onScoreGeneSet, onGeneClick);
   const shown = data ? data[side].results : [];
@@ -162,13 +173,28 @@ export function DEEnrichment({
     [askCopilot, labelA, labelB, side, higherIn],
   );
 
+  // The shown run's own ranking, not the choice made since.
+  const byBend = gsea?.ranking === "bend";
   const gseaLabels = useMemo(
-    () => ({ up: `Higher in ${labelA}`, down: `Higher in ${labelB}` }),
-    [labelA, labelB],
+    () =>
+      byBend
+        ? { up: BEND_LABELS.up, down: BEND_LABELS.down }
+        : { up: `Higher in ${labelA}`, down: `Higher in ${labelB}` },
+    [labelA, labelB, byBend],
   );
 
   const askAboutGseaTerm = useCallback(
     (r: GseaTerm) => {
+      if (byBend) {
+        askCopilot(
+          `In a GSEA of a differential-expression trend over ordered levels from ${labelB} to ${labelA} ` +
+            `(all tested genes ranked by ${gsea?.rank_metric_label ?? "the bend statistic"}), the genes of ` +
+            `"${r.term}" (${collectionLabel(r)}) ${r.nes > 0 ? "peak" : "dip"} at the middle levels: NES ` +
+            `${r.nes.toFixed(2)}, FDR ${r.fdr.toExponential(2)}. Leading-edge genes: ` +
+            `${r.leading_edge.slice(0, 15).join(", ")}. What does this suggest biologically?`,
+        );
+        return;
+      }
       const higher = r.nes > 0 ? labelA : labelB;
       askCopilot(
         `In a GSEA of a differential-expression comparison of ${labelA} vs ${labelB} (all tested genes ` +
@@ -178,7 +204,7 @@ export function DEEnrichment({
           `${r.leading_edge.slice(0, 15).join(", ")}. What does this suggest biologically?`,
       );
     },
-    [askCopilot, labelA, labelB, gsea],
+    [askCopilot, labelA, labelB, gsea, byBend],
   );
 
   const exportCsv = useCallback(() => {
@@ -252,13 +278,38 @@ export function DEEnrichment({
         <button
           onClick={runGseaForResult}
           disabled={gseaLoading || result.genes.length === 0 || collections.size === 0}
-          title="GSEA on every tested gene, ranked: no cut-off"
+          title={
+            byBendAsked
+              ? "GSEA on every tested gene, ranked by its bend: no cut-off"
+              : "GSEA on every tested gene, ranked: no cut-off"
+          }
           className="flex items-center gap-1.5 rounded-md border border-primary px-3 py-1.5 font-medium text-primary transition hover:bg-primary/5 disabled:opacity-50"
         >
           {gseaLoading && <Loader2 className="h-3 w-3 animate-spin" />}
           GSEA
         </button>
       </div>
+
+      {canRankByBend && (
+        <div className="flex items-center justify-end gap-1.5 text-[11px] text-slate-500">
+          <span>GSEA:</span>
+          <Help id="enrichment.gsea-rank-by" align="right">Rank by</Help>
+          <div role="group" aria-label="GSEA ranking" className="flex rounded-md border border-slate-200 p-0.5">
+            {(["linear", "bend"] as const).map((k) => (
+              <button
+                key={k}
+                onClick={() => setGseaRanking(k)}
+                aria-pressed={gseaRanking === k}
+                className={`rounded px-2 py-0.5 transition ${
+                  gseaRanking === k ? "bg-primary font-medium text-white" : "text-slate-500 hover:text-slate-700"
+                }`}
+              >
+                {k === "linear" ? "trend" : "bend"}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <button
         onClick={() => setShowSets((v) => !v)}
@@ -389,7 +440,11 @@ export function DEEnrichment({
         <div className="flex flex-col gap-1.5 border-t border-slate-100 pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <h4 className="text-[11px] font-semibold text-slate-700">
-              <Help id="enrichment.gsea">GSEA: every tested gene, ranked</Help>
+              {byBend ? (
+                <Help id="enrichment.gsea-bend">GSEA: every tested gene, ranked by bend</Help>
+              ) : (
+                <Help id="enrichment.gsea">GSEA: every tested gene, ranked</Help>
+              )}
             </h4>
             <ScoringMethodChoice label="Score terms with" className="ml-auto" />
           </div>

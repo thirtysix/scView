@@ -222,4 +222,59 @@ describe("DEEnrichment", () => {
     fireEvent.click(screen.getByRole("button", { name: "GSEA" }));
     expect(await screen.findByText(/GSEA: API 400: Pick fewer collections/)).toBeInTheDocument();
   });
+  describe("a trend with a bend tested", () => {
+    const BENT: DEResponse = {
+      ...RESULT, result_id: "trend1",
+      bend: RESULT.genes.map((g) => ({ gene: g.gene, bend: 0.1, stat: 1, pval: 0.5, pval_adj: 0.6 })),
+    };
+    const BEND_GSEA: GseaResponse = {
+      ...GSEA, ranking: "bend", rank_metric: "bend_stat",
+      rank_metric_label: "bend statistic (+ = peak at the middle levels, − = dip)",
+    };
+
+    it("offers Rank by trend | bend and sends ranking bend only when chosen", async () => {
+      runGsea.mockResolvedValue(GSEA);
+      setup(1, BENT);
+      const trend = screen.getByRole("button", { name: "trend" });
+      expect(trend).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(screen.getByRole("button", { name: "GSEA" }));
+      await waitFor(() => expect(runGsea).toHaveBeenCalledTimes(1));
+      expect(runGsea).toHaveBeenLastCalledWith("d1", {
+        de_result_id: "trend1", collections: ["h.all"], exclude_ribo_mito: true,
+      });
+      runGsea.mockResolvedValue(BEND_GSEA);
+      fireEvent.click(screen.getByRole("button", { name: "bend" }));
+      expect(screen.getByRole("button", { name: "bend" })).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(screen.getByRole("button", { name: "GSEA" }));
+      await waitFor(() => expect(runGsea).toHaveBeenCalledTimes(2));
+      expect(runGsea).toHaveBeenLastCalledWith("d1", {
+        de_result_id: "trend1", collections: ["h.all"], exclude_ribo_mito: true, ranking: "bend",
+      });
+    });
+
+    it("names the directions peak and dip for a bend run, and asks the co-pilot in those words", async () => {
+      runGsea.mockResolvedValue(BEND_GSEA);
+      setup(1, BENT);
+      fireEvent.click(screen.getByRole("button", { name: "bend" }));
+      fireEvent.click(screen.getByRole("button", { name: "GSEA" }));
+      await screen.findByText("HALLMARK_INTERFERON_GAMMA_RESPONSE");
+      expect(screen.getByText("GSEA: every tested gene, ranked by bend")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Peak at the middle levels · 1 set/ })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Dip at the middle levels · 1 set/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Higher in STIM/ })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTitle("Ask the co-pilot about this pathway"));
+      const asked = useViewStore.getState().pendingAsk ?? "";
+      expect(asked).toContain("peak at the middle levels: NES 2.05");
+      expect(asked).toContain("ranked by bend statistic");
+    });
+
+    it("offers no choice without a bend, and goes back to trend for a new result", async () => {
+      const { rerender } = setup(1, { ...RESULT, result_id: "r1" });
+      expect(screen.queryByRole("button", { name: "bend" })).not.toBeInTheDocument();
+      rerender(1, BENT);
+      fireEvent.click(screen.getByRole("button", { name: "bend" }));
+      rerender(1, { ...BENT, result_id: "trend2" });
+      expect(screen.getByRole("button", { name: "trend" })).toHaveAttribute("aria-pressed", "true");
+    });
+  });
 });

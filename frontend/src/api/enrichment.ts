@@ -77,6 +77,8 @@ export interface GseaGene {
   score?: number | null;
 }
 
+export type GseaRanking = "linear" | "bend";
+
 export interface GseaRequest {
   /** A DE result by the id its response carried (the server keeps the last few) ... */
   de_result_id?: string;
@@ -87,6 +89,9 @@ export interface GseaRequest {
   group?: string;
   collections: string[];
   exclude_ribo_mito: boolean;
+  /** A stored trend result with a bend tested can be ranked by the bend (+ = peak at the middle
+   *  levels); left unset, by its linear result. */
+  ranking?: GseaRanking;
   /** Left unset, the backend picks as many as its cost budget allows. */
   permutations?: number;
   max_terms?: number;
@@ -120,8 +125,12 @@ export interface GseaSide {
 }
 
 export interface GseaResponse {
-  rank_metric: "wilcoxon_score" | "t_score" | "logreg_coef" | "signed_log10_p" | "marker_score";
+  rank_metric:
+    | "wilcoxon_score" | "t_score" | "logreg_coef" | "signed_log10_p" | "marker_score"
+    | "bend_stat" | "bend_signed_log10_p";
   rank_metric_label: string;
+  /** What a stored DE result was ranked by (absent from older servers = linear). */
+  ranking?: GseaRanking;
   n_genes_ranked: number;
   n_excluded_ribo_mito: number;
   n_sets_tested: number;

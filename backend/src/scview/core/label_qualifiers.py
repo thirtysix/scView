@@ -31,6 +31,8 @@ weakly, "Astrocytes (radial glia markers)" for an AI label whose markers best ma
 (``pipeline._label_notes``). A note stays through a rename of other labels, not of its own. Since v1.02 a
 label whose type lacks a gene most of the cluster's cells detect gets "Plasma cells (absent marker MS4A1
 detected)" (``core/absent_markers.py``; the entry keeps ``absent``, read by ``cluster_evidence``).
+Since v1.04 a new name for one label keeps the recorded genes when they cannot change
+(``stored_for_rename``): a dataset on disk is then renamed without reading its matrix.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ import json
 import logging
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -64,6 +67,12 @@ MIN_LOG_DIFF = 1.0
 # MINUS_MIN_REFERENCE of its cells, the cluster in at most MINUS_MAX_DETECTION.
 MINUS_MIN_REFERENCE = 0.5
 MINUS_MAX_DETECTION = 0.1
+
+# The version of the rules that pick a cluster's genes, written into the record. BUMP IT whenever
+# anything a pick depends on changes (cutoffs, ``informative``, ``lineage_gene_ok``, ``plan``, the minus
+# slot, the scores): ``stored_for_rename`` reuses a record's genes only when it was made by these rules
+# (v1.04; a record from before v0.92 kept IGKC on luminal cells, which the lineage rule now refuses).
+RULES_VERSION = 1
 
 CUTOFFS = {
     "min_cells": MIN_CELLS, "plus_min_detection": PLUS_MIN_DETECTION, "plus_min_gain": PLUS_MIN_GAIN,
@@ -193,7 +202,7 @@ def qualifiers(sums: np.ndarray, detected: np.ndarray, sizes: np.ndarray, names:
         i, r = pos[g], [pos[x] for x in ref if x in pos]
         n_c, n_r = float(sizes[i]), float(sizes[r].sum()) if r else 0.0
         entry: dict[str, Any] = {"versus": versus, "reference": ref, "n_cells": int(n_c),
-                                 "plus": [], "minus": []}
+                                 "n_reference": int(n_r), "plus": [], "minus": []}
         if n_c < MIN_CELLS or n_r < MIN_CELLS:
             entry["skipped"] = "too few cells to compare"
             out[g] = entry
@@ -232,7 +241,7 @@ def drop(adata, target: str) -> None:
 
 
 def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
-          notes: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+          notes: dict[str, dict[str, Any]] | None = None, stored: Stored | None = None) -> dict[str, Any]:
     """Write ``<target>_qualified`` and its record for the clusters of ``groupby``.
 
     Returns what the step records ({} when nothing was qualified). Any earlier
@@ -244,7 +253,13 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
 
     ``notes`` (v0.97): {cluster: {"note", "kind", "label", "evidence"}}, an evidence note the
     annotator gives a label ("weak marker match", "radial glia markers"), shown before the genes.
-    A note is kept only while the cluster still carries the ``label`` it was given for."""
+    A note is kept only while the cluster still carries the ``label`` it was given for.
+
+    ``stored`` (v1.04, ``stored_for_rename``): the gene qualifiers taken from the record, in place
+    of the matrix."""
+    # Held until the new record is set: a freed record's address can be the new one's, and a
+    # labels-only save (``obs_writes.uns_snapshot``) tells a replaced entry by its id.
+    previous = adata.uns.get(record_key(target))  # noqa: F841
     drop(adata, target)
     try:
         labels = cluster_labels(adata, groupby, target)
@@ -262,7 +277,9 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
         return {}
     found: dict[str, dict[str, Any]] | None = {}
     try:
-        if todo:
+        if todo and stored is not None:
+            found = None if stored.found is None else {g: dict(stored.found[g]) for g in todo}
+        elif todo:
             found = _gene_qualifiers(adata, groupby, labels, todo, matrix)
     except Exception as exc:  # never fail the annotation for a qualifier
         logger.warning("Label qualifiers for '%s' failed: %s", target, exc)
@@ -290,6 +307,7 @@ def apply(adata, groupby: str, target: str, matrix=None, on_failure=None,
         "groupby": groupby,
         "clusters": {g: {"label": labels[g], **e} for g, e in found.items()},
         "cutoffs": CUTOFFS,
+        "rules": RULES_VERSION,
     })
     logger.info("Label qualifiers: %d of %d clusters considered, %d notes -> obs['%s']",
                 n_q, len(todo), len(kept), column_name(target))
@@ -325,9 +343,10 @@ def read(adata, target: str) -> dict[str, Any] | None:
         return None
 
 
-def follow_rename(adata, column: str, large: bool = False) -> None:
+def follow_rename(adata, column: str, large: bool = False, stored: Stored | None = None) -> None:
     """After a label of ``column`` was renamed or merged: work the qualifiers out again
-    (a merge changes which clusters share a label); a large dataset's are dropped."""
+    (a merge changes which clusters share a label); a large dataset's are dropped.
+    ``stored``: ``stored_for_rename`` taken before the rename, so no matrix is read."""
     rec = read(adata, column)
     if rec is None:
         return
@@ -339,4 +358,81 @@ def follow_rename(adata, column: str, large: bool = False) -> None:
                  **({"evidence": e["evidence"]} if e.get("evidence") else {}),
                  **({"absent": e["absent"]} if e.get("absent") else {})}
              for g, e in (rec.get("clusters") or {}).items() if isinstance(e, dict) and e.get("note")}
-    apply(adata, str(rec.get("groupby") or ""), column, notes=notes)
+    apply(adata, str(rec.get("groupby") or ""), column, notes=notes, stored=stored)
+
+
+# What ``qualifiers`` writes for a cluster (the record adds the label and any note)
+_GENE_FIELDS = ("versus", "reference", "n_cells", "n_reference", "plus", "minus", "skipped")
+
+
+@dataclass(frozen=True)
+class Stored:
+    """The gene qualifiers ``apply`` would work out after a rename, read from the record:
+    ``found`` as ``_gene_qualifiers`` gives it (None when the grouping has no stored markers)."""
+    found: dict[str, dict[str, Any]] | None
+
+
+def stored_for_rename(adata, column: str, old: str, new: str) -> Stored | None:
+    """Before the label ``old`` of ``column`` gets the new name ``new`` (not a label yet: no
+    merge): the gene qualifiers ``apply`` would work out again after the rename, taken from
+    the record, or None when only the matrix can say (and with no record).
+
+    The genes depend on a label only through ``plan`` (siblings, which a fresh name keeps,
+    and ``needs_context``) and ``lineage_gene_ok``. So the recorded genes stand when every
+    cluster planned after the rename was planned before with the same comparison, is in
+    the record for its current label, size and reference size (cells filtered since change the
+    pooled reference), the record was made by today's rules (``RULES_VERSION``), and the new name neither lets in an immune
+    receptor gene the old one kept out nor keeps out one of its genes. A cluster the rename
+    takes out of the plan ("Unknown" -> "Monocytes") loses its genes; one it puts in
+    ("Monocytes" -> "Unknown") needs the matrix."""
+    rec = read(adata, column)
+    if rec is None or column not in adata.obs.columns:
+        return None
+    try:
+        col = adata.obs[column]
+        if col.dtype.name != "category":
+            return None
+        cats = set(map(str, col.cat.categories))
+        if old not in cats or new in cats:
+            return None
+        groupby = str(rec.get("groupby") or "")
+        before = cluster_labels(adata, groupby, column)
+        if not before:
+            return Stored(found={})  # per-cell labels: ``apply`` drops the record
+        after = {g: new if lab == old else lab for g, lab in before.items()}
+        todo = plan(after)
+        from scview.core.ora_background import resolve_markers_key
+
+        key = resolve_markers_key(adata.uns, groupby)
+        if todo and (key is None or adata.uns.get(key) is None):
+            return Stored(found=None)  # as ``_gene_qualifiers`` without stored markers
+        if todo and rec.get("rules") != RULES_VERSION:
+            return None  # made by other picking rules (or before v1.04): worked out again once
+        planned = plan(before)
+        clusters = rec.get("clusters") or {}
+        sizes = adata.obs[groupby].astype(str).value_counts()
+        found: dict[str, dict[str, Any]] = {}
+        for g, (versus, ref) in todo.items():
+            e = clusters.get(g)
+            if (planned.get(g) != (versus, ref) or not isinstance(e, dict) or e.get("versus") != versus
+                    or e.get("reference") != ref or e.get("label") != before[g]
+                    or e.get("n_cells") != int(sizes.get(g, 0))
+                    or e.get("n_reference") != int(sum(int(sizes.get(x, 0)) for x in ref))):
+                return None
+            if after[g] != before[g] and not _same_lineage_genes(e, before[g], after[g]):
+                return None
+            found[g] = {k: e[k] for k in e if k in _GENE_FIELDS}
+        return Stored(found=found)
+    except Exception as exc:  # the matrix then decides, as before
+        logger.warning("Label qualifiers of '%s' not read for a rename: %s", column, exc)
+        return None
+
+
+def _same_lineage_genes(entry: dict[str, Any], old: str, new: str) -> bool:
+    """Whether ``entry``'s genes, picked under the label ``old``, are the ones ``new`` picks:
+    ``new`` lets in no immune receptor gene ``old`` kept out (one might outrank them), and keeps
+    out none of them (a gene it keeps out that was not picked ranked below them anyway)."""
+    if any(rx.search(new) and not rx.search(old) for rx in (_B_LABEL, _T_LABEL)):
+        return False
+    genes = np.asarray([str(x) for x in (*entry.get("plus", []), *entry.get("minus", []))], dtype=object)
+    return bool(lineage_gene_ok(genes, new).all())

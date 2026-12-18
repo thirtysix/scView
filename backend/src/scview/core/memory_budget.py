@@ -173,6 +173,13 @@ def release_memory() -> None:
         pass
 
 
+def settled_used() -> int | None:
+    """What is used once freed memory is given back (``release_memory``): the floor a
+    decision near its switch reads (``large_run.mode_rule``), not the moment's swing."""
+    release_memory()
+    return read_budget().used_bytes
+
+
 _unclean_restart: dict | None = None
 _marker: Path | None = None  # where mark_running wrote this run's marker
 

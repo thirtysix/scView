@@ -211,6 +211,9 @@ class GseaRequest(BaseModel):
     column: str = ""
     group: str = ""
     rank_by: Literal["auto", "score", "signed_p"] = "auto"
+    # A stored DE result's linear result (every DE), or the bend of a trend that tested one
+    # (/de/trend with trend="linear+quadratic"): positive NES = the set peaks at the middle levels.
+    ranking: Literal["linear", "bend"] = "linear"
     collections: list[str] | None = None  # None: the dataset species' defaults
     # Left out of the ranking altogether (see EnrichmentComputeRequest.exclude_ribo_mito).
     exclude_ribo_mito: bool = True
@@ -247,8 +250,9 @@ class GseaSide(BaseModel):
 
 class GseaResponse(BaseModel):
     panel_caution: str | None = None
-    rank_metric: str  # wilcoxon_score | signed_log10_p | marker_score
+    rank_metric: str  # wilcoxon_score | signed_log10_p | marker_score | bend_stat ...
     rank_metric_label: str
+    ranking: str = "linear"  # linear | bend (GseaRequest.ranking)
     n_genes_ranked: int
     n_excluded_ribo_mito: int
     n_sets_tested: int
@@ -916,12 +920,20 @@ async def compute_gsea(
     return await asyncio.to_thread(_compute_gsea, dataset_id, adaptor, body, settings)
 
 
+BEND_NEEDS_TREND = (
+    "Ranking by bend needs a DE trend result that tested a bend: run Ordered (trend) with "
+    "'Also test a bend' (trend=\"linear+quadratic\"), then GSEA on that result."
+)
+
+
 def _gsea_ranking(dataset_id: str, adaptor, body: GseaRequest) -> gsea.Ranking:
     sources = sum(bool(x) for x in (body.de_result_id, body.genes, body.group))
     if sources != 1:
         raise HTTPException(
             status_code=400, detail="Send one of: a DE result's id, its genes, or a marker group."
         )
+    if body.ranking == "bend" and not body.de_result_id:
+        raise HTTPException(status_code=422, detail=BEND_NEEDS_TREND)
     try:
         if body.de_result_id:
             stored = de_results.recall(dataset_id, body.de_result_id)
@@ -933,6 +945,11 @@ def _gsea_ranking(dataset_id: str, adaptor, body: GseaRequest) -> gsea.Ranking:
                         f"{de_results.KEEP}); run the DE again, then GSEA."
                     ),
                 )
+            if body.ranking == "bend":
+                if stored.bend is None:
+                    raise HTTPException(status_code=422, detail=BEND_NEEDS_TREND)
+                return gsea.ranking_from_bend(stored.bend, rank_by=body.rank_by,
+                                              exclude_ribo_mito=body.exclude_ribo_mito)
             return gsea.ranking_from_de(
                 stored.rows(), rank_by=body.rank_by, exclude_ribo_mito=body.exclude_ribo_mito,
                 score_metric=stored.score_metric,
@@ -992,6 +1009,8 @@ def _compute_gsea(dataset_id: str, adaptor, body: GseaRequest, settings: Setting
         "min_size": body.min_size, "max_size": body.max_size,
         "permutations": body.permutations, "seed": body.seed,
     }
+    if body.ranking != "linear":  # linear keys (and stored result ids) stay as before
+        params["ranking"] = body.ranking
     key = gsea.cache_key(ranking, _collections_fingerprint(collections, store), params)
     run = gsea.cached(key)
     hit = run is not None
@@ -1041,6 +1060,7 @@ def _compute_gsea(dataset_id: str, adaptor, body: GseaRequest, settings: Setting
         panel_caution=enrichment_caution(adaptor.adata),
         rank_metric=ranking.metric,
         rank_metric_label=gsea.RANK_LABELS[ranking.metric],
+        ranking=body.ranking,
         n_genes_ranked=len(ranking.genes),
         n_excluded_ribo_mito=ranking.n_excluded_ribo_mito,
         n_sets_tested=run.n_sets,
@@ -1077,18 +1097,21 @@ def _keep_gsea(dataset_id: str, adaptor, body: GseaRequest, ranking, collections
         stored = de_results.recall(dataset_id, body.de_result_id)
         what = f"DE '{stored.label}'" if stored is not None else f"DE {body.de_result_id}"
         source = body.de_result_id
+        if body.ranking == "bend":  # its own key: a newer result of the same key supersedes
+            what, source = f"{what} ranked by bend", f"{source}|bend"
     elif body.group:
         what, source = f"'{body.column}' = {body.group}", f"{body.column}|{body.group}"
     else:
         what, source = "a gene ranking", "genes"
     terms = [{"side": "up", **r} for r in run.up] + [{"side": "down", **r} for r in run.down]
-    value = {"terms": terms, "rank_metric": ranking.metric, "n_genes_ranked": len(ranking.genes),
+    value = {"terms": terms, "rank_metric": ranking.metric, "ranking": body.ranking,
+             "n_genes_ranked": len(ranking.genes),
              "n_sets_tested": run.n_sets, "permutations": run.permutations}
     fut = results_store.keep(
         dataset_id, "gsea", value, key=f"{source}|{','.join(collections)}", result_id=result_id,
         label=f"GSEA of {what} ({', '.join(collections)})", adaptor=adaptor,
         params={**params, "permutations": run.permutations, "collections": collections,
-                "rank_metric": ranking.metric,
+                "rank_metric": ranking.metric, "ranking": body.ranking,
                 "de_result_id": body.de_result_id or None, "column": body.column or None,
                 "group": body.group or None, "exclude_ribo_mito": body.exclude_ribo_mito})
     return result_id if fut is not None else None

@@ -481,9 +481,14 @@ LARGE_LAYOUT_REASON = ("This dataset is in large-dataset layout (its counts and 
                        "read into memory.")
 
 
+# How near the switch a fit is read again after giving memory back (``mode_rule``): "used"
+# rose 0.35-0.37 GB in 0.04 s between a preflight and its run (pilot round 4).
+SETTLE_BAND = 512 * 1024**2
+
+
 def mode_rule(requested: str, need: Callable[[], tuple[int, ...]], *, used: int | None,
               limit: int | None, cached: int = 0, light: bool = False,
-              large: bool = False) -> ModeChoice:
+              large: bool = False, settle: Callable[[], int | None] | None = None) -> ModeChoice:
     """THE rule for large-dataset mode or in memory: the run (``choose_mode``) and its
     preflight (``preflight.dataset_preflight``: the pre-run note, the MCP ``run_pipeline``
     check, the doublet alternative) both ask it, so they cannot disagree on the same inputs.
@@ -496,7 +501,13 @@ def mode_rule(requested: str, need: Callable[[], tuple[int, ...]], *, used: int 
     open datasets (``cached`` bytes) closed. ``need`` is only called for "auto" under a
     known limit; for a dataset not open yet it gives a third number, what opening it adds
     (``opening_need``), counted as used, as the run will find it. Raises ``ValueError`` for
-    a ``requested`` value that is not auto / on / off."""
+    a ``requested`` value that is not auto / on / off.
+
+    ``settle``: gives memory back and returns what is used after (``memory_budget.settled_used``),
+    asked only when the fit is within ``SETTLE_BAND`` of the switch. Freed memory glibc still
+    holds swings "used" by a few hundred MB from one second to the next, so a preflight and the
+    run 0.04 s after it, both reading raw, flipped on the same dataset (pilot rounds 3 and 4:
+    fits by 0.05 GB, then used +0.35 GB); both read the floor at the switch instead."""
     from scview.core.dataset_manager import LOAD_MARGIN, working_reserve
 
     requested = check_chunked(requested)
@@ -513,10 +524,17 @@ def mode_rule(requested: str, need: Callable[[], tuple[int, ...]], *, used: int 
     got = need()
     total, run = max(0, int(got[0])), got[1]
     opening = len(got) > 2
-    if opening:  # not open yet: what opening it adds is used by the time the run starts
-        used += int(got[2])
-    free = max(0, limit - used) + max(0, int(cached))
+    added = int(got[2]) if opening else 0  # not open yet: what opening it adds is used by the run
     reserve = working_reserve(limit)
+
+    def free_at(now: int) -> int:
+        return max(0, limit - now - added) + max(0, int(cached))
+
+    free = free_at(used)
+    if settle is not None and abs(total * LOAD_MARGIN + reserve - free) <= SETTLE_BAND:
+        settled = settle()
+        if settled is not None:
+            free = free_at(settled)
     fits = total * LOAD_MARGIN + reserve <= free
     reason = ("Once this dataset is open, in memory " if opening else "In memory ")
     reason += (f"the run needs about {total / GB:.1f} GB more at its peak; scView has "
@@ -541,7 +559,8 @@ def choose_mode(dm, dataset_id: str, adaptor, steps: list[str], params) -> ModeC
                      lambda: in_memory_need(adaptor, steps, params),
                      used=budget.used_bytes, limit=budget.limit_bytes,
                      cached=preflight.cached_others(dm, dataset_id).bytes,
-                     light=not large and light_run_ok(path, steps), large=large)
+                     light=not large and light_run_ok(path, steps), large=large,
+                     settle=memory_budget.settled_used)
 
 
 # ---------------------------------------------------------------------------

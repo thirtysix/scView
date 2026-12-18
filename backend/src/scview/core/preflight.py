@@ -3469,7 +3469,7 @@ def run_mode(dm, dataset_id: str, adaptor, files: list, steps: list[str], params
     return large_run.mode_rule(params.chunked, need, used=avail.used_bytes,
                                limit=avail.limit_bytes, cached=cached.bytes,
                                light=not large and bool(path) and large_run.light_run_ok(path, steps),
-                               large=large)
+                               large=large, settle=memory_budget.settled_used)
 
 
 # Memory the first neighbour graph or UMAP in a fresh process keeps (numba's compiled
