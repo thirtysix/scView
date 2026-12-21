@@ -236,7 +236,7 @@ def test_compiled_kernels_match_numpy_paths(monkeypatch):
                                                                            0.25, 1.2, groups)[:2],
                eq.common_dispersion(C, X, off, groups))
     np.testing.assert_allclose(with_k[0], without[0], rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(with_k[1], without[1], rtol=1e-7, atol=1e-9)  # statsmodels ~ R to 1e-9
+    np.testing.assert_allclose(with_k[1], without[1], rtol=1e-12, atol=1e-12)  # same rules, numba or numpy
     np.testing.assert_allclose(with_k[2], without[2], rtol=1e-8)
     np.testing.assert_allclose(with_k[3][0], without[3][0], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(with_k[3][1], without[3][1], rtol=1e-10, atol=1e-12)
