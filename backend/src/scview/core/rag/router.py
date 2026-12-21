@@ -173,6 +173,9 @@ _RESULT_FACET_HINTS = {
            # clusters led by immune receptor V genes (cluster QC receptor_split / receptor_clone, v1.01)
            "v gene", "v-gene", "v segment", "receptor gene", "immunoglobulin", "ighv", "igkv", "iglv", "trav",
            "trbv", "split by receptor", "split by clone", "clonal", "expanded clone",
+           # clusters set apart by one gene alone (cluster QC one_gene, v1.05)
+           "led by one gene", "apart by one gene", "one-gene", "single-gene cluster", "only one marker",
+           "split on one gene", "split by one gene",
            # clusters almost all from one sample (confounding.single_sample_for, cluster QC note)
            "one sample", "single sample", "one donor", "single donor", "sample-specific",
            "donor-specific", "from one patient",
