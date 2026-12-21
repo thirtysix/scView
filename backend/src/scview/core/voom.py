@@ -204,35 +204,22 @@ class EBayes:
 
 
 def ebayes(fit: LmFit, coef: int, robust: bool = False) -> EBayes:
-    """Moderated t-test of one coefficient: each gene's residual variance is
-    squeezed toward a prior fitted to them all (limma eBayes, ``robust`` as its
-    argument), and the t-test takes the prior's degrees of freedom too."""
-    from scview.core.composition import fit_f_dist, fit_f_dist_robust
+    """Moderated t-test of coefficient ``coef`` (Smyth 2004): each gene's residual variance is
+    replaced by its posterior given a scaled inverse chi-square prior fitted to all genes
+    (core/composition.py ``squeeze``; ``robust`` as limma eBayes' argument, Phipson et al. 2016),
+    and the t statistic is referred to a t distribution on the residual df plus the prior df, at
+    most the residual df of all genes together (eBayes' ``df.total``, per its help page)."""
+    from scview.core.composition import squeeze
 
     df = fit.df_residual
     if df < 1:
-        raise VoomError("No residual degrees of freedom: too few samples for the design.")
-    s2 = fit.s2
-    G = len(s2)
-    if G < 3:
-        s0, prior = float("nan"), np.zeros(G)
-    elif robust:
-        s0, prior = fit_f_dist_robust(s2, df)
-    else:
-        s0, d = fit_f_dist(s2, df)
-        prior = np.full(G, d)
-    if not np.isfinite(s0):
-        s_post, prior = s2.copy(), np.zeros(G)
-    else:
-        with np.errstate(invalid="ignore"):
-            s_post = np.where(np.isfinite(prior), (df * s2 + prior * s0) / (df + prior), s0)
-    df_total = np.minimum(df + prior, df * G)  # limma caps at the pooled residual df
+        raise VoomError("No residual degrees of freedom: the moderated t-test needs replicates.")
+    s0, common, each, post = squeeze(fit.s2, df, robust)
+    df_total = np.minimum(df + each, df * len(fit.s2))
     b = fit.coef[coef]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = b / (fit.stdev_unscaled[coef] * np.sqrt(s_post))
-    p = 2 * stats.t.sf(np.abs(t), df_total)
-    return EBayes(logfc=b, t=t, p=p, s2_post=s_post, s2_prior=float(s0),
-                  df_prior=float(np.max(prior)) if G else 0.0, df_total=df_total)
+    t = b / (fit.stdev_unscaled[coef] * np.sqrt(post))
+    p = 2.0 * stats.t.sf(np.abs(t), df_total)
+    return EBayes(logfc=b, t=t, p=p, s2_post=post, s2_prior=s0, df_prior=common, df_total=df_total)
 
 
 # ---------------------------------------------------------------------------
