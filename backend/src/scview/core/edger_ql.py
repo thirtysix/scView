@@ -292,10 +292,74 @@ def lowess_delta(x: np.ndarray, npts: int = 200) -> float:
     return float(tail[0] / npts)
 
 
+def _clowess_numpy(x: np.ndarray, y: np.ndarray, f: float, nsteps: int, delta: float) -> np.ndarray:
+    """``_clowess_loop`` without numba (same rules, same numbers): numpy over all points at each
+    fitting point, h as the q-th smallest distance."""
+    n = len(x)
+    fit = np.empty(n)
+    if n == 0:
+        return fit
+    q = min(max(int(math.floor(f * n)), 2), n)
+    tiny_sd = 0.001 * (x[-1] - x[0])
+    rw = np.ones(n)
+    for step in range(nsteps + 1):
+        last = -1
+        i = 0
+        while i < n:
+            x0 = x[i]
+            d = np.abs(x - x0)
+            h = np.partition(d, q - 1)[q - 1]
+            if h > 0.0:
+                t = d / h
+                w = np.where(t <= 0.001, 1.0, np.where(t > 0.999, 0.0, (1.0 - np.minimum(t, 1.0) ** 3) ** 3))
+            else:
+                w = (d <= 0.0).astype(np.float64)
+            w *= rw
+            sw = w.sum()
+            if sw > 0.0:
+                mx = (w * x).sum() / sw
+                my = (w * y).sum() / sw
+                sxx = (w * (x - mx) ** 2).sum()
+                if math.sqrt(sxx / sw) > tiny_sd:
+                    fit[i] = my + (w * (x - mx) * (y - my)).sum() / sxx * (x0 - mx)
+                else:
+                    fit[i] = my
+            else:
+                fit[i] = y[i]
+            j = int(np.searchsorted(x, x0, side="right"))  # past the points tied with x0
+            fit[i + 1:j] = fit[i]
+            if last >= 0 and i - last > 1:
+                fit[last + 1:i] = fit[last] + (fit[i] - fit[last]) * (x[last + 1:i] - x[last]) / (x0 - x[last])
+            last = j - 1
+            if last >= n - 1:
+                break
+            i = max(last + 1, int(np.searchsorted(x, x[last] + delta, side="right")) - 1)
+        if step == nsteps:
+            break
+        res = np.abs(y - fit)
+        c = 6.0 * np.median(res)
+        if c <= 0.0 or c < 1e-7 * res.mean():
+            break
+        u = res / c
+        rw = np.where(u <= 0.001, 1.0, np.where(u > 0.999, 0.0, (1.0 - np.minimum(u, 1.0) ** 2) ** 2))
+    return fit
+
+
 def r_lowess(x: np.ndarray, y: np.ndarray, f: float, iterations: int = 3) -> np.ndarray:
-    """R's lowess(x, y, f, iter) fitted values in the input order (statsmodels' implementation of
-    the same Cleveland algorithm; delta = 1% of the range as R's default)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """R's lowess(x, y, f, iter) fitted values in the input order, delta = 1% of the range of x (R's
+    default): Cleveland's (1979) robust locally weighted regression, with the details R's lowess
+    settles matched by black-box runs (see ``_clowess_loop``; numpy ``_clowess_numpy`` without numba).
+    Agrees with R 4.6.1 to ~1e-14; statsmodels' lowess, a different reading of the same paper,
+    differs from R by up to ~1e-5 with delta > 0 and more on tied x."""
+    x = np.asarray(x, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    order = np.argsort(x, kind="stable")
+    xs, ys = np.ascontiguousarray(x[order]), np.ascontiguousarray(y[order])
+    delta = 0.01 * float(xs[-1] - xs[0]) if len(xs) else 0.0
+    k = _kernels().get("clowess")
+    fit = np.empty(len(x))
+    fit[order] = (k if k is not None else _clowess_numpy)(xs, ys, float(f), int(iterations), delta)
+    return fit
 
 
 # ---------------------------------------------------------------------------
@@ -973,8 +1037,115 @@ def _one_group_loop(y, off, phi, b, tol, maxit):
 def _clowess_loop(x, y, f, nsteps, delta):
     """Cleveland's (1979, 1981) LOWESS on sorted x: local linear fits with tricube weights over the
     f*n nearest points, ``nsteps`` robustness iterations with bisquare weights (6 x median absolute
-    residual), fits only at points more than ``delta`` apart, linear interpolation between."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    residual), fits only at points more than ``delta`` apart, linear interpolation between.
+
+    Written from Cleveland (1979) section 2 and R's ?lowess: at a fitting point x0, h is the
+    distance to its q-th nearest point (q = floor(f n), x0 itself counted), found from a window of
+    q consecutive sorted points slid right while that brings it nearer; every point within h gets
+    tricube weight (1 - (d/h)^3)^3 times its robustness weight, and the fit is the weighted
+    least-squares line at x0. Robustness weights are the bisquare (1 - u^2)^2 of u = residual /
+    (6 x median absolute residual). Points tied in x share a fit. Matched to R 4.6.1's lowess by
+    black-box runs: tricube weight 1 within 0.001 h and 0 beyond 0.999 h, bisquare weight 1 for
+    u <= 0.001 and 0 for u > 0.999; when h is 0 every point
+    at x0 counts fully; a local mean instead of a line when the weighted SD of x in the window is
+    at most 0.001 x the range of x; iteration stops when 6 x the median absolute residual falls
+    below 1e-7 x their mean; the next fitting point is the last one within ``delta`` of the
+    previous (at least one point on)."""
+    n = x.shape[0]
+    fit = np.empty(n)
+    if n == 0:
+        return fit
+    q = int(math.floor(f * n))
+    q = min(max(q, 2), n)
+    tiny_sd = 0.001 * (x[n - 1] - x[0])
+    rw = np.ones(n)
+    res = np.empty(n)
+    wt = np.empty(n)
+    for step in range(nsteps + 1):
+        lo = 0
+        last = -1
+        i = 0
+        while i < n:
+            x0 = x[i]
+            while lo + q < n and x[lo + q] - x0 < x0 - x[lo]:
+                lo += 1
+            h = max(x0 - x[lo], x[lo + q - 1] - x0)
+            a = lo
+            while a > 0 and x0 - x[a - 1] <= h:
+                a -= 1
+            b = lo + q - 1
+            while b < n - 1 and x[b + 1] - x0 <= h:
+                b += 1
+            sw = 0.0
+            sx = 0.0
+            sy = 0.0
+            for j in range(a, b + 1):
+                d = abs(x[j] - x0)
+                if h <= 0.0:
+                    w = 1.0 if d <= 0.0 else 0.0
+                else:
+                    t = d / h
+                    if t <= 0.001:
+                        w = 1.0
+                    elif t > 0.999:
+                        w = 0.0
+                    else:
+                        t = 1.0 - t * t * t
+                        w = t * t * t
+                w *= rw[j]
+                wt[j] = w
+                sw += w
+                sx += w * x[j]
+                sy += w * y[j]
+            if sw > 0.0:
+                mx = sx / sw
+                my = sy / sw
+                sxx = 0.0
+                sxy = 0.0
+                for j in range(a, b + 1):
+                    w = wt[j]
+                    sxx += w * (x[j] - mx) * (x[j] - mx)
+                    sxy += w * (x[j] - mx) * (y[j] - my)
+                if math.sqrt(sxx / sw) > tiny_sd:
+                    fit[i] = my + sxy / sxx * (x0 - mx)
+                else:
+                    fit[i] = my
+            else:
+                fit[i] = y[i]
+            j = i + 1
+            while j < n and x[j] == x0:  # points tied with x0 share its fit
+                fit[j] = fit[i]
+                j += 1
+            if last >= 0 and i - last > 1:  # straight line from the previous fitting point
+                gap = x0 - x[last]
+                for k in range(last + 1, i):
+                    fit[k] = fit[last] + (fit[i] - fit[last]) * (x[k] - x[last]) / gap
+            last = j - 1
+            if last >= n - 1:
+                break
+            nxt = last + 1
+            while nxt + 1 < n and x[nxt + 1] <= x[last] + delta:
+                nxt += 1
+            i = nxt
+        if step == nsteps:
+            break
+        total = 0.0
+        for k in range(n):
+            res[k] = abs(y[k] - fit[k])
+            total += res[k]
+        c = 6.0 * np.median(res)
+        if c <= 0.0 or c < 1e-7 * total / n:
+            break
+        for k in range(n):
+            u = res[k] / c
+            if u <= 0.001:
+                rw[k] = 1.0
+            elif u <= 0.999:
+                u = 1.0 - u * u
+                rw[k] = u * u
+            else:
+                rw[k] = 0.0
+    return fit
 
 
 def _adjust_loop(y, mu, h, phi, avg, t0, dt, cE, cV, mfloor):
