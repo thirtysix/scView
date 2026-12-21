@@ -199,9 +199,9 @@ class Header:
     # The genes of the matrix CellTypist reads (counts layer, else .raw, else X) of an open
     # dataset (``header_of``): its estimate counts the model genes the data has. Not in to_dict.
     gene_names: Any = field(default=None, repr=False, compare=False)
-    # (obs column names, the column uns['scview_active_clustering'] names or "") of an h5ad or an
-    # open dataset, for the clustering CellTypist votes over (``annotation_groupby``); None: not
-    # read. Not in to_dict.
+    # (obs column names, the column uns['scview_active_clustering'] names or "", the fallback
+    # columns ANNOTATION_GROUPBY_FALLBACKS with more than one value) of an h5ad or an open dataset,
+    # for the clustering CellTypist votes over (``annotation_groupby``); None: not read. Not in to_dict.
     obs_groupings: Any = field(default=None, repr=False, compare=False)
 
     @property
@@ -308,6 +308,27 @@ def _h5_active_clustering(f, obs) -> str:
 ANNOTATION_GROUPBY_FALLBACKS = ("cluster", "leiden", "louvain")
 
 
+def _h5_varies(obs, name: str) -> bool:
+    """An h5ad obs column holds more than one value (``nunique() > 1``, as the run asks of a
+    fallback column): a categorical's codes in use, else its values. Unreadable: False (the
+    estimate then counts CellTypist's own clustering, the larger need)."""
+    import h5py
+
+    from scview.core import h5_names
+
+    try:
+        node = h5_names.child(obs, name)
+        old = obs.get("__categories")  # older files: codes here, categories under __categories
+        if isinstance(node, h5py.Group) or (isinstance(old, h5py.Group) and name in old):
+            values = (node["codes"] if isinstance(node, h5py.Group) else node)[()]
+            values = values[values >= 0]  # -1: a missing value, which nunique leaves out
+        else:
+            values = node[()]
+        return len(np.unique(values)) > 1
+    except Exception:  # noqa: BLE001 — any layout this does not know
+        return False
+
+
 def annotation_groupby(columns, active: str, requested: str, varies=lambda column: True) -> str:
     """The obs column CellTypist (and the other annotation methods) vote over: ``requested``
     when it is a column, else (nothing requested) the ``active`` clustering when it is one, else
@@ -332,7 +353,8 @@ def _read_h5ad(path: Path) -> Header:
         if isinstance(obs, h5py.Group):
             active = _h5_active_clustering(f, obs)
             h.has_clusters = any(c in obs for c in CLUSTER_COLUMNS) or bool(active)
-            h.obs_groupings = (frozenset(h5_names.names(obs)), active)
+            h.obs_groupings = (frozenset(h5_names.names(obs)), active, frozenset(
+                c for c in ANNOTATION_GROUPBY_FALLBACKS if h5_names.has(obs, c) and _h5_varies(obs, c)))
         h.var_columns = _n_columns(f.get("var"))
         # var is a group of columns, or in older files one compound dataset (Kang's).
         var = f.get("var")
@@ -969,7 +991,8 @@ def header_from_adata(adata) -> Header:
     active = adata.uns.get("scview_active_clustering")
     active = active if isinstance(active, str) and active in adata.obs.columns else ""
     h.has_clusters = bool(active) or any(c in adata.obs.columns for c in CLUSTER_COLUMNS)
-    h.obs_groupings = (frozenset(str(c) for c in adata.obs.columns), active)
+    h.obs_groupings = (frozenset(str(c) for c in adata.obs.columns), active, frozenset(
+        c for c in ANNOTATION_GROUPBY_FALLBACKS if c in adata.obs.columns and adata.obs[c].nunique() > 1))
     if "highly_variable" in adata.var.columns:
         h.n_hvg = int(np.count_nonzero(adata.var["highly_variable"].to_numpy()))
     h.unit = _unit_of(adata)
@@ -2097,8 +2120,9 @@ def _celltypist_votes(s: _State, params) -> bool:
     columns), any clustering the state has."""
     if s.obs_groupings is None:
         return s.clusters
-    columns, active = s.obs_groupings
-    return bool(annotation_groupby(columns, active, str(_p(params, "annotation_groupby", "") or "")))
+    columns, active, varying = s.obs_groupings
+    return bool(annotation_groupby(columns, active, str(_p(params, "annotation_groupby", "") or ""),
+                                   varies=varying.__contains__))
 
 
 def _step_annotation(s: _State, params) -> tuple[int, _State, float]:

@@ -1023,6 +1023,19 @@ def test_celltypist_estimate_votes_over_the_groupby_column_named(monkeypatch, tm
     assert _ct_need_by(a, monkeypatch, shared) == over
     # a groupby that names no column: the run falls back to the fallbacks (none here)
     assert _ct_need_by(a, monkeypatch, shared, groupby="gone") == over
+    # a constant fallback column, read from the file: over-clustering counted, as the run does;
+    # one that varies: voted over (the unused category does not count as a second value)
+    for values, expected in ((["0"] * 1000, over), (["0", "1"] * 500, need)):
+        a.obs["leiden"] = pd.Categorical(values, categories=["0", "1", "2"])
+        a.write_h5ad(path)
+        est = pf.estimate_run(pf.read_header(path), steps=["cell_type_annotation"], params=PipelineParams(
+            annotation_method="celltypist"))
+        assert est.steps[0].transient_bytes == expected, values[:2]
+    a.obs["leiden"] = ["0"] * 1000  # plain strings, not a categorical
+    a.write_h5ad(path)
+    est = pf.estimate_run(pf.read_header(path), steps=["cell_type_annotation"],
+                          params=PipelineParams(annotation_method="celltypist"))
+    assert est.steps[0].transient_bytes == over
 
 
 def test_celltypist_estimate_follows_the_runs_groupby_rule(monkeypatch):
@@ -1040,11 +1053,11 @@ def test_celltypist_estimate_follows_the_runs_groupby_rule(monkeypatch):
     assert _resolve_annotation_groupby(a, PipelineParams(annotation_groupby="seurat_clusters")) \
         == "seurat_clusters"
     assert _ct_need_by(a, monkeypatch, shared, groupby="seurat_clusters") == need
-    # a constant 'leiden' column is not voted over by the run; the estimate counts on it (the
-    # header does not read values), which errs on the low side only for this odd case
+    # a constant 'leiden' column is not voted over by the run, nor by the estimate (reviewer, v1.05)
     b = _ct_adata(clustered=False)
-    b.obs["leiden"] = pd.Categorical(["0"] * 1000)
+    b.obs["leiden"] = pd.Categorical(["0"] * 1000, categories=["0", "1"])
     assert _resolve_annotation_groupby(b, PipelineParams()) == ""
+    assert _ct_need_by(b, monkeypatch, shared) == need + 1000 * pf.CT_OVERCLUSTER_PER_CELL
     # clustering in the same run: CellTypist votes over it
     c = _ct_adata(clustered=False)
     est = pf.estimate_run(pf.header_from_adata(c), steps=["clustering", "cell_type_annotation"],
