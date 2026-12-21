@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-21
+
 ### Changed
 - Licence: a December 2026 audit found that some statistical code in scView followed the source of GPL-licensed R
   packages (limma, edgeR, SoupX, cluster, DropletUtils, mclust, R's stats), which an MIT project cannot carry.
