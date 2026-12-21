@@ -295,18 +295,7 @@ def lowess_delta(x: np.ndarray, npts: int = 200) -> float:
 def r_lowess(x: np.ndarray, y: np.ndarray, f: float, iterations: int = 3) -> np.ndarray:
     """R's lowess(x, y, f, iter) fitted values in the input order (statsmodels' implementation of
     the same Cleveland algorithm; delta = 1% of the range as R's default)."""
-    from statsmodels.nonparametric.smoothers_lowess import lowess
-
-    x = np.asarray(x, dtype=np.float64)
-    y = np.asarray(y, dtype=np.float64)
-    k = _kernels().get("clowess")
-    if k is not None:
-        o = np.argsort(x, kind="stable")
-        out = np.empty(len(x))
-        out[o] = k(x[o], y[o], float(f), int(iterations), 0.01 * float(np.ptp(x)))
-        return out
-    fit = lowess(y, x, frac=f, it=iterations, delta=0.01 * float(np.ptp(x)), return_sorted=False)
-    return np.asarray(fit, dtype=np.float64)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 # ---------------------------------------------------------------------------
@@ -457,34 +446,7 @@ def tmm_factors(counts: np.ndarray, lib: np.ndarray) -> np.ndarray:
     log ratios and 5% of abundances trimmed each side, precision weights, reference = the sample
     whose upper-quartile count fraction is nearest the mean). Same numbers as
     ``voom.norm_factors(counts, "TMM", lib)``, vectorised over samples."""
-    x = np.asarray(counts, dtype=np.float64)
-    x = x[:, (x > 0).any(axis=0)]
-    n = x.shape[0]
-    f75 = np.quantile(x / lib[:, None], 0.75, axis=1)
-    if np.median(f75) < 1e-20:
-        ref = int(np.argmax(np.sqrt(x).sum(axis=1)))
-    else:
-        ref = int(np.argmin(np.abs(f75 - f75.mean())))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        fr = x / lib[:, None]
-        lo_ = np.log2(fr)
-        log_r = np.log2(fr / fr[ref])  # this exact form: ties between equal ratios must stay ties
-        abs_e = 0.5 * (lo_ + lo_[ref])
-        v = (lib[:, None] - x) / lib[:, None] / x + ((lib[ref] - x[ref]) / lib[ref] / x[ref])[None, :]
-    fin = np.isfinite(log_r) & np.isfinite(abs_e)
-    f = np.ones(n)
-    for i in range(n):
-        lr, ae, vv = log_r[i, fin[i]], abs_e[i, fin[i]], v[i, fin[i]]
-        m = len(lr)
-        if m == 0 or np.max(np.abs(lr)) < 1e-6:
-            continue
-        lo_l = np.floor(m * 0.3) + 1
-        lo_s = np.floor(m * 0.05) + 1
-        keep = _rank_window(lr, lo_l, m + 1 - lo_l) & _rank_window(ae, lo_s, m + 1 - lo_s)
-        if keep.any():
-            val = float(np.sum(lr[keep] / vv[keep]) / np.sum(1.0 / vv[keep]))
-            f[i] = 2.0**val if np.isfinite(val) else 1.0
-    return f / np.exp(np.mean(np.log(f)))
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def nb_deviance(y: np.ndarray, mu: np.ndarray, phi) -> np.ndarray:
@@ -1010,115 +972,7 @@ def _clowess_loop(x, y, f, nsteps, delta):
     """Cleveland's (1979, 1981) LOWESS on sorted x: local linear fits with tricube weights over the
     f*n nearest points, ``nsteps`` robustness iterations with bisquare weights (6 x median absolute
     residual), fits only at points more than ``delta`` apart, linear interpolation between."""
-    n = x.shape[0]
-    ys = np.empty(n)
-    rw = np.ones(n)
-    res = np.empty(n)
-    ns = max(2, min(n, int(f * n + 1e-7)))
-    xrange = x[n - 1] - x[0]
-    for it in range(nsteps + 1):
-        nleft = 0
-        nright = ns - 1
-        last = -1
-        i = 0
-        while True:
-            if nright < n - 1:
-                d1 = x[i] - x[nleft]
-                d2 = x[nright + 1] - x[i]
-                if d1 > d2:
-                    nleft += 1
-                    nright += 1
-                    continue
-            # local fit at x[i]: one pass for the weighted moments of the window
-            xs = x[i]
-            h = max(xs - x[nleft], x[nright] - xs)
-            h9 = 0.999 * h
-            h1 = 0.001 * h
-            sw = 0.0
-            swx = 0.0
-            swxx = 0.0
-            swy = 0.0
-            swxy = 0.0
-            j = nleft
-            while j < n:
-                r = abs(x[j] - xs)
-                if r <= h9:
-                    if r <= h1:
-                        wj = 1.0
-                    else:
-                        q = r / h
-                        q = 1.0 - q * q * q
-                        wj = q * q * q
-                    if it > 0:
-                        wj *= rw[j]
-                    xj = x[j]
-                    sw += wj
-                    swx += wj * xj
-                    swxx += wj * xj * xj
-                    swy += wj * y[j]
-                    swxy += wj * xj * y[j]
-                elif x[j] > xs:
-                    break
-                j += 1
-            if sw <= 0.0:
-                ys[i] = y[i]
-            else:
-                a = swx / sw
-                ybar = swy / sw
-                fit = ybar
-                if h > 0.0:
-                    c = swxx / sw - a * a
-                    if c > 0.0 and math.sqrt(c) > 0.001 * xrange:
-                        fit = ybar + (xs - a) / c * (swxy / sw - a * ybar)
-                ys[i] = fit
-            if last < i - 1:
-                denom = x[i] - x[last]
-                for j in range(last + 1, i):
-                    alpha = (x[j] - x[last]) / denom
-                    ys[j] = alpha * ys[i] + (1.0 - alpha) * ys[last]
-            last = i
-            cut = x[last] + delta
-            i = last + 1
-            while i < n:
-                if x[i] > cut:
-                    break
-                if x[i] == x[last]:
-                    ys[i] = ys[last]
-                    last = i
-                i += 1
-            i = max(last + 1, i - 1)
-            if last >= n - 1:
-                break
-        for i in range(n):
-            res[i] = y[i] - ys[i]
-        if it >= nsteps:
-            break
-        sc = 0.0
-        for i in range(n):
-            sc += abs(res[i])
-        sc /= n
-        ar = np.abs(res)
-        srt = np.sort(ar)
-        m1 = n // 2
-        if n % 2 == 0:
-            cmad = 3.0 * (srt[m1 - 1] + srt[m1])
-        else:
-            cmad = 6.0 * srt[m1]
-        if cmad < 1e-7 * sc:
-            break
-        c9 = 0.999 * cmad
-        c1 = 0.001 * cmad
-        for i in range(n):
-            r = ar[i]
-            if r <= c1:
-                rw[i] = 1.0
-            elif r <= c9:
-                q = r / cmad
-                q = 1.0 - q * q
-                rw[i] = q * q
-            else:
-                rw[i] = 0.0
-    return ys
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _adjust_loop(y, mu, h, phi, avg, t0, dt, cE, cV, mfloor):

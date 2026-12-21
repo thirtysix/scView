@@ -54,25 +54,7 @@ def _quantile_factors(counts: np.ndarray, lib_size: np.ndarray, p: float) -> np.
 def _tmm_one(obs: np.ndarray, ref: np.ndarray, n_obs: float, n_ref: float) -> float:
     """TMM factor of one sample against the reference: the precision-weighted mean
     of the log ratios left after trimming extreme ratios and abundances."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        log_r = np.log2((obs / n_obs) / (ref / n_ref))
-        abs_e = (np.log2(obs / n_obs) + np.log2(ref / n_ref)) / 2
-        v = (n_obs - obs) / n_obs / obs + (n_ref - ref) / n_ref / ref
-    fin = np.isfinite(log_r) & np.isfinite(abs_e)
-    log_r, abs_e, v = log_r[fin], abs_e[fin], v[fin]
-    if len(log_r) == 0 or np.max(np.abs(log_r)) < 1e-6:
-        return 1.0
-    n = len(log_r)
-    lo_l = np.floor(n * TMM_LOGRATIO_TRIM) + 1
-    hi_l = n + 1 - lo_l
-    lo_s = np.floor(n * TMM_SUM_TRIM) + 1
-    hi_s = n + 1 - lo_s
-    rl, ra = stats.rankdata(log_r), stats.rankdata(abs_e)
-    keep = (rl >= lo_l) & (rl <= hi_l) & (ra >= lo_s) & (ra <= hi_s)
-    if not keep.any():
-        return 1.0
-    f = float(np.sum(log_r[keep] / v[keep]) / np.sum(1 / v[keep]))
-    return float(2**f) if np.isfinite(f) else 1.0
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def norm_factors(counts: np.ndarray, method: str = "TMM", lib_size: np.ndarray | None = None) -> np.ndarray:
@@ -80,26 +62,7 @@ def norm_factors(counts: np.ndarray, method: str = "TMM", lib_size: np.ndarray |
     calcNormFactors: ``TMM`` (against the sample whose upper quartile is closest
     to the mean), ``upperquartile`` or ``none``. The effective library size is
     ``lib_size * factors``."""
-    x = np.asarray(counts, dtype=np.float64)
-    n = x.shape[0]
-    if method == "none":
-        return np.ones(n)
-    lib = x.sum(axis=1) if lib_size is None else np.asarray(lib_size, dtype=np.float64)
-    x = x[:, (x > 0).any(axis=0)]  # genes with a count somewhere
-    if method == "upperquartile":
-        f = _quantile_factors(x, lib, 0.75)
-    elif method == "TMM":
-        f75 = _quantile_factors(x, lib, 0.75)
-        if np.median(f75) < 1e-20:
-            ref = int(np.argmax(np.sqrt(x).sum(axis=1)))
-        else:
-            ref = int(np.argmin(np.abs(f75 - f75.mean())))
-        f = np.array([_tmm_one(x[i], x[ref], lib[i], lib[ref]) for i in range(n)])
-    else:
-        raise VoomError(f"Unknown normalisation '{method}' (TMM, upperquartile or none).")
-    if not np.all(np.isfinite(f) & (f > 0)):
-        raise VoomError("A sample's normalisation factor is zero; it has too few counts.")
-    return f / np.exp(np.mean(np.log(f)))
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def log_cpm(counts: np.ndarray, lib_size: np.ndarray) -> np.ndarray:
@@ -263,19 +226,7 @@ class VoomFit:
 def _voom_one(counts: np.ndarray, design: np.ndarray, lib: np.ndarray, span: float | None
               ) -> tuple[np.ndarray, np.ndarray, Trend | None, np.ndarray]:
     """voom on one set of samples: (E, weights, trend, residual variances)."""
-    E = log_cpm(counts, lib)
-    fit = lm_fit_weighted(E, design)
-    if fit.df_residual < 1:  # no replication: limma sets every weight to 1
-        return E, np.ones_like(E), None, np.full(E.shape[1], np.nan)
-    sx = fit.amean + np.mean(np.log2(lib + 1)) - np.log2(1e6)
-    sy = np.sqrt(np.sqrt(fit.s2))
-    expressed = counts.sum(axis=0) > 0
-    span = choose_span(counts.shape[1]) if span is None else span
-    trend = _lowess_trend(sx[expressed], sy[expressed], span)
-    fitted_cpm = 2.0 ** (design @ fit.coef)
-    fitted_logcount = np.log2(1e-6 * fitted_cpm * (lib[:, None] + 1))
-    w = 1.0 / trend(fitted_logcount) ** 4
-    return E, w, trend, fit.s2
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _group_design(design: np.ndarray) -> np.ndarray:
