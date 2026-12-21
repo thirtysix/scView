@@ -85,3 +85,23 @@ async def test_a_refusal_caused_by_the_doublet_step_says_to_leave_it_out(client,
     text = await _call("run_pipeline", {"dataset_id": did, "steps": steps}, error=True)
     assert "Not run:" in text and "Without doublet detection the run fits in memory" in text
     assert "Leave doublet_detection out" in text and "allow_large_mode=true" in text
+
+
+async def test_preflight_passes_celltypists_groupby_and_model_to_the_route(client, dataset_manager, monkeypatch):
+    """QA-14: MCP preflight (and the consent check before a CellTypist run) dropped annotation_groupby
+    and celltypist_model, so the estimate counted CellTypist's own over-clustering."""
+    from scview.core import preflight as pf
+
+    did = _register(dataset_manager)
+    seen = []
+    real = pf.dataset_preflight
+
+    def spy(dm, dataset_id, steps, overrides=None):
+        seen.append(dict(overrides or {}))
+        return real(dm, dataset_id, steps, overrides)
+
+    monkeypatch.setattr(pf, "dataset_preflight", spy)
+    params = {"annotation_method": "celltypist", "annotation_groupby": "stim",
+              "celltypist_model": "Immune_All_High.pkl"}
+    await _call("preflight", {"dataset_id": did, "steps": ["cell_type_annotation"], "params": params})
+    assert {k: seen[-1].get(k) for k in params} == params

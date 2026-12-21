@@ -948,7 +948,7 @@ async def preflight(dataset_id: DatasetId, steps: Steps, params: Annotated[dict[
 def _preflight_query(steps: list[str], p: dict[str, Any]) -> dict[str, Any]:
     query: dict[str, Any] = {"steps": ",".join(steps)}
     for k in ("n_top_genes", "n_comps", "n_neighbors", "normalization_method", "annotation_method",
-              "annotation_fallback", "doublet_channel_key", "doublet_method", "chunked", "clustering_method",
+              "annotation_fallback", "annotation_groupby", "celltypist_model", "doublet_channel_key", "doublet_method", "chunked", "clustering_method",
               "leiden_iterations", "umap_3d", "ambient_rho"):
         if p.get(k) is not None:
             query[k] = p[k]

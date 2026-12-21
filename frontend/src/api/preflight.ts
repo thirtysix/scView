@@ -133,6 +133,7 @@ export interface IngestPreflight {
 /** Pipeline parameters the run estimate depends on; others are ignored. */
 const RUN_PARAMS = [
   "n_top_genes", "n_comps", "n_neighbors", "normalization_method", "annotation_method",
+  "annotation_groupby", "celltypist_model", // CellTypist: the column it votes over, the model's genes
   "doublet_channel_key", // doublet detection's peak is its largest channel's
   "doublet_method", // Scrublet, the classifier or both
   "clustering_method", "leiden_iterations", // clustering's time, and the fast-Leiden offer

@@ -564,6 +564,27 @@ async def test_dataset_preflight_from_the_file_header(client, dataset_manager):
     assert body["header"]["n_cells"] == 40
 
 
+async def test_dataset_preflight_takes_celltypists_groupby(client, dataset_manager):
+    """QA-14: the route took no annotation_groupby, so a preflight of CellTypist voting over an
+    author column counted CellTypist's own over-clustering (13 GiB on 355k cells)."""
+    d = Path(dataset_manager.data_dir) / "uploads" / "pf_ct"
+    d.mkdir(parents=True)
+    (d / "metadata.json").write_text(json.dumps({"id": "pf_ct", "name": "pf_ct", "status": "ready"}))
+    a = _adata()
+    a.obs = a.obs.rename(columns={"cluster": "celltypes"})
+    a.write_h5ad(d / "data.h5ad")
+
+    async def need(**q) -> int:
+        r = await client.get(f"{API}/datasets/pf_ct/preflight", params={
+            "steps": "cell_type_annotation", "annotation_method": "celltypist",
+            "celltypist_model": "Immune_All_High.pkl", **q})
+        assert r.status_code == 200, r.text
+        return next(s for s in r.json()["steps"]
+                    if s["step"] == "cell_type_annotation")["transient_bytes"]
+
+    assert await need() - await need(annotation_groupby="celltypes") == 40 * pf.CT_OVERCLUSTER_PER_CELL
+
+
 async def test_dataset_preflight_takes_the_doublet_channels(client, dataset_manager):
     # Per GEM well the step needs its largest well; all cells as one, the whole dataset.
     from tests.test_doublet_channels import _dataset
