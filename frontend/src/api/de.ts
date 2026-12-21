@@ -303,6 +303,8 @@ export interface DETrend {
   n_cells: Record<string, number>;
   n_donors: number;
   paired: boolean;
+  /** The person column blocked on as a covariate (its samples on several levels); absent from older servers. */
+  blocked_on?: string | null;
   effect: string;
   /** With a bend tested: "linear+quadratic", the bend's unit and the genes that peak or dip
    *  at bend FDR < 0.05. */

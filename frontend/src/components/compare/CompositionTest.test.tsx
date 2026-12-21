@@ -281,6 +281,19 @@ describe("CompositionTest", () => {
     expect(screen.queryByRole("button", { name: "Boxes" })).toBeNull();
   });
 
+  it("says a design blocked on the donor as blocked, in the design menu and under the plot", async () => {
+    // QA round 14: covariates [donor_id] over donor x visit samples said "unpaired".
+    testComposition.mockResolvedValue({
+      ...RESULT, design: "blocked on donor_id", covariates: ["donor_id"],
+      pairing: { paired: false, n_pairs: 0, conditions: ["CTRL", "STIM"], blocked_on: "donor_id" },
+      groups: RESULT.groups.map((g) => ({ ...g, paired_test: null })),
+    });
+    render(<CompositionTest datasetId="kang" info={KANG_INFO} />);
+    const caption = await screen.findByTestId("donor-caption");
+    expect(caption.textContent).toContain("The moderated test above blocked on donor_id (a covariate");
+    expect(screen.getByLabelText("Design")).toHaveDisplayValue("Auto (blocked on donor_id)");
+  });
+
   it("says a sample column is needed instead of plotting conditions as samples", async () => {
     testComposition.mockResolvedValue({
       ...RESULT, sample_key: null, sample_key_detected: false, tested: false,

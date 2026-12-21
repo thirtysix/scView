@@ -157,4 +157,15 @@ describe("DETrendPanel", () => {
     expect(computeDETrend.mock.calls[0]![1]).not.toHaveProperty("trend");
     expect(screen.queryByText("Bend FDR")).toBeNull();
   });
+
+  it("says a person blocked on as a covariate, not unpaired", async () => {
+    // QA round 14: the trend block read "paired: false" with donor_id in the design.
+    computeDETrend.mockResolvedValue({ ...RESULT, design: "~donor_id + low < mid < high (ordered)",
+      trend: { ...RESULT.trend!, blocked_on: "donor_id" } });
+    render(<DETrendPanel {...props} values={["low", "mid", "high"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Compute trend" }));
+    const box = await screen.findByTestId("de-trend-result");
+    expect(box.textContent).toContain("(blocked on donor_id, a covariate)");
+    expect(box.textContent).not.toContain("every donor on every level");
+  });
 });

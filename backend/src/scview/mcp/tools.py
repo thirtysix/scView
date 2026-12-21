@@ -2106,7 +2106,9 @@ async def composition_test(
         "Scale the per-sample shares are tested on: logit (propeller's default) or arcsine square root."))] = "logit",
     paired: Annotated[bool | None, Field(description=(
         "Default: paired when every donor is in every condition. True: pair the sample values found "
-        "in every condition and leave the others out (the result says how many)."))] = None,
+        "in every condition and leave the others out (the result says how many). Samples of donor x "
+        "visit are never in every condition: put the donor column in covariates to block on it (design "
+        "'blocked on <column>')."))] = None,
     exclude_samples: Annotated[list[str] | None, Field(description=(
         "Values of the sample column to leave out (e.g. one donor's samples, for a leave-one-out)."))] = None,
     within_column: Annotated[str | None, Field(description=(

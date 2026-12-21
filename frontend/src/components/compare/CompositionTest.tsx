@@ -754,7 +754,10 @@ export function CompositionTest({ datasetId, info, defaultCondition, defaultGrou
                         ? `The moderated test above treated the samples as independent (unpaired: not every ` +
                           `${prettyObsLabel(result.sample_key)} is in every condition); the per-group tests here use the donors in both.`
                         : "Not tested above; the per-group tests here are on the raw shares of the donors in both conditions."
-                    : "The test asks whether the conditions differ by more than the samples within a condition do."
+                    : result.pairing.blocked_on
+                      ? `The moderated test above blocked on ${prettyObsLabel(result.pairing.blocked_on)} ` +
+                        `(a covariate: each one's samples compared within it, as pairing by it would).`
+                      : "The test asks whether the conditions differ by more than the samples within a condition do."
                 }
               />
             </div>

@@ -77,7 +77,9 @@ export interface CompositionResult {
   /** Robust: groups whose variance is an outlier, given a smaller prior df. */
   n_outliers: number;
   tested: boolean;
-  design: "paired" | "unpaired" | null;
+  /** "blocked on <column>": the person column as a covariate, its samples spanning the conditions
+   *  (the model pairing by that column fits). */
+  design: "paired" | "unpaired" | `blocked on ${string}` | null;
   test: "moderated t" | "moderated F" | "moderated t (linear trend)" | null;
   df_residual: number | null;
   /** Empirical-Bayes prior df (robust: the non-outliers'); null when tested means infinite. */
@@ -93,8 +95,9 @@ export interface CompositionResult {
   warnings: string[];
   notes: string[];
   dropped_samples: string[];
-  /** Whether any donor occurs in more than one condition, and how many are in all. */
-  pairing: PairedDesign;
+  /** Whether any donor occurs in more than one condition, and how many are in all; `blocked_on`:
+   *  the person column blocked on as a covariate (absent from older servers). */
+  pairing: PairedDesign & { blocked_on?: string };
   /** The rest are absent from older servers. */
   within?: { column: string; values: string[]; n_cells: number } | null;
   excluded_samples?: string[] | null;

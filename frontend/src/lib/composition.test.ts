@@ -101,6 +101,16 @@ describe("result helpers", () => {
     expect(describeTest({ ...KANG, tested: false })).toMatch(/not tested/);
   });
 
+  it("describes a design blocked on the person as blocked, not independent", () => {
+    // QA round 14: covariates [donor_id] over donor x visit samples read "treated as independent".
+    const d = describeTest({
+      ...KANG, sample_key: "sample", design: "blocked on donor_id",
+      pairing: { paired: false, n_pairs: 0, conditions: ["CTRL", "STIM"], blocked_on: "donor_id" },
+    });
+    expect(d).toContain("samples from sample blocked on donor_id (a covariate");
+    expect(d).not.toContain("independent");
+  });
+
   it("exports one CSV row per group with shares in percent", () => {
     const { headers, rows } = compositionCsv(KANG);
     expect(headers).toEqual([

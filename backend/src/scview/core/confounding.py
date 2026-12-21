@@ -523,10 +523,25 @@ def region_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Se
 LEVEL_DOMINANT_SHARE = 0.8
 LEVEL_SHARE_GAP = 0.3
 LEVEL_MIN_SAMPLES = 3
+# QA round 14 (a vaccine time course: one vaccine's donors sampled at V1-V3, the others' at
+# V1, V2, V4-V6): the gaps were said for 'library', 29 values one by one, while the column that
+# explains them, 'Vaccine', has no batch-like name. Any per-sample column with up to this many
+# values is looked at too; such a column (not named as a technology, batch or region) counts
+# only for its gaps, and a gap only when chance would leave it in under LEVEL_CHANCE_P of
+# draws (the samples of the values that miss a level, drawn at random over the samples).
+LEVEL_OTHER_MAX_VALUES = 8
+LEVEL_CHANCE_P = 0.05
+MAX_GAPS_SHOWN = 3
+
 
 def _listed(vals: Sequence[str]) -> str:
     vals = [str(x) for x in vals]
     return vals[0] if len(vals) == 1 else ", ".join(vals[:-1]) + " or " + vals[-1]
+
+
+def _and_listed(vals: Sequence[str]) -> str:
+    vals = [str(x) for x in vals]
+    return vals[0] if len(vals) == 1 else ", ".join(vals[:-1]) + " and " + vals[-1]
 
 
 _LEVEL_DIFFERENCE = {"composition": "a difference in composition along the levels",
@@ -534,16 +549,122 @@ _LEVEL_DIFFERENCE = {"composition": "a difference in composition along the level
                      "trend": "a gene's trend along the levels"}
 
 
+def _person_of(obs: pd.DataFrame, sample: pd.Series, sample_key: str,
+               skip: set[str]) -> tuple[str, pd.Series] | None:
+    """(column, values) of the person each cell's sample belongs to: the sample column itself
+    when it names the person, else the first person-named column the samples nest in."""
+    from scview.core.replicates import donor_candidates, names_person
+
+    if names_person(sample_key):
+        return sample_key, sample
+    for cand in donor_candidates(obs, skip):
+        if not names_person(cand):
+            continue
+        p = obs.loc[sample.index, cand].astype(str).where(obs.loc[sample.index, cand].notna())
+        f = pd.DataFrame({"s": sample.to_numpy(), "p": p.to_numpy()}).dropna()
+        if not f.empty and not (f.groupby("s")["p"].nunique() > 1).any():
+            return cand, p
+    return None
+
+
+def _other_columns(obs: pd.DataFrame, named: Sequence[str], skipped: set[str]) -> list[str]:
+    """Columns beyond the technology / batch / region ones that may hold a per-sample grouping
+    (vaccine, cohort, arm): 2 to LEVEL_OTHER_MAX_VALUES values, not a measured number, not the
+    sample, replicate or person itself."""
+    from scview.core.replicates import DONOR_PATTERNS, _measured, is_attribute_column
+
+    out = []
+    for c in obs.columns:
+        name = str(c)
+        if name in skipped or name in named:
+            continue
+        if any(p.search(name) for p in DONOR_PATTERNS) and not is_attribute_column(name):
+            continue  # which person or sample, not a grouping of them
+        col = obs[c]
+        if _measured(col) or not 2 <= col.nunique(dropna=True) <= LEVEL_OTHER_MAX_VALUES:
+            continue
+        out.append(name)
+    return out
+
+
+def _value_codes(col: pd.Series) -> tuple[np.ndarray, list[str]]:
+    """Each cell's value code (-1: missing, or a value that says nothing: 'unknown') and the
+    values' names, from the column's codes rather than a string per cell."""
+    codes, uniques = pd.factorize(col, sort=True)
+    names = [str(u) for u in uniques]
+    bad = np.array([n.strip().lower() in _NO_VALUE for n in names], dtype=bool)
+    if bad.any():
+        new = np.cumsum(~bad) - 1
+        codes = np.where(codes >= 0, np.where(bad[np.maximum(codes, 0)], -1, new[np.maximum(codes, 0)]), -1)
+        names = [n for n, b in zip(names, bad) if not b]
+    return np.asarray(codes, np.int64), names
+
+
+def _chance_of_gap(n_all: int, n_levels: int, n_value: int) -> float:
+    """P(none of ``n_value`` samples among the ``n_levels`` samples of the missed levels), the
+    samples drawn at random from ``n_all``."""
+    if n_value <= 0 or n_levels <= 0:
+        return 1.0
+    if n_all - n_levels < n_value:
+        return 0.0
+    return float(np.exp(sum(np.log(n_all - n_levels - i) - np.log(n_all - i) for i in range(n_value))))
+
+
+def _gap_groups(missing: dict[str, list[str]]) -> list[tuple[list[str], list[str]]]:
+    """(values, levels): the values that miss the same levels together, most values first."""
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for value, ks in missing.items():
+        groups.setdefault(tuple(ks), []).append(value)
+    return sorted(((vals, list(ks)) for ks, vals in groups.items()), key=lambda g: -len(g[0]))
+
+
+def _gap_text(col: str, vals: list[str], ks: list[str]) -> str:
+    if len(vals) <= MAX_VALUES_SHOWN:
+        quoted = [f"'{v}'" for v in vals]
+        return f"no {_listed(quoted)} samples in {_listed(ks)}"
+    head = ", ".join(f"'{v}'" for v in vals[:MAX_VALUES_SHOWN])
+    return (f"no samples of {len(vals)} '{col}' values in {_listed(ks)} ({head} and "
+            f"{len(vals) - MAX_VALUES_SHOWN} more)")
+
+
+def _explains(lead: dict, other: dict) -> bool:
+    """Every gap of ``other`` follows from ``lead``: each sample of a value missing on a level
+    has only ``lead`` values missing on that level too; and each level ``other`` dominates is a
+    level some ``lead`` value misses."""
+    lead_on, lead_present = lead["sample_values"], lead["present"]
+    for value, ks in other["missing"].items():
+        col = other["sample_values"][value]
+        samples = col.index[col.to_numpy()]
+        rows = lead_on.reindex(samples)
+        if rows.isna().any().any() or not rows.to_numpy(bool).any(axis=1).all():
+            return False  # a sample without a value of the lead column
+        rows = rows.to_numpy(bool)
+        for k in ks:
+            if (rows & lead_present.loc[k].to_numpy(bool)[None, :]).any():
+                return False
+    gapped = {k for ks in lead["missing"].values() for k in ks}
+    return all(k in gapped for k in other["dominated"])
+
+
 def level_coincidence(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
                       sample_key: str | None = None, extra: Sequence[str] = (),
-                      what: str = "de") -> list[dict]:
-    """With three or more sides (levels): technology, batch and region / site columns whose
-    values coincide with some levels without lining up with all of them, counted in
-    ``sample_key`` values (a sample is on a level with MIN_CELLS+ of its cells there):
-    levels whose samples come (nearly) all from one value (``dominated``: level -> (value,
-    k, n, share of that value over all samples)) and values found on several levels but on
-    none of the others (``missing``: value -> levels). ``{"column", "dominated", "missing",
-    "message"}`` per column. No ``sample_key``: no check."""
+                      what: str = "de", adjusted: Sequence[str] = ()) -> list[dict]:
+    """With three or more sides (levels): columns whose values coincide with some levels without
+    lining up with all of them, counted in ``sample_key`` values (a sample is on a level with
+    MIN_CELLS+ of its cells there): levels whose samples come (nearly) all from one value
+    (``dominated``: level -> (value, k, n, share of that value over all samples)) and values found
+    on several levels but on none of the others (``missing``: value -> levels).
+
+    Technology, batch and region / site columns count for both; any other per-sample column with
+    up to LEVEL_OTHER_MAX_VALUES values (a vaccine, cohort or arm, constant within each person
+    when the samples nest in one) for its gaps only, and only gaps unlikely by chance
+    (LEVEL_CHANCE_P). Columns are ranked by how many columns' gaps they explain (``_explains``),
+    fewer values first on a tie: the first is named, the columns it explains are folded into its
+    warning (``explains``), and the rest keep the gaps it does not explain. ``adjusted`` columns
+    (covariates in the design) rank too but are not warned about, nor what they explain.
+    ``{"column",
+    "dominated", "missing", "explains", "shared_levels", "message"}`` per warning. No
+    ``sample_key``: no check."""
     labels = list(sides)
     if len(labels) < 3 or not sample_key or sample_key not in obs.columns:
         return []
@@ -554,28 +675,69 @@ def level_coincidence(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: 
     sub = obs.loc[keep]
     side = pd.Series(side_of[keep], index=sub.index)
     sample = sub[sample_key].astype(str).where(sub[sample_key].notna())
-    skipped = set(skip) | {sample_key}
+    has = sample.notna().to_numpy()
+    quiet = {str(c) for c in adjusted if c in obs.columns}
+    skipped = (set(skip) - quiet) | {sample_key}
     named = [str(c) for c in obs.columns if TECH_RE.search(str(c)) or BATCH_RE.search(str(c))
              or is_region_column(str(c))]
+    named = list(dict.fromkeys([*extra, *named, *(c for c in adjusted if c in quiet)]))
+    others = _other_columns(obs, named, skipped)
+    found = _person_of(sub, sample, sample_key, skipped)
+    person_key, person = found if found else (None, None)
+    # (level, sample) pairs once; each column is then a bincount over them.
+    lv_codes = pd.Categorical(side.to_numpy()[has], categories=labels).codes.astype(np.int64)
+    s_codes, s_names = pd.factorize(sample.to_numpy()[has])
+    pair = lv_codes * len(s_names) + s_codes
+    key_codes, key_pairs = pd.factorize(pair, sort=True)
+    key_level, key_sample = np.divmod(np.asarray(key_pairs), len(s_names))
+    key_index = pd.MultiIndex.from_arrays([np.asarray(labels, dtype=object)[key_level],
+                                           np.asarray(s_names, dtype=object)[key_sample]])
+    key_person = None
+    if person is not None:  # the samples nest in the person: one person per key
+        first = np.zeros(len(key_pairs), np.int64)
+        first[key_codes] = np.arange(len(key_codes))  # any cell of the key: one person per sample
+        key_person = pd.Series(person.to_numpy()[has][first], index=key_index)
+    # Longitudinal: some person has samples on several levels, so the design can block on them.
+    longitudinal = key_person is not None and bool(
+        (pd.Series(key_level).groupby(key_person.to_numpy()).nunique() > 1).any())
     differs = _LEVEL_DIFFERENCE.get(what, "a difference along the levels")
-    out: list[dict] = []
-    for col in dict.fromkeys([*extra, *named]):
+    cands: list[dict] = []
+    for col in [*named, *others]:
         if col not in obs.columns or col in skipped or col.removesuffix("_ontology_term_id") in {
-                h["column"] for h in out}:
+                h["column"] for h in cands}:
             continue
-        v = sub[col].astype(str).where(sub[col].notna())
-        v = v.where(~v.str.strip().str.lower().isin(_NO_VALUE))
-        ok = v.notna() & sample.notna()
-        if not 2 <= v[ok].nunique() <= REGION_MAX_LEVELS:
+        is_named = col in named
+        v_codes, values = _value_codes(sub[col])
+        v_codes = v_codes[has]
+        ok = v_codes >= 0
+        n_values = int(np.count_nonzero(np.bincount(v_codes[ok], minlength=len(values))))
+        if not 2 <= n_values <= (REGION_MAX_LEVELS if is_named else LEVEL_OTHER_MAX_VALUES):
             continue
-        cells = pd.crosstab([side[ok], sample[ok]], v[ok])
-        on = cells >= MIN_CELLS  # (level, sample) x value: the sample's value(s) on that level
+        counts = np.bincount(key_codes[ok] * len(values) + v_codes[ok],
+                             minlength=len(key_pairs) * len(values)).reshape(len(key_pairs), len(values))
+        on = pd.DataFrame(counts >= MIN_CELLS, index=key_index, columns=values)
+        on = on.loc[:, on.any(axis=0)]
+        on = on[on.any(axis=1)]  # (level, sample) x value: the sample's value(s) on that level
+        if on.empty:
+            continue
         per = on.groupby(level=0).sum().reindex(labels, fill_value=0)  # level x value: samples
+        per_sample = not (on.sum(axis=1) > 1).any()
+        per_person = False
+        if key_person is not None and per_sample:
+            who = key_person.reindex(on.index).to_numpy()
+            per_person = not (on.idxmax(axis=1).groupby(who).nunique() > 1).any()
+        if not is_named:
+            if not per_sample:
+                continue  # varies within a sample: not a grouping of the samples
+            if person is not None and not per_person:
+                continue  # varies within a person, as the levels do (a dose, a visit)
+            if person is None and ((per > 0).sum(axis=1) <= 1).all():
+                continue  # one value per level: a coarser copy of the levels
         n_level = on.any(axis=1).groupby(level=0).sum().reindex(labels, fill_value=0)
         total = per.sum(axis=0)
         overall = total / max(int(total.sum()), 1)
         dominated: dict[str, tuple] = {}
-        for k in labels:
+        for k in labels if is_named else ():
             n = int(n_level[k])
             if n < LEVEL_MIN_SAMPLES:
                 continue
@@ -591,24 +753,91 @@ def level_coincidence(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: 
             gone = [k for k in labels if not present[k] and int(n_level[k]) >= LEVEL_MIN_SAMPLES]
             if gone:
                 missing[str(value)] = gone
+        if not is_named and missing:
+            n_all = int(n_level.sum())
+            likely = set()
+            for vals, ks in _gap_groups(missing):
+                if _chance_of_gap(n_all, int(n_level[ks].sum()), int(total[vals].sum())) < LEVEL_CHANCE_P:
+                    likely.update(vals)
+            missing = {val: ks for val, ks in missing.items() if val in likely}
         if not dominated and not missing:
             continue
-        parts = [f"{k}: {c} of {n} '{sample_key}' values are '{val}' ({o:.0%} of all samples)"
-                 for k, (val, c, n, o) in dominated.items()]
-        parts += [f"no '{val}' samples in {_listed(ks)}" for val, ks in missing.items()]
-        single = [str(val) for val in per.columns if int((per[val] > 0).sum()) == 1]
-        if single:  # a level's own value: as a covariate it stands for that level
-            advice = (f"{_shown(single)} {'is' if len(single) == 1 else 'are'} on one level only, so "
-                      f"'{col}' cannot be a covariate here (it would stand for that level): compare "
-                      f"within one '{col}' value, or leave those samples out.")
-        else:
-            advice = (f"Add '{col}' as a covariate (each value spans several levels, so it can be "
-                      f"fitted), or compare within one '{col}' value.")
-        out.append({"column": col, "dominated": {k: list(t) for k, t in dominated.items()},
-                    "missing": missing,
-                    "message": (f"'{col}' and the levels coincide in part ({'; '.join(parts)}): "
-                                f"{differs} is then partly a '{col}' difference at those levels. {advice}")})
+        cands.append({"column": col, "named": is_named, "n_values": n_values, "per": per,
+                      "dominated": dominated, "missing": missing, "present": per > 0,
+                      "sample_values": on.groupby(level=1).any(), "per_sample": per_sample,
+                      "absorbed_by": person_key if longitudinal and per_person else None,
+                      "single": [str(val) for val in per.columns if int((per[val] > 0).sum()) == 1]})
+    for i, c in enumerate(cands):
+        c["order"] = i
+    out: list[dict] = []
+    while cands:
+        folds = {c["order"]: [o for o in cands if o is not c and _explains(c, o)] for c in cands}
+        lead = min(cands, key=lambda c: (-len(folds[c["order"]]), c["n_values"], c["order"]))
+        folded = folds[lead["order"]]
+        if lead["column"] not in quiet:
+            out.append(_level_warning(lead, folded, labels, sample_key, differs))
+        gone = {lead["order"], *(f["order"] for f in folded)}
+        cands = [c for c in cands if c["order"] not in gone]
+        for c in cands:  # what the lead explains is said once, under it
+            for value in list(c["missing"]):
+                part = {**c, "missing": {value: c["missing"][value]}, "dominated": {}}
+                if _explains(lead, part):
+                    del c["missing"][value]
+        cands = [c for c in cands if c["missing"] or c["dominated"]]
     return out
+
+
+def _level_warning(c: dict, folded: list[dict], labels: list[str], sample_key: str, differs: str) -> dict:
+    """The warning for one column (``level_coincidence``): what coincides, the columns it explains,
+    and advice that can be followed. With gaps, a covariate is offered first only when it can
+    work: one value per sample, and not one value per person of a design that blocks on the
+    person (the block already holds it)."""
+    col, per = c["column"], c["per"]
+    parts = [f"{k}: {n_of} of {n} '{sample_key}' values are '{val}' ({o:.0%} of all samples)"
+             for k, (val, n_of, n, o) in c["dominated"].items()]
+    groups = _gap_groups(c["missing"])
+    parts += [_gap_text(col, vals, ks) for vals, ks in groups[:MAX_GAPS_SHOWN]]
+    if len(groups) > MAX_GAPS_SHOWN:
+        parts.append(f"and {len(groups) - MAX_GAPS_SHOWN} more gaps")
+    counted = [str(val) for val in per.columns if int(per[val].sum()) >= LEVEL_MIN_SAMPLES]
+    shared = [k for k in labels if bool(c["present"].loc[k, counted].all())] if counted else []
+    single = c["single"]
+    if single:  # a level's own value: as a covariate it stands for that level
+        advice = (f"{_shown(single)} {'is' if len(single) == 1 else 'are'} on one level only, so "
+                  f"'{col}' cannot be a covariate here (it would stand for that level): compare "
+                  f"within one '{col}' value, or leave those samples out.")
+    elif c["missing"]:
+        within = (f"test within the '{col}' values that share their levels (leave the other "
+                  "values' samples out)"
+                  + (f", or test only the levels every '{col}' value has ({_and_listed(shared)})"
+                     if len(shared) >= 2 else ""))
+        person = c["absorbed_by"]
+        if c["per_sample"] and not person:
+            advice = (f"Add '{col}' as a covariate (it can be fitted, and assumes the '{col}' "
+                      f"difference is the same on every level), or {within}.")
+        else:
+            advice = f"To compare like with like, {within}."
+            if person:
+                advice += (f" A '{col}' covariate adds nothing once the design blocks on "
+                           f"'{person}' (each '{person}' value has one '{col}' value).")
+    elif c["per_sample"]:
+        advice = (f"Add '{col}' as a covariate (each value spans several levels, so it can be "
+                  f"fitted), or compare within one '{col}' value.")
+    else:
+        advice = (f"Compare within one '{col}' value ('{col}' varies within a sample, so it cannot "
+                  "be a covariate).")
+    also = ""
+    if folded:
+        names = [f"'{f['column']}'" for f in folded]
+        shown = _and_listed(names[:MAX_VALUES_SHOWN]) if len(names) <= MAX_VALUES_SHOWN else (
+            ", ".join(names[:MAX_VALUES_SHOWN]) + f" and {len(names) - MAX_VALUES_SHOWN} more")
+        also = (f" {shown} {'has' if len(names) == 1 else 'have'} gaps at the same levels, which "
+                f"follow from '{col}'.")
+    return {"column": col, "dominated": {k: list(t) for k, t in c["dominated"].items()},
+            "missing": c["missing"], "explains": [f["column"] for f in folded],
+            "shared_levels": shared,
+            "message": (f"'{col}' and the levels coincide in part ({'; '.join(parts)}): "
+                        f"{differs} is then partly a '{col}' difference at those levels.{also} {advice}")}
 
 
 def technology_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip: Sequence[str] = (),
@@ -631,7 +860,8 @@ def technology_warnings(obs: pd.DataFrame, sides: dict[str, np.ndarray], *, skip
     # An aliased column is said once; a value on one level only is said above and again here
     # with the rest of what the column does across the levels.
     out += [h["message"] for h in level_coincidence(obs, sides, skip=[*skipped, *done],
-                                                    sample_key=sample_key, extra=extra, what=what)]
+                                                    sample_key=sample_key, extra=extra, what=what,
+                                                    adjusted=covariates)]
     return out
 
 
