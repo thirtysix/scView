@@ -620,6 +620,15 @@ async def test_mcp_tool(client, dataset_manager, cl_dir):
                                                              "CD14 Mono": None}
 
 
+async def test_mcp_tool_past_the_wait_is_a_job(client, dataset_manager, cl_dir, monkeypatch):
+    """30 s on a 647k-cell atlas (QA round 13); the ontology is downloaded on first use."""
+    from tests.test_mcp_long_calls import quick_then_job
+
+    did = _register(dataset_manager, _adata(["B", "NK", "CD14 Mono"]), "clidsjob")
+    quick, done = await quick_then_job(monkeypatch, "cell_ontology_ids", {"dataset_id": did, "column": "cell_type"})
+    assert done == quick and quick["n_matched"] == 2
+
+
 # ---------------------------------------------------------------------------
 # The pinned release
 

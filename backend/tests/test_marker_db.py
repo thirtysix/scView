@@ -851,6 +851,21 @@ async def test_mcp_tool_runs_the_check_and_gives_the_evidence_its_marker_lines(
                                 "suggestions rest on PanglaoDB and CellMarker 2.0.")
 
 
+async def test_mcp_check_past_the_wait_is_a_job(client, dataset_manager, test_settings, tmp_data_dir, raw,
+                                               monkeypatch):
+    """63 s on a 647k-cell atlas (QA round 13), and about a minute more when it downloads the databases."""
+    from tests.test_mcp_long_calls import quick_then_job
+
+    test_settings.MARKER_DB_AUTO_DOWNLOAD = False
+    did = _register(dataset_manager, _cells(), "mdbjob")
+    rawdir = tmp_data_dir / "marker_db" / "raw"
+    rawdir.mkdir(parents=True)
+    (rawdir / mdb.SOURCES["panglao"].filename).write_bytes(raw["panglao"])
+    (rawdir / mdb.ONTOLOGY_FILE).write_bytes(raw["ontology"])
+    quick, done = await quick_then_job(monkeypatch, "marker_db_check", {"dataset_id": did, "column": "lab"})
+    assert done == quick and quick["verdict_sources"] == ["PanglaoDB"]
+
+
 async def test_mcp_check_says_which_databases_were_not_used(client, dataset_manager, test_settings, tmp_data_dir,
                                                             raw):
     """QA round 13 (bug 12): only PanglaoDB on disk; the MCP reply now says the others were not used and why."""
