@@ -324,10 +324,23 @@ def _f_pdf(x: np.ndarray, df1: float, df2: float) -> np.ndarray:
     return stats.f.pdf(x, df1, df2)
 
 
-def _f_sf(x: np.ndarray, df1: float, df2: float) -> np.ndarray:
-    if np.isinf(df2):
-        return stats.chi2.sf(df1 * x, df1)
-    return stats.f.sf(x, df1, df2)
+def f_log_sf(x, df1, df2) -> np.ndarray:
+    """log of the F(df1, df2) right-tail probability at ``x`` (chi-square/df1 where df2 is inf), finite
+    where the probability itself underflows to 0. scipy's logsf is log(sf), so there the tail comes
+    from the incomplete beta series: P(F > x) = I_z(df2/2, df1/2) with z = df2 / (df2 + df1 x), and
+    I_z(a, b) = z^a (1 - z)^b / (a B(a, b)) 2F1(a + b, 1; a + 1; z) (Abramowitz and Stegun 26.5.23)."""
+    x, df1, df2 = np.broadcast_arrays(*(np.asarray(v, dtype=np.float64) for v in (x, df1, df2)))
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        out = np.where(np.isinf(df2), stats.chi2.logsf(df1 * x, df1), stats.f.logsf(x, df1, df2))
+        deep = (out == -np.inf) & np.isfinite(x) & (x > 0) & np.isfinite(df2) & (df2 > 0) & (df1 > 0)
+        if deep.any():
+            a, b, xd = df2[deep] / 2.0, df1[deep] / 2.0, x[deep]
+            log_z = np.log(df2[deep]) - np.log(df1[deep]) - np.log(xd) - np.log1p(df2[deep] / (df1[deep] * xd))
+            z = np.exp(log_z)
+            out = out.copy()
+            out[deep] = (a * log_z + b * np.log1p(-z) - np.log(a) - special.betaln(a, b)
+                         + np.log(special.hyp2f1(a + b, 1.0, a + 1.0, z)))
+    return out
 
 
 def _winsorized_moments(df1: float, df2: float, tail: tuple[float, float]) -> tuple[float, float]:
@@ -419,9 +432,9 @@ def fit_f_dist_robust(s2: np.ndarray, df: float, tail: tuple[float, float] = (0.
     s0 = float(np.exp(zw.mean() - _winsorized_moments(d, d0, tail)[0]))
 
     ratio = v / s0
-    tail_p = _f_sf(ratio, d, d0)
-    chance = _not_outlier_chance(v, tail_p)
-    order = np.argsort(tail_p, kind="stable")
+    log_tail = f_log_sf(ratio, d, d0)
+    chance = _not_outlier_chance(v, np.exp(log_tail))
+    order = np.argsort(log_tail, kind="stable")
     ranked = chance[order]
     if np.isfinite(d0):
         running = np.cumsum(ranked) / np.arange(1, n + 1)
@@ -435,7 +448,8 @@ def fit_f_dist_robust(s2: np.ndarray, df: float, tail: tuple[float, float] = (0.
         top = float(ratio.max())
         d_out = d0
         for _ in range(2):
-            d_out *= math.log(0.5) / math.log(float(_f_sf(top, d, d_out)))
+            # on the log scale, so an outlier whose p underflows still gives a finite d_out (black-box)
+            d_out *= math.log(0.5) / float(f_log_sf(top, d, d_out))
         own = chance * d0 + (1.0 - chance) * d_out
     each[:] = d0
     each[mask] = own
@@ -455,8 +469,11 @@ class _Fit:
 def squeeze(s2: np.ndarray, df: float, robust: bool = False) -> tuple[float, float, np.ndarray, np.ndarray]:
     """(s0^2, common d0, d0 per value, posterior variances) for residual variances ``s2`` on ``df``
     degrees of freedom: the posterior variance is (df s2 + d0 s0^2) / (df + d0) (Smyth 2004,
-    section 4), s0^2 itself where d0 is inf."""
+    section 4), s0^2 itself where d0 is inf. Fewer than three values (counting missing ones) get no
+    prior: d0 = 0, s0^2 and the posterior are the variances themselves (limma squeezeVar, black-box)."""
     s2 = np.asarray(s2, dtype=np.float64)
+    if len(s2) < 3:  # limma: no prior from fewer than three values, each keeps its own (black-box)
+        return s2.copy(), 0.0, np.zeros(len(s2)), s2.copy()
     if robust:
         s0, each = fit_f_dist_robust(s2, df)
         common = float(np.max(each))  # the values that are not outliers keep the common d0
@@ -492,13 +509,15 @@ def moderated_test(Y: np.ndarray, X: np.ndarray, coefs: list[int], robust: bool 
     if len(cols) == 1:
         j = cols[0]
         b = beta[j]
-        t = b / np.sqrt(post * unscaled[j, j])
+        with np.errstate(divide="ignore", invalid="ignore"):  # unsqueezed zero variance (< 3 groups)
+            t = b / np.sqrt(post * unscaled[j, j])
         pval = 2.0 * stats.t.sf(np.abs(t), df_total)
         return _Fit(stat=t, pval=pval, df_residual=df_res, df_prior=common, df_prior_each=each, coef=b)
     b = beta[cols]  # tested coefficients x columns
     inv_block = np.linalg.inv(unscaled[np.ix_(cols, cols)])
     r = len(cols)
-    F = np.einsum("ig,ij,jg->g", b, inv_block, b) / (r * post)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        F = np.einsum("ig,ij,jg->g", b, inv_block, b) / (r * post)
     # the F-test's denominator df is NOT capped (black-box): residual + prior df, chi-square at inf
     df_den = df_res + each
     with np.errstate(invalid="ignore"):

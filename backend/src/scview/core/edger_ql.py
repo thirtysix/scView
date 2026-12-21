@@ -779,14 +779,14 @@ def fit_f_dist_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.ndarray 
 _ROBUST_Q = 0.3  # values whose two-sided outlier FDR is below this are down-weighted (black-box)
 
 
-def _non_outlier_chance(ratio: np.ndarray, right_p: np.ndarray) -> np.ndarray:
+def _non_outlier_chance(ratio: np.ndarray, right_p: np.ndarray, log_right: np.ndarray) -> np.ndarray:
     """Phipson et al 2016, section 4: the chance a value is not a hypervariable outlier, its right-tail
     p over (n - rank + 0.5) / n (rank of ``ratio``, ascending), at most 1; then, in order of increasing
     p, the leading run is pooled at the minimum of the running means and a running maximum makes it
     non-decreasing in p."""
     n = len(ratio)
     chance = np.minimum(1.0, right_p * n / (n - stats.rankdata(ratio) + 0.5))
-    order = np.argsort(right_p, kind="stable")
+    order = np.argsort(log_right, kind="stable")  # p values that underflow to 0 still sort apart
     run = chance[order]
     means = np.cumsum(run) / np.arange(1, n + 1)
     k = int(np.argmin(means))
@@ -820,7 +820,10 @@ def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.n
         return scale0, d0, every
     dd = np.where(d < _EB_MIN_DF, 1.0, d)
     ratio = x / scale0
-    right = stats.f.sf(ratio, dd, d0)
+    from scview.core.composition import f_log_sf
+
+    log_right = f_log_sf(ratio, dd, d0)  # log scale: an extreme outlier's p may underflow (black-box)
+    right = np.exp(log_right)
     two_sided = np.minimum(1.0, 2.0 * np.minimum(right, stats.f.cdf(ratio, dd, d0)))
     q = _bh(two_sided)
     flagged = q < _ROBUST_Q
@@ -830,10 +833,10 @@ def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.n
     with np.errstate(invalid="ignore"):
         usable = np.isfinite(x) & (x >= 0) & np.isfinite(dd)
     scale, df2 = _unequal_fit(x, dd, usable, weights, covariate, span)
-    chance = _non_outlier_chance(ratio, right)
-    top = int(np.argmin(right))
-    d_out = df2 * math.log(0.5) / math.log(right[top])
-    d_out *= math.log(0.5) / math.log(float(stats.f.sf(ratio[top], dd[top], d_out)))
+    chance = _non_outlier_chance(ratio, right, log_right)
+    top = int(np.argmin(log_right))
+    d_out = df2 * math.log(0.5) / float(log_right[top])
+    d_out *= math.log(0.5) / float(f_log_sf(ratio[top], dd[top], d_out))
     return scale, df2, chance * df2 + (1.0 - chance) * d_out
 
 

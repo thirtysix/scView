@@ -86,3 +86,86 @@ def test_unequal_df_leaves_out_values_below_the_minimum_df():
     for dt, same in ((0.0099, True), (0.01, False)):
         other = eq.fit_f_dist_unequal_df(np.r_[x, 1e-6], np.r_[d, dt])
         assert (other[1] == base[1]) is same
+
+
+# ---------------------------------------------------------------------------
+# Fewer than three variances: no prior at all (limma squeezeVar / eBayes, black-box)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("s2", [[2.5], [10.0, 1.0], [10.0, 1.0, np.nan]])
+def test_fewer_than_three_variances_are_not_squeezed(s2):
+    s2 = np.array(s2)
+    s0, common, each, post = comp.squeeze(s2, 3)
+    if len(s2) < 3:  # limma: var.prior = var, df.prior = 0, var.post = var
+        assert common == 0 and (each == 0).all()
+        np.testing.assert_array_equal(post, s2)
+        np.testing.assert_array_equal(s0, s2)
+    else:  # three values, one missing: the length counts, so the prior is fitted (2.52, 1.94)
+        assert common == pytest.approx(1.9430317696319768, rel=1e-10)
+
+
+def test_three_variances_are_squeezed():
+    s0, common, _each, _post = comp.squeeze(np.array([10.0, 1.0, 0.5]), 3)
+    assert (s0, common) == pytest.approx((1.4346763019812458, 2.1073383077316294), rel=1e-10)
+
+
+def test_a_two_group_composition_test_is_an_ordinary_t_test():
+    """Two groups: df_prior 0, so each group's p is the ordinary t-test's (limma: p 0.00395 / 0.00576-type
+    values, not the 10x smaller ones a fitted prior gives)."""
+    Y = np.array([[-1.0, 0.3], [-1.2, 0.5], [-0.9, 0.2], [0.4, -0.6], [0.7, -0.9], [0.5, -0.7]])
+    X = np.column_stack([np.ones(6), [0, 0, 0, 1, 1, 1]])
+    fit = comp.moderated_test(Y, X, [1])
+    assert fit.df_prior == 0
+    for g in range(2):
+        a, b = Y[3:, g], Y[:3, g]
+        assert fit.pval[g] == pytest.approx(stats.ttest_ind(a, b).pvalue, rel=1e-10)
+    for robust in (True,):
+        assert comp.moderated_test(Y, X, [1], robust=robust).df_prior == 0
+
+
+def test_ebayes_with_two_genes_is_an_ordinary_t_test():
+    from scview.core import voom
+
+    E = np.array([[1.0, 2.0], [1.2, 2.5], [0.9, 1.8], [3.1, 2.2], [3.3, 2.0], [2.9, 2.4]])
+    X = np.column_stack([np.ones(6), [0, 0, 0, 1, 1, 1]])
+    eb = voom.ebayes(voom.lm_fit_weighted(E, X), 1)
+    assert eb.df_prior == 0
+    for g in range(2):
+        assert eb.p[g] == pytest.approx(stats.ttest_ind(E[3:, g], E[:3, g]).pvalue, rel=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# An outlier so extreme that its right-tail p underflows (limma works on log p, black-box)
+# ---------------------------------------------------------------------------
+
+
+def test_robust_prior_with_an_underflowing_outlier():
+    i = np.arange(1, 41)
+    x = stats.f.ppf((i - 0.5) / 40, 4, 8) * (1 + 0.3 * np.sin(i))
+    s0, each = comp.fit_f_dist_robust(np.r_[1e200, x], 4)
+    assert s0 == pytest.approx(0.96919455013582123, rel=1e-8)
+    assert each[1] == pytest.approx(6.6148889288063257, rel=1e-8)
+    assert each[0] == pytest.approx(0.002970169846162646, rel=1e-7)
+
+
+@pytest.mark.parametrize("big, scale1, df2, shrunk1", [
+    (1e5, 0.96041692814709956, 8.6010739712814548, 0.10337133213381626),
+    (1e100, 0.96041695364138391, 8.6010761709136911, 0.0059290027922389715),
+])
+def test_robust_unequal_df_with_an_extreme_outlier(big, scale1, df2, shrunk1):
+    j = np.arange(1, 201)
+    d = 1 + 7 * ((j * 0.618) % 1)
+    y = stats.f.ppf((j - 0.5) / 200, d, 10) * (1 + 0.3 * np.cos(j))
+    scale, d2, each = eq.fit_f_dist_robust_unequal_df(np.r_[big, y], np.r_[4.0, d])
+    assert scale[0] == pytest.approx(scale1, rel=1e-8)
+    assert d2 == pytest.approx(df2, rel=1e-8)
+    assert each[0] == pytest.approx(shrunk1, rel=1e-7)
+
+
+def test_f_log_sf_continues_past_underflow():
+    assert comp.f_log_sf(1e20, 4, 6.6) == pytest.approx(stats.f.logsf(1e20, 4, 6.6), rel=1e-12)
+    deep = comp.f_log_sf(np.array([1e200, 1e300]), 4, 6.6)
+    assert np.isfinite(deep).all() and deep[1] < deep[0] < -1000
+    # far tail of F(4, 6.6) falls as x^(-3.3): the step from 1e200 to 1e300 is 3.3 * 100 * ln 10
+    assert deep[0] - deep[1] == pytest.approx(3.3 * 100 * np.log(10), rel=1e-9)
