@@ -19,6 +19,7 @@ from scview.core import label_tables
 from scview.mcp import jobs
 from tests.test_mcp import _call, _finish, _register  # noqa: F401
 from tests.test_mcp import msigdb_dir, test_settings  # noqa: F401 — fixtures
+from tests.test_public_import import fake  # noqa: F401 — fixture
 
 API = "/api/v1"
 D0 = {"op": "and", "items": [{"kind": "category", "column": "donor_id", "values": ["D0"]}]}
@@ -260,3 +261,109 @@ async def test_differential_expression_and_sex_check_past_the_wait_are_jobs_with
             assert done["asked_genes"] == before["asked_genes"] and done["n_up"] == before["n_up"]
         else:
             assert done == before
+
+
+# --- v1.05: reads that passed 20 s on large data answer as jobs (QA round 14) --------------------
+
+def _held_get(monkeypatch, suffix: str):
+    """The MCP tools' GET calls ending in ``suffix`` wait for the gate; (reached, gate)."""
+    from scview.mcp import tools
+
+    real = tools._get
+    reached, gate = asyncio.Event(), asyncio.Event()
+
+    async def held(path, *args, **kw):
+        if path.endswith(suffix):
+            reached.set()
+            await asyncio.wait_for(gate.wait(), 30)
+        return await real(path, *args, **kw)
+
+    monkeypatch.setattr(tools, "_get", held)
+    return reached, gate
+
+
+async def quick_then_job(monkeypatch, tool: str, args: dict) -> tuple[dict, dict]:
+    """``tool`` answered at once (no job id) within the wait, then, past it, as a running job whose
+    ``job_status`` result is checked complete; (the quick answer, the job's result)."""
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 20.0)
+    quick = await _call(tool, args)
+    assert "job_id" not in quick, quick
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
+    r = await _call(tool, args)
+    assert r["status"] == "running" and r["kind"] == tool and "job_status" in r["next"], r
+    done = await _finish(r["job_id"])
+    assert done["status"] == "complete", done
+    return quick, done["result"]
+
+
+async def test_slow_reads_past_the_wait_are_jobs_with_the_same_answer(client, dataset_manager, monkeypatch):
+    """QA round 14: cluster_evidence took 39.9 s on 355k cells and answered directly; get_markers,
+    expression_by_group, per_donor_expression (and the others below) read the matrix too."""
+    did = _register(dataset_manager, "lreads")
+    for tool, args in (
+            ("get_markers", {"dataset_id": did, "column": "cluster", "n_genes": 5}),
+            ("expression_by_group", {"dataset_id": did, "genes": ["G0", "G25", "NOPE"], "groupby": "cluster"}),
+            ("per_donor_expression", {"dataset_id": did, "gene": "G12", "groupby": "cluster", "condition": "stim",
+                                      "sample": "donor_id", "groups": ["A"]}),
+            ("subset_dataset", {"dataset_id": did, "column": "cluster", "values": ["A"], "dry_run": True})):
+        quick, done = await quick_then_job(monkeypatch, tool, args)
+        assert done == quick, tool
+    # the same call again while it runs is refused; another call of the tool is not
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
+    reached, gate = _held_get(monkeypatch, "/expression/by-group")
+    args = {"dataset_id": did, "genes": ["G0"], "groupby": "cluster"}
+    r = await _call("expression_by_group", args)
+    try:
+        assert "with these arguments" in await _call("expression_by_group", args, error=True)
+        other = await _call("expression_by_group", {**args, "genes": ["G1"]})
+        assert other["status"] == "running"
+    finally:
+        gate.set()
+    assert (await _finish(r["job_id"]))["result"]["genes"] == ["G0"]
+    assert (await _finish(other["job_id"]))["result"]["genes"] == ["G1"]
+
+
+async def test_subset_and_subcluster_past_the_wait_are_jobs(client, dataset_manager, monkeypatch):
+    did = _register(dataset_manager, "lwrites")
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
+    r = await _call("subset_dataset", {"dataset_id": did, "column": "cluster", "values": ["A"], "name": "lsub"})
+    assert r["status"] == "running" and "saves" in r["note"]
+    done = (await _finish(r["job_id"]))["result"]
+    assert done["n_cells"] > 0 and done["parent_id"] == did
+    assert done["dataset_id"] in {d["id"] for d in (await _call("list_datasets", {}))["datasets"]}
+    r = await _call("subcluster", {"dataset_id": did, "column": "cluster", "group": "A", "resolution": 0.3})
+    assert r["status"] == "running" and r["kind"] == "subcluster" and "saves" in r["note"]
+    assert (await _finish(r["job_id"]))["result"]["column"] == "cluster_sub"
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 20.0)
+    r = await _call("subcluster", {"dataset_id": did, "column": "cluster", "group": "A", "resolution": 0.3})
+    assert "job_id" not in r and r["column"] == "cluster_sub"
+
+
+async def test_public_search_and_check_past_the_wait_are_jobs(client, dataset_manager, fake,  # noqa: F811
+                                                              monkeypatch):
+    """A cold Discover listing took 21-33 s (QA rounds 10-14); the check reads the file's header remotely."""
+    from tests.test_public_import import LIVER_B
+
+    quick, done = await quick_then_job(monkeypatch, "search_public_datasets", {"query": "liver", "limit": 5})
+    # the author note follows the Crossref lookup running beside it, the rest is the same
+    done.pop("authors_note", None), quick.pop("authors_note", None)
+    assert done == quick and quick["datasets"][0]["dataset_version_id"] == LIVER_B
+    quick, done = await quick_then_job(monkeypatch, "check_public_dataset", {"dataset_version_id": LIVER_B})
+    # free disk moves while other tests (xdist workers) write: compare everything else
+    for r in (quick, done):
+        r.get("disk", {}).pop("free_bytes", None)
+    assert done == quick and quick["memory"]
+
+
+async def test_cluster_evidence_past_the_wait_is_a_job(client, dataset_manager, monkeypatch):
+    from scview.core import cluster_evidence as CE
+    from tests.test_cluster_evidence import _planted_register
+
+    did = _planted_register(dataset_manager, "ljobev")
+    monkeypatch.setattr(CE, "_on_disk", lambda: (None, None))
+    quick, done = await quick_then_job(monkeypatch, "cluster_evidence", {"dataset_id": did})
+    assert done == quick and quick["column"] == "leiden" and len(quick["clusters"]) == 7
+    # an error of the tool's own past the wait is the job's error
+    r = await _call("cluster_evidence", {"dataset_id": did, "clusters": ["nope"]})
+    bad = await _finish(r["job_id"])
+    assert bad["status"] == "error" and "No group 'nope'" in bad["error"]

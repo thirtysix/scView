@@ -27,6 +27,7 @@ export const FLAG_LABELS: Record<ClusterFlag, string> = {
   one_donor: "Mostly one donor",
   receptor_split: "Split by V genes",
   receptor_clone: "Clonal (V genes)",
+  one_gene: "Led by one gene",
 };
 
 const FLAG_STYLES: Record<ClusterFlag, string> = {
@@ -47,6 +48,7 @@ const FLAG_STYLES: Record<ClusterFlag, string> = {
   one_donor: "border-purple-200 bg-purple-50 text-purple-700",
   receptor_split: "border-orange-200 bg-orange-50 text-orange-800",
   receptor_clone: "border-purple-200 bg-purple-50 text-purple-700",
+  one_gene: "border-orange-200 bg-orange-50 text-orange-800",
 };
 
 const MALAT1_TITLE =
@@ -362,6 +364,7 @@ export function ClusterQcTable({ datasetId, refreshKey = 0 }: { datasetId: strin
                             {f === "doublet_like" && c.doublet_like_of?.length === 2 && `: ${c.doublet_like_of.join(" + ")}`}
                             {f === "one_donor" && c.top_donor && c.top_donor_share != null &&
                               ` (${Math.round(c.top_donor_share * 100)}% from ${c.top_donor})`}
+                            {f === "one_gene" && c.one_gene && `: ${c.one_gene}`}
                           </span>
                         ))}
                         {c.flags.length > 0 && (

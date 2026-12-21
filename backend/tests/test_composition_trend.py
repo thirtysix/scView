@@ -168,7 +168,8 @@ def test_route_and_co_pilot_line():
     assert g1["ratio_per_step"] > 1 and g1["quad_fdr"] is not None
     comp._last[_DM.a] = comp.composition_test(obs, "level", "donor", "group",
                                               conditions=["L1", "L2", "L3", "L4", "L5"], trend="linear")
-    lines, detail = comp.grounding_lines(_DM.a, obs)
+    lines, cites = comp.grounding_lines(_DM.a, obs)
+    detail = cites[0][1]
     assert "linear trend over L1 < L2 < L3 < L4 < L5" in detail
     assert any("per step" in ln and "linear trend FDR" in ln for ln in lines)
 

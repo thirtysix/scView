@@ -244,7 +244,7 @@ def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None
         both = reps.drop_duplicates(["d", "side"]).groupby("d", observed=True).size()
         n_within = int((both > 1).sum())
         out = {"donor_key": cand, "n_samples": int(len(reps)), "n_donors": int(per.size),
-               "donors": donors, "within": n_within > 0, "blocked": cand in covs}
+               "donors": donors, "within": n_within > 0, "n_within": n_within, "blocked": cand in covs}
         if cand in covs:
             out["message"] = None
             return out

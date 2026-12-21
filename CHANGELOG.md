@@ -6,6 +6,48 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
+### Added
+- Cluster QC flags a cluster set apart by one gene alone ("Led by one gene"): a gene detected in nearly all its
+  cells and few others, with no other gene close. On a 355,000-cell nuclei PBMC time course, 11 T-cell clusters
+  were split this way (DIRC3, CRADD, ZC4H2 and others); none of 563 groups in 9 other datasets was flagged,
+  plasma-cell and erythroid clusters included. The flag points to the merge check.
+- The merge check runs on datasets in large-dataset mode and on datasets over 100,000 cells, on a sample of up to
+  30,000 cells (up to the same number from each cluster), and says so in the result. On the 355,000-cell dataset:
+  44 s and 1.5 GB.
+- A `NOTICE` file with the licence of pydeseq2, whose steps the vectorised DESeq2 follows.
+
+### Changed
+- The co-pilot sees every stored composition test, pseudobulk DE run and cytokine run, each with its own citation
+  tag, not only the newest of each kind. Numbers are given for the newest and for those the question or the
+  screen names (at most 3 of each kind; the answer is told how many it has as index lines only).
+- Co-pilot facts for composition and pseudobulk DE say which cells were used (shares within a subset are no
+  longer read as shares of all cells) and how samples were paired or blocked.
+- The warning about a column that coincides with three or more levels considers every per-sample column with up to
+  8 values (a vaccine or cohort column, not only batch-named ones) and names the one that explains the missing
+  levels. Columns nested in it, such as libraries, are folded into one line, the listing is capped, and the advice
+  can be followed: test within the groups that share levels, or on the levels every group has. A covariate is
+  offered only where the model can fit it. On the time course the warning went from 1,770 to 658 characters and
+  named the vaccine instead of 29 libraries.
+- A composition test or DE trend that blocks on the donor as a covariate reads "blocked on donor_id" instead of
+  "unpaired". When samples are donor x visit, the result says why it was not paired by default and how to block.
+- CellTypist's memory estimate counts its own clustering only when it has nothing to vote over: a named grouping
+  column (`annotation_groupby`) is used, a `seurat_clusters` column alone no longer hides the clustering the run
+  does, and a cluster column with one value is treated as the run treats it. The preflight route, MCP `preflight`
+  and the MCP consent check now take `annotation_groupby` and `celltypist_model` (they were dropped before). On
+  the 355,000-cell dataset: 47.1 GB, now 33.8 GB.
+- MCP `cluster_evidence`, `search_public_datasets`, `check_public_dataset`, `marker_db_check`,
+  `expression_by_group`, `per_donor_expression`, `cell_ontology_ids`, `get_markers`, `subset_dataset` and
+  `subcluster` answer within 20 s or as a job; `job_status` gives the same reply.
+
+### Fixed
+- Without a literature database the co-pilot said scView has no literature search; it now says literature search
+  is not set up on that server. It also says which column it took as the condition, and when that column
+  describes the donors rather than the samples.
+- The design checks of a DE trend and of a two-group DE ran on the server's event loop; they run in a worker
+  thread and read only the compared cells (1.3 s -> 0.4 s on 500,000 cells).
+
 ## [1.4.0] - 2026-12-16
 
 ### Added

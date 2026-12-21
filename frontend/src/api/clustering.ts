@@ -453,6 +453,16 @@ export interface MergeCheckInfo {
   n_clusters?: number;
   recorded?: HvgRecorded;
   estimate_seconds?: number;
+  /** A large-dataset-mode dataset, or one over 100,000 cells, is checked on a sample of its cells */
+  sample?: MergeSample | null;
+}
+
+/** The sample a merge check runs on (up to the same number of cells from each cluster). */
+export interface MergeSample {
+  n_cells: number;
+  of: number;
+  per_cluster: number;
+  text: string;
 }
 
 export interface MergeStart {
@@ -527,6 +537,8 @@ export interface MergeResult {
     host_share: number;
   };
   seconds: { train?: number; test?: number; total?: number };
+  /** Set when the check ran on a sample of the cells */
+  sample?: MergeSample | null;
 }
 
 function targetQuery(t: MergeTarget): string {

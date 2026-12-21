@@ -48,6 +48,8 @@ async def dataset_preflight(
     normalization_method: str | None = None,
     annotation_method: str | None = None,
     annotation_fallback: str | None = None,
+    annotation_groupby: str | None = None,
+    celltypist_model: str | None = None,
     doublet_channel_key: str | None = None,
     doublet_method: str | None = None,
     chunked: str | None = None,
@@ -85,6 +87,8 @@ async def dataset_preflight(
         "n_top_genes": n_top_genes, "n_comps": n_comps, "n_neighbors": n_neighbors,
         "normalization_method": normalization_method, "annotation_method": annotation_method,
         "annotation_fallback": annotation_fallback,  # what runs for the AI without a key
+        # CellTypist: the column it votes over (none: it clusters the cells itself) and its genes
+        "annotation_groupby": annotation_groupby, "celltypist_model": celltypist_model,
         "doublet_channel_key": doublet_channel_key,  # its largest channel sets the peak
         "doublet_method": doublet_method,  # Scrublet, the classifier or both
         "chunked": chunked,

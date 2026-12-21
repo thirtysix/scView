@@ -57,7 +57,8 @@ async def test_trend_route_stores_a_result_named_as_a_trend():
     assert len(genes) == r.n_genes_tested and np.isfinite(stats).all()
     rows = stored.rows()  # what GSEA ranks (signed -log10 p for pseudobulk)
     assert rows[0]["logfoldchange"] == pytest.approx(r.genes[0].logfoldchange)
-    lines, detail = pseudobulk.grounding_lines(dm.adaptor)
+    lines, cites = pseudobulk.grounding_lines(dm.adaptor)
+    detail = cites[0][1]
     assert "with a linear trend at adj. p < 0.05" in detail and "L1 4" in detail
 
 
@@ -144,3 +145,16 @@ async def test_audit_refuses_a_trend_with_a_sentence():
     with pytest.raises(HTTPException) as e:
         _audit_scope("x", DEAuditRequest(result_id=r.result_id))
     assert "trend over ordered levels" in e.value.detail
+
+
+async def test_a_person_blocked_as_a_covariate_is_said_as_blocked():
+    """QA round 14: replicate_key donor x visit with covariates [donor_id] printed "paired: false"
+    in the trend block although the person was in the design."""
+    a = _adata()
+    n = a.obs["donor"].astype(str).str.removeprefix("donor").astype(int)
+    a.obs["person"] = pd.Categorical("p" + ((n - 1) % 4).astype(str))  # one sample per level each
+    r = await differential_expression_trend("x", _req(donor_key="person", covariates=["person"]), _DM(a))
+    assert r.trend["paired"] is False and r.trend["blocked_on"] == "person"
+    assert r.design.startswith("~person + ")
+    plain = await differential_expression_trend("x", _req(), _DM(a))
+    assert plain.trend["blocked_on"] is None

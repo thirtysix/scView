@@ -6,6 +6,9 @@
 const base =
   "mx-0.5 inline-flex items-center rounded px-1 py-0 align-baseline text-[10px] font-medium";
 
+// Kinds whose every stored result the co-pilot cites by id (backend core/result_facts.py).
+const STORED_KINDS = new Set(["pseudobulk", "composition", "cytokines"]);
+
 function shortLabel(tag: string): string {
   const parts = tag.split(":");
   const head = parts[0] ?? tag;
@@ -14,6 +17,9 @@ function shortLabel(tag: string): string {
   // result:qc:<column>[:<cluster>] — a cluster's QC numbers, or the whole table.
   if (kind === "result" && parts[1] === "qc")
     return parts.length > 3 ? `QC ${parts.slice(3).join(":")}` : "cluster QC";
+  // result:<kind>:<id>: one of several stored results of a kind (core/result_facts.py)
+  if (kind === "result" && STORED_KINDS.has(parts[1] ?? "") && /^[0-9a-f]{8}$/.test(parts[2] ?? ""))
+    return parts[1] ?? "result";
   if (kind === "result") return parts.slice(2).join(":") || parts[1] || "result";
   if (kind === "qc") return parts[1] ?? "QC"; // a QC-report fact, e.g. qc:mito
   if (kind === "doc") return "docs";

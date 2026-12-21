@@ -50,6 +50,11 @@ export interface ClusterQc {
   sex_markers?: string[];
   /** receptor_split / receptor_clone: the immune receptor V, D, J genes among its top 5 markers. */
   receptor_markers?: string[];
+  /** one_gene: the gene, [share of its cells, share of the other cells] detecting it, and the runner-up's. */
+  one_gene?: string | null;
+  one_gene_detection?: number[];
+  one_gene_next?: string | null;
+  one_gene_next_detection?: number[];
   /** one_donor: the donor holding most of its cells, that share, and the donor's share of all cells. */
   top_donor?: string | null;
   top_donor_share?: number | null;
@@ -77,7 +82,8 @@ export type ClusterFlag =
   | "sex_markers"
   | "one_donor"
   | "receptor_split"
-  | "receptor_clone";
+  | "receptor_clone"
+  | "one_gene";
 
 /** A technical score that tracks one of the clustering's leading PCs (backend core/qc_drivers.py). */
 export interface QcDriver {

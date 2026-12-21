@@ -578,3 +578,5 @@ for downloads. Methods checked against a reference tool are listed in
 ## License
 
 Released under the **[MIT License](LICENSE)**, (c) 2026 Harlan Barker.
+
+Parts of the code follow other projects' source; their licence notices are in [NOTICE](NOTICE).

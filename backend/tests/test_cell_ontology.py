@@ -461,7 +461,7 @@ def test_copilot_context_carries_the_fact(index, monkeypatch):
     monkeypatch.setattr(co, "cached", lambda: index)
     a = _adata()
     co.set_terms(a, "cell_type", {"NK": "CL:0000623"})
-    monkeypatch.setattr(assistant, "build_grounding_context", lambda adaptor, facets: ("", []))
+    monkeypatch.setattr(assistant, "build_grounding_context", lambda adaptor, facets, *a, **k: ("", []))
     ctx, sources = assistant._assemble(
         _A(a), extra_context="", extra_sources=None, app_context="", app_sources=None,
         view_context={"highlighted": {"column": "cell_type", "value": "NK"}},

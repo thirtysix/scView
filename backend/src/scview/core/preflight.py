@@ -199,6 +199,10 @@ class Header:
     # The genes of the matrix CellTypist reads (counts layer, else .raw, else X) of an open
     # dataset (``header_of``): its estimate counts the model genes the data has. Not in to_dict.
     gene_names: Any = field(default=None, repr=False, compare=False)
+    # (obs column names, the column uns['scview_active_clustering'] names or "", the fallback
+    # columns ANNOTATION_GROUPBY_FALLBACKS with more than one value) of an h5ad or an open dataset,
+    # for the clustering CellTypist votes over (``annotation_groupby``); None: not read. Not in to_dict.
+    obs_groupings: Any = field(default=None, repr=False, compare=False)
 
     @property
     def x(self) -> Matrix | None:
@@ -209,11 +213,13 @@ class Header:
 
     def to_dict(self) -> dict:
         names, self.gene_names = self.gene_names, None
+        groupings, self.obs_groupings = self.obs_groupings, None
         try:
             d = asdict(self)
         finally:
-            self.gene_names = names
+            self.gene_names, self.obs_groupings = names, groupings
         d.pop("gene_names", None)
+        d.pop("obs_groupings", None)
         d["matrices"] = [m.to_dict() for m in self.matrices]
         return d
 
@@ -281,10 +287,10 @@ def _n_columns(node) -> int:
     return 1 if isinstance(order, (str, bytes)) else len(order)
 
 
-def _h5_active_clustering(f, obs) -> bool:
-    """``uns['scview_active_clustering']`` names a column of ``obs``: scView's own clustering
-    (``scview_leiden_r0.5``), which the ambient step and CellTypist use first
-    (``cluster_qc.default_grouping``, ``pipeline._resolve_annotation_groupby``)."""
+def _h5_active_clustering(f, obs) -> str:
+    """The column of ``obs`` that ``uns['scview_active_clustering']`` names ("" when none):
+    scView's own clustering (``scview_leiden_r0.5``), which the ambient step and CellTypist use
+    first (``cluster_qc.default_grouping``, ``annotation_groupby``)."""
     import h5py
 
     from scview.core import h5_names
@@ -292,10 +298,47 @@ def _h5_active_clustering(f, obs) -> bool:
     uns = f.get("uns")
     d = uns.get("scview_active_clustering") if isinstance(uns, h5py.Group) else None
     if not isinstance(d, h5py.Dataset) or d.shape != ():
-        return False
+        return ""
     v = d[()]
     name = v.decode() if isinstance(v, bytes) else str(v)
-    return bool(name) and h5_names.has(obs, name)
+    return name if name and h5_names.has(obs, name) else ""
+
+
+# The columns the annotation step votes over when no clustering is named or active.
+ANNOTATION_GROUPBY_FALLBACKS = ("cluster", "leiden", "louvain")
+
+
+def _h5_varies(obs, name: str) -> bool:
+    """An h5ad obs column holds more than one value (``nunique() > 1``, as the run asks of a
+    fallback column): a categorical's codes in use, else its values. Unreadable: False (the
+    estimate then counts CellTypist's own clustering, the larger need)."""
+    import h5py
+
+    from scview.core import h5_names
+
+    try:
+        node = h5_names.child(obs, name)
+        old = obs.get("__categories")  # older files: codes here, categories under __categories
+        if isinstance(node, h5py.Group) or (isinstance(old, h5py.Group) and name in old):
+            values = (node["codes"] if isinstance(node, h5py.Group) else node)[()]
+            values = values[values >= 0]  # -1: a missing value, which nunique leaves out
+        else:
+            values = node[()]
+        return len(np.unique(values)) > 1
+    except Exception:  # noqa: BLE001 — any layout this does not know
+        return False
+
+
+def annotation_groupby(columns, active: str, requested: str, varies=lambda column: True) -> str:
+    """The obs column CellTypist (and the other annotation methods) vote over: ``requested``
+    when it is a column, else (nothing requested) the ``active`` clustering when it is one, else
+    the first of ``ANNOTATION_GROUPBY_FALLBACKS`` present that ``varies``; "" when none, and
+    CellTypist then clusters the cells itself. The ONE rule: ``pipeline._resolve_annotation_groupby``
+    and the CellTypist estimate both use it."""
+    groupby = requested or active or ""
+    if groupby and groupby in columns:
+        return groupby
+    return next((c for c in ANNOTATION_GROUPBY_FALLBACKS if c in columns and varies(c)), "")
 
 
 def _read_h5ad(path: Path) -> Header:
@@ -307,8 +350,11 @@ def _read_h5ad(path: Path) -> Header:
     with h5py.File(path, "r") as f:
         obs = f.get("obs")
         h.obs_columns = _n_columns(obs)
-        h.has_clusters = isinstance(obs, h5py.Group) and (
-            any(c in obs for c in CLUSTER_COLUMNS) or _h5_active_clustering(f, obs))
+        if isinstance(obs, h5py.Group):
+            active = _h5_active_clustering(f, obs)
+            h.has_clusters = any(c in obs for c in CLUSTER_COLUMNS) or bool(active)
+            h.obs_groupings = (frozenset(h5_names.names(obs)), active, frozenset(
+                c for c in ANNOTATION_GROUPBY_FALLBACKS if h5_names.has(obs, c) and _h5_varies(obs, c)))
         h.var_columns = _n_columns(f.get("var"))
         # var is a group of columns, or in older files one compound dataset (Kang's).
         var = f.get("var")
@@ -943,8 +989,10 @@ def header_from_adata(adata) -> Header:
     h.obs_columns = adata.obs.shape[1]
     h.var_columns = adata.var.shape[1]
     active = adata.uns.get("scview_active_clustering")
-    h.has_clusters = (isinstance(active, str) and active in adata.obs.columns) or any(
-        c in adata.obs.columns for c in CLUSTER_COLUMNS)
+    active = active if isinstance(active, str) and active in adata.obs.columns else ""
+    h.has_clusters = bool(active) or any(c in adata.obs.columns for c in CLUSTER_COLUMNS)
+    h.obs_groupings = (frozenset(str(c) for c in adata.obs.columns), active, frozenset(
+        c for c in ANNOTATION_GROUPBY_FALLBACKS if c in adata.obs.columns and adata.obs[c].nunique() > 1))
     if "highly_variable" in adata.var.columns:
         h.n_hvg = int(np.count_nonzero(adata.var["highly_variable"].to_numpy()))
     h.unit = _unit_of(adata)
@@ -1284,6 +1332,7 @@ class _State:
     bbknn_graph: bool = False  # batch correction made the graph (BBKNN): neighbours keep it
     unit: str = "cell"  # the header's: "bin" slows Leiden (leiden_seconds)
     gene_names: Any = None  # the header's (open datasets only): CellTypist's shared genes
+    obs_groupings: Any = None  # the header's: the clustering CellTypist votes over
 
     @classmethod
     def from_header(cls, h: Header) -> "_State":
@@ -1295,7 +1344,8 @@ class _State:
                    h.obsm_bytes + h.obsp_bytes + h.varm_bytes + h.uns_bytes + _frames_bytes(h)
                    + (h.n_cells or 0) * LOAD_PER_CELL + LOAD_FIXED,
                    processed=bool(h.obsm) or h.matrix("raw/X") is not None, n_hvg=h.n_hvg,
-                   clusters=h.has_clusters, unit=h.unit, gene_names=h.gene_names)
+                   clusters=h.has_clusters, unit=h.unit, gene_names=h.gene_names,
+                   obs_groupings=h.obs_groupings)
 
     def matrices(self) -> list[Matrix]:
         return [mm for mm in [self.x, self.raw, *self.layers.values()] if mm is not None]
@@ -1378,12 +1428,14 @@ def _step_reset(s: _State, params) -> tuple[int, _State, float]:
     if counts is not None:
         x = _like(counts, "X", s.n, s.m)
         return counts.nbytes, _State(s.n, s.m, x, layers, None, s.other // 2, s.held,
-                                     s.processed, clusters=s.clusters, unit=s.unit, gene_names=s.gene_names), 0.05 + counts.nbytes * 1.5e-9
+                                     s.processed, clusters=s.clusters, unit=s.unit, gene_names=s.gene_names,
+                                     obs_groupings=s.obs_groupings), 0.05 + counts.nbytes * 1.5e-9
     if s.raw is not None:  # a new object: the adaptor keeps the old one
         x = _like(s.raw, "X", s.n, s.raw.n_genes)
         return s.raw.nbytes, _State(s.n, s.raw.n_genes, x, {}, None, s.other // 2,
                                     s.held + s.resident(), s.processed,
-                                    clusters=s.clusters, unit=s.unit, gene_names=s.gene_names), 0.05 + s.raw.nbytes * 1.5e-9
+                                    clusters=s.clusters, unit=s.unit, gene_names=s.gene_names,
+                                    obs_groupings=s.obs_groupings), 0.05 + s.raw.nbytes * 1.5e-9
     return 0, s, 0.1
 
 
@@ -1655,7 +1707,8 @@ def _step_filter(s: _State, params) -> tuple[int, _State, float]:
     mask = 0 if x1 is None else (x1.nnz if x1.sparse else n2 * s.m)
     transient = max(cells_peak, max(genes_peak, mask) - cells_freed)
     new = _State(n2, m2, x2, layers2, raw1, s.other, s.held, s.processed, n_hvg=s.n_hvg,
-                 clusters=s.clusters, unit=s.unit, gene_names=s.gene_names)
+                 clusters=s.clusters, unit=s.unit, gene_names=s.gene_names,
+                 obs_groupings=s.obs_groupings)
     return max(0, transient), new, 0.2 + FILTER_SECONDS_PER_BYTE * sum(mm.nbytes for mm in old)
 
 
@@ -1864,8 +1917,9 @@ def _step_clustering(s: _State, params) -> tuple[int, _State, float]:
         secs = leiden_seconds(s.n, leiden_iterations(params), s.unit)
     from dataclasses import replace
 
-    # a clustering now exists: CellTypist votes over it (pipeline._resolve_annotation_groupby)
-    return 60 * MiB + s.n * 9000, replace(s, clusters=True), secs
+    # a clustering now exists and is the active one: CellTypist votes over it (annotation_groupby;
+    # obs_groupings None: the run's clustering, which the old names do not hold)
+    return 60 * MiB + s.n * 9000, replace(s, clusters=True, obs_groupings=None), secs
 
 
 def leiden_iterations(params) -> int:
@@ -2060,6 +2114,17 @@ def celltypist_genes(model: str, gene_names, n_genes: int) -> int:
     return min(n_genes, sum(1 for g in gene_names if g in feats))
 
 
+def _celltypist_votes(s: _State, params) -> bool:
+    """CellTypist will vote over a clustering (``annotation_groupby``), so it does not cluster
+    the cells itself. Without the obs names (a run's own clustering, or a format with no obs
+    columns), any clustering the state has."""
+    if s.obs_groupings is None:
+        return s.clusters
+    columns, active, varying = s.obs_groupings
+    return bool(annotation_groupby(columns, active, str(_p(params, "annotation_groupby", "") or ""),
+                                   varies=varying.__contains__))
+
+
 def _step_annotation(s: _State, params) -> tuple[int, _State, float]:
     method = _annotation_method(params)
     ln = s.lognorm()
@@ -2067,7 +2132,7 @@ def _step_annotation(s: _State, params) -> tuple[int, _State, float]:
         model = str(_p(params, "celltypist_model", "Immune_All_Low.pkl") or "Immune_All_Low.pkl")
         genes = celltypist_genes(model, s.gene_names, ln.n_genes)
         need = s.n * genes * 8 * CT_DENSE_COPIES + ln.nnz * CT_INPUT_PER_VALUE
-        if not s.clusters:  # no clustering to vote over: CellTypist clusters the cells itself
+        if not _celltypist_votes(s, params):  # nothing to vote over: CellTypist clusters the cells
             need += s.n * CT_OVERCLUSTER_PER_CELL
         return need, s, 5.0 + 2e-3 * s.n
     return 100 * MiB, s, 10.0 + 2e-4 * s.n  # markers per group + one LLM call or a score

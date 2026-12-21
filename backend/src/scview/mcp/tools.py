@@ -462,49 +462,55 @@ async def search_public_datasets(
     """Search CELLxGENE Discover's public datasets (listing cached a day). Check one's memory
     need with check_public_dataset; import it with import_public_dataset and its
     dataset_version_id. A page holds up to limit matches, fewer when they do not fit the
-    reply: n_shown and next_offset say where the next page starts."""
-    d = await _get("/public-import/discover/datasets", q=query, organism=organism, tissue=tissue,
-                   disease=disease, assay=assay, max_mb=max_mb, sort=sort, limit=clamp(limit),
-                   offset=offset)
-    found = d.get("datasets") or d.get("results") or []
-    keep = ("dataset_version_id", "dataset_id", "title", "collection_name", "cell_count", "size_bytes",
-            "organism", "tissue", "disease", "assay", "citation")
-    out = []
-    for r in found:
-        e = pick(r, *keep)
-        if "size_bytes" in e:
-            e["size_mb"] = round(e.pop("size_bytes") / 2**20, 1)
-        for k in ("organism", "tissue", "disease", "assay"):
-            if isinstance(e.get(k), list):
-                e[k] = e[k][:5]
-        paper = r.get("paper") if isinstance(r.get("paper"), dict) else None
-        if paper and paper.get("line"):
-            e["paper"] = paper["line"]  # "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
-        if r.get("matched_by"):
-            e["matched_by"] = r["matched_by"]
-        out.append(e)
-    total = int(d.get("total", d.get("n_total", len(out))) or 0)
-    res: dict[str, Any] = {"n_total": total, "offset": offset, "fetched_at": d.get("fetched_at")}
-    if d.get("authors_note"):  # author names not (all) searched: one sentence, not an error
-        res["authors_note"] = d["authors_note"]
-    if d.get("partial"):
-        res["partial"] = {**d["partial"], "note": "No dataset has every word: these have the most."}
-    if d.get("matched"):
-        res["matched"] = d["matched"]
-    # Whole records, as many as fit the reply (a cut list said "100 of 200 shown" with no
-    # way to the rest): the count shown and the next page's start are then exact.
-    budget = _max_chars(limit) - len(dumps(res, 10**9)) - 120
-    shown: list[dict[str, Any]] = []
-    for e in out:
-        size = len(dumps(e, 10**9)) + 1
-        if shown and size > budget:
-            break
-        shown.append(e)
-        budget -= size
-    res.update(datasets=shown, n_shown=len(shown))
-    if offset + len(shown) < total:
-        res["next_offset"] = offset + len(shown)
-    return dumps(res, 10**9)
+    reply: n_shown and next_offset say where the next page starts.
+    A cold listing (fetched once a day) can take 20-30 s: a job past 20 s (job_status)."""
+    async def reply() -> str:
+        d = await _get("/public-import/discover/datasets", q=query, organism=organism, tissue=tissue,
+                       disease=disease, assay=assay, max_mb=max_mb, sort=sort, limit=clamp(limit),
+                       offset=offset)
+        found = d.get("datasets") or d.get("results") or []
+        keep = ("dataset_version_id", "dataset_id", "title", "collection_name", "cell_count", "size_bytes",
+                "organism", "tissue", "disease", "assay", "citation")
+        out = []
+        for r in found:
+            e = pick(r, *keep)
+            if "size_bytes" in e:
+                e["size_mb"] = round(e.pop("size_bytes") / 2**20, 1)
+            for k in ("organism", "tissue", "disease", "assay"):
+                if isinstance(e.get(k), list):
+                    e[k] = e[k][:5]
+            paper = r.get("paper") if isinstance(r.get("paper"), dict) else None
+            if paper and paper.get("line"):
+                e["paper"] = paper["line"]  # "Stephenson E et al. (last: Haniffa M), Nat Med 2021"
+            if r.get("matched_by"):
+                e["matched_by"] = r["matched_by"]
+            out.append(e)
+        total = int(d.get("total", d.get("n_total", len(out))) or 0)
+        res: dict[str, Any] = {"n_total": total, "offset": offset, "fetched_at": d.get("fetched_at")}
+        if d.get("authors_note"):  # author names not (all) searched: one sentence, not an error
+            res["authors_note"] = d["authors_note"]
+        if d.get("partial"):
+            res["partial"] = {**d["partial"], "note": "No dataset has every word: these have the most."}
+        if d.get("matched"):
+            res["matched"] = d["matched"]
+        # Whole records, as many as fit the reply (a cut list said "100 of 200 shown" with no
+        # way to the rest): the count shown and the next page's start are then exact.
+        budget = _max_chars(limit) - len(dumps(res, 10**9)) - 120
+        shown: list[dict[str, Any]] = []
+        for e in out:
+            size = len(dumps(e, 10**9)) + 1
+            if shown and size > budget:
+                break
+            shown.append(e)
+            budget -= size
+        res.update(datasets=shown, n_shown=len(shown))
+        if offset + len(shown) < total:
+            res["next_offset"] = offset + len(shown)
+        return dumps(res, 10**9)
+
+    return await jobs.quick_or_job("search_public_datasets", None, reply, 10**9, body={
+        "query": query, "organism": organism, "tissue": tissue, "disease": disease, "assay": assay,
+        "max_mb": max_mb, "sort": sort, "limit": limit, "offset": offset}, exclusive=False)
 
 
 def _memory(m: dict[str, Any] | None) -> dict[str, Any]:
@@ -524,12 +530,16 @@ async def check_public_dataset(
 ) -> str:
     """Before an import: one Discover dataset version's size, the disk the import needs, and
     the memory opening it needs (verdict fits in memory / backed: its matrices stay on disk /
-    wont_fit; read from the file's header on Discover, nothing is downloaded)."""
-    d = await _get(f"/public-import/discover/datasets/{dataset_version_id}", dataset_id=dataset_id)
-    out = pick(d, "dataset_version_id", "dataset_id", "title", "cell_count", "disk")
-    out["size_mb"] = round((d.get("size_bytes") or 0) / 2**20, 1)
-    out["memory"] = _memory(d.get("memory"))
-    return dumps(out)
+    wont_fit; read from the file's header on Discover, nothing is downloaded). A job past 20 s (job_status)."""
+    async def reply() -> str:
+        d = await _get(f"/public-import/discover/datasets/{dataset_version_id}", dataset_id=dataset_id)
+        out = pick(d, "dataset_version_id", "dataset_id", "title", "cell_count", "disk")
+        out["size_mb"] = round((d.get("size_bytes") or 0) / 2**20, 1)
+        out["memory"] = _memory(d.get("memory"))
+        return dumps(out)
+
+    return await jobs.quick_or_job("check_public_dataset", None, reply, body={
+        "dataset_version_id": dataset_version_id, "dataset_id": dataset_id}, exclusive=False)
 
 
 def _line(event: str, data: Any) -> str | None:
@@ -948,7 +958,7 @@ async def preflight(dataset_id: DatasetId, steps: Steps, params: Annotated[dict[
 def _preflight_query(steps: list[str], p: dict[str, Any]) -> dict[str, Any]:
     query: dict[str, Any] = {"steps": ",".join(steps)}
     for k in ("n_top_genes", "n_comps", "n_neighbors", "normalization_method", "annotation_method",
-              "annotation_fallback", "doublet_channel_key", "doublet_method", "chunked", "clustering_method",
+              "annotation_fallback", "annotation_groupby", "celltypist_model", "doublet_channel_key", "doublet_method", "chunked", "clustering_method",
               "leiden_iterations", "umap_3d", "ambient_rho"):
         if p.get(k) is not None:
             query[k] = p[k]
@@ -1144,49 +1154,54 @@ async def get_markers(
     are left out unless most genes are ids (unnamed_skipped says which ranked in the top n).
     The current markers live in the dataset itself, one set per column, so they have
     no result_id and list_results does not show them (it lists earlier markers a re-run
-    replaced): call this again to read them."""
+    replaced): call this again to read them. A job past 20 s (job_status) on a large dataset."""
     from scview.core.gene_filters import is_unnamed
 
-    # More than asked: the nameless ones are left out after.
-    fetch = n_genes if include_unnamed else min(5000, 3 * n_genes + 20)
-    d = await _get(f"{_ds(dataset_id)}/markers", groupby_column=column, groupby=group or "",
-                   format="json", n_genes=fetch)
-    if not d.get("groups"):
-        return dumps({"dataset_id": dataset_id, "column": column, "groups": [],
-                      "reason": d.get("reason")})
-    sample = next(iter(d["markers"].values()))[0]
-    cols = [c for c in ("gene", "logfoldchange", "pval_adj", "pct_in", "pct_out", "pct_nz_group",
-                        "pct_nz_reference", "pts", "pts_rest", "specificity") if c in sample]
-    ranked = [str(r.get("gene")) for recs in d["markers"].values() for r in recs]
-    # A dataset named by ids keeps them (marker_selection's rule: most genes are ids).
-    skip = not include_unnamed and sum(map(is_unnamed, ranked)) <= len(ranked) / 2
-    out, skipped = {}, {}
-    for g, recs in d["markers"].items():
-        kept, gone = [], []
-        for r in recs:
-            if len(kept) == n_genes:
-                break
-            (gone if skip and is_unnamed(str(r.get("gene"))) else kept).append(r)
-        out[g] = [[num(r.get(c)) for c in cols] for r in kept]
-        if gone:
-            skipped[g] = [str(r.get("gene")) for r in gone]
-    extra = {"note": P0_NOTE} if "pval_adj" in cols and any(
-        r[cols.index("pval_adj")] == 0 for rs in out.values() for r in rs) else {}
-    if skipped:
-        extra["unnamed_skipped"] = skipped
-        k = sum(map(len, skipped.values()))
-        extra["unnamed_note"] = (
-            f"{k} gene{'s' if k != 1 else ''} with an id but no name ranked in the top {n_genes} of "
-            f"{len(skipped)} group{'s' if len(skipped) != 1 else ''} and {'were' if k != 1 else 'was'} left out "
-            "(unnamed_skipped), as scView's marker choice for the annotator and enrichment does; "
-            "include_unnamed=true keeps them.")
-    if d.get("skipped_groups"):
-        extra["skipped_groups"] = d["skipped_groups"]
-        extra["skipped_reason"] = d.get("skipped_reason")
-    if d.get("matrix"):  # what the test ranked: log-normalised values (core/marker_matrix.py)
-        extra["ranked_on"] = d["matrix"]
-    return dumps({"dataset_id": dataset_id, "column": column, "columns": cols, "markers": out, **extra},
-                 _max_chars(DEFAULT_LIMIT * max(1, n_genes // 10)))
+    async def reply() -> str:
+        # More than asked: the nameless ones are left out after.
+        fetch = n_genes if include_unnamed else min(5000, 3 * n_genes + 20)
+        d = await _get(f"{_ds(dataset_id)}/markers", groupby_column=column, groupby=group or "",
+                       format="json", n_genes=fetch)
+        if not d.get("groups"):
+            return dumps({"dataset_id": dataset_id, "column": column, "groups": [],
+                          "reason": d.get("reason")})
+        sample = next(iter(d["markers"].values()))[0]
+        cols = [c for c in ("gene", "logfoldchange", "pval_adj", "pct_in", "pct_out", "pct_nz_group",
+                            "pct_nz_reference", "pts", "pts_rest", "specificity") if c in sample]
+        ranked = [str(r.get("gene")) for recs in d["markers"].values() for r in recs]
+        # A dataset named by ids keeps them (marker_selection's rule: most genes are ids).
+        skip = not include_unnamed and sum(map(is_unnamed, ranked)) <= len(ranked) / 2
+        out, skipped = {}, {}
+        for g, recs in d["markers"].items():
+            kept, gone = [], []
+            for r in recs:
+                if len(kept) == n_genes:
+                    break
+                (gone if skip and is_unnamed(str(r.get("gene"))) else kept).append(r)
+            out[g] = [[num(r.get(c)) for c in cols] for r in kept]
+            if gone:
+                skipped[g] = [str(r.get("gene")) for r in gone]
+        extra = {"note": P0_NOTE} if "pval_adj" in cols and any(
+            r[cols.index("pval_adj")] == 0 for rs in out.values() for r in rs) else {}
+        if skipped:
+            extra["unnamed_skipped"] = skipped
+            k = sum(map(len, skipped.values()))
+            extra["unnamed_note"] = (
+                f"{k} gene{'s' if k != 1 else ''} with an id but no name ranked in the top {n_genes} of "
+                f"{len(skipped)} group{'s' if len(skipped) != 1 else ''} and {'were' if k != 1 else 'was'} left out "
+                "(unnamed_skipped), as scView's marker choice for the annotator and enrichment does; "
+                "include_unnamed=true keeps them.")
+        if d.get("skipped_groups"):
+            extra["skipped_groups"] = d["skipped_groups"]
+            extra["skipped_reason"] = d.get("skipped_reason")
+        if d.get("matrix"):  # what the test ranked: log-normalised values (core/marker_matrix.py)
+            extra["ranked_on"] = d["matrix"]
+        return dumps({"dataset_id": dataset_id, "column": column, "columns": cols, "markers": out, **extra},
+                     _max_chars(DEFAULT_LIMIT * max(1, n_genes // 10)))
+
+    return await jobs.quick_or_job("get_markers", dataset_id, reply, 10**9, body={
+        "column": column, "group": group, "n_genes": n_genes, "include_unnamed": include_unnamed},
+        exclusive=False, saves=True)
 
 
 @tool(WRITE)
@@ -1348,17 +1363,21 @@ async def cell_ontology_ids(
     trailing 'cells' are set aside, or the noun for the term's cells (how 'collective': 'Microglia'
     = microglial cell, 'Retinal pigment epithelium'). Abbreviations ('CD14 Mono', 'Mk') get no id. For a column the
     LLM annotator wrote, the id the model gave is kept when it agrees with the label (source
-    'model'). The ontology (a pinned CL release) is downloaded on first use."""
-    d = await _get(f"{_ds(dataset_id)}/annotation/ontology", column=column)
-    cols = ["label", "cl_id", "cl_name", "how", "source", "n_cells"]
-    n = clamp(limit)
-    page = d["labels"][offset:offset + n]
-    out = {"dataset_id": dataset_id, "column": column, "version": d.get("version"),
-           "n_labels": d["n_labels"], "n_matched": d["n_matched"], "columns": cols,
-           "labels": [[r.get(c) for c in cols] for r in page]}
-    if offset + n < len(d["labels"]):
-        out.update(n_shown=len(page), next_offset=offset + n)
-    return dumps(out, _max_chars(n))
+    'model'). The ontology (a pinned CL release) is downloaded on first use. A job past 20 s (job_status)."""
+    async def reply() -> str:
+        d = await _get(f"{_ds(dataset_id)}/annotation/ontology", column=column)
+        cols = ["label", "cl_id", "cl_name", "how", "source", "n_cells"]
+        n = clamp(limit)
+        page = d["labels"][offset:offset + n]
+        out = {"dataset_id": dataset_id, "column": column, "version": d.get("version"),
+               "n_labels": d["n_labels"], "n_matched": d["n_matched"], "columns": cols,
+               "labels": [[r.get(c) for c in cols] for r in page]}
+        if offset + n < len(d["labels"]):
+            out.update(n_shown=len(page), next_offset=offset + n)
+        return dumps(out, _max_chars(n))
+
+    return await jobs.quick_or_job("cell_ontology_ids", dataset_id, reply, _max_chars(clamp(limit)),
+                                   body={"column": column, "limit": limit, "offset": offset}, exclusive=False)
 
 
 @tool(WEB_READ)
@@ -1385,29 +1404,34 @@ async def marker_db_check(
     databases are downloaded on first use (about a minute); after that cluster_evidence also
     compares markers with them. unused_note names any database that could not be used, and why.
     absent_text: genes the label's type lacks (a curated table with sources, e.g. MS4A1 for plasma
-    cells) read in the label's cells; one detected in at least half of them contradicts the label."""
-    d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",
-                    {"column": column, "species": species, "retry": retry, "tissue": tissue})
-    n = clamp(limit)
+    cells) read in the label's cells; one detected in at least half of them contradicts the label.
+    A job past 20 s (job_status)."""
+    async def reply() -> str:
+        d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",
+                        {"column": column, "species": species, "retry": retry, "tissue": tissue})
+        n = clamp(limit)
 
-    def suggestion(s: dict) -> str:
-        return (f"{s['cell_type']} (p {num(s['p'])}" + (f", {s['cl_id']}" if s.get("cl_id") else "")
-                + f"; shares {', '.join(s.get('overlap') or [])})")
+        def suggestion(s: dict) -> str:
+            return (f"{s['cell_type']} (p {num(s['p'])}" + (f", {s['cl_id']}" if s.get("cl_id") else "")
+                    + f"; shares {', '.join(s.get('overlap') or [])})")
 
-    # How each label was matched, its type's CL id, the group's markers and the genes behind every
-    # p: QA round 6 needed the REST reply to see why "PC Injured" was judged as plasma cells.
-    labels = [{**r, "match": (r.get("match") or {}).get("how"), "overlap": ", ".join(r.get("overlap") or []),
-               "markers": ", ".join((r.get("markers") or [])[:MARKER_DB_MARKERS_SHOWN]),
-               "suggestions": "; ".join(suggestion(s) for s in r.get("suggestions") or [])}
-              for r in d.get("labels") or []]
-    return dumps({"dataset_id": dataset_id,
-                  **pick(d, "column", "species", "species_note", "verdict_counts", "cellmarker",
-                         "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note",
-                         "absent_markers"),
-                  "match_kinds": HOW_TEXT,
-                  "labels": table(labels, ["label", "verdict_text", "match", "db_type", "cl_id", "p", "overlap",
-                                           "n_db_genes", "absent_text", "markers", "suggestions"], n)},
-                 _max_chars(2 * n))
+        # How each label was matched, its type's CL id, the group's markers and the genes behind every
+        # p: QA round 6 needed the REST reply to see why "PC Injured" was judged as plasma cells.
+        labels = [{**r, "match": (r.get("match") or {}).get("how"), "overlap": ", ".join(r.get("overlap") or []),
+                   "markers": ", ".join((r.get("markers") or [])[:MARKER_DB_MARKERS_SHOWN]),
+                   "suggestions": "; ".join(suggestion(s) for s in r.get("suggestions") or [])}
+                  for r in d.get("labels") or []]
+        return dumps({"dataset_id": dataset_id,
+                      **pick(d, "column", "species", "species_note", "verdict_counts", "cellmarker",
+                             "verdict_sources", "suggestion_sources", "unused_note", "tissue", "note",
+                             "absent_markers"),
+                      "match_kinds": HOW_TEXT,
+                      "labels": table(labels, ["label", "verdict_text", "match", "db_type", "cl_id", "p", "overlap",
+                                               "n_db_genes", "absent_text", "markers", "suggestions"], n)},
+                     _max_chars(2 * n))
+
+    return await jobs.quick_or_job("marker_db_check", dataset_id, reply, _max_chars(2 * clamp(limit)), body={
+        "column": column, "species": species, "retry": retry, "tissue": tissue, "limit": limit}, exclusive=False)
 
 
 MARKER_DB_MARKERS_SHOWN = 10  # of the group's 25 markers the check used
@@ -1432,39 +1456,44 @@ async def cluster_evidence(
     evidence (named groupings only), and the label scView gave ('Low-quality cells') or would give
     itself in an AI annotation, or the note the AI got. Markers must be computed first; the
     marker lines need the marker databases (marker_db_check downloads them). all_groups lists
-    every group's label; the evidence comes a page at a time (next_offset), or for clusters=[...]."""
-    d = await _get(f"{_ds(dataset_id)}/clusters/evidence", column=column or None)
-    every = d.get("clusters") or []
-    if clusters:
-        known = {str(c["group"]) for c in every}
-        missing = [g for g in clusters if str(g) not in known]
-        if missing:
-            raise ToolError(f"No group {', '.join(map(repr, missing))} in '{d.get('column')}'; its groups: "
-                            f"{', '.join(str(c['group']) for c in every[:60])}.")
-        wanted = {str(g) for g in clusters}
-        picked = [c for c in every if str(c["group"]) in wanted]
-    else:
-        picked = every[offset:]
-    out = {"dataset_id": dataset_id, **pick(d, "column", "n_groups", "markers", "typing", "annotation", "notes"),
-           # Every group's label in one line each, so a group past this page is seen and can be asked for.
-           "all_groups": {"columns": ["group", "n_cells", "label", "decided"],
-                          "rows": [[c["group"], c["n_cells"], c["label"], c["decided"]] for c in every]}}
-    rows_ = [{"group": c["group"], "n_cells": c["n_cells"], "label": c["label"], "decided": c["decided"],
-              "evidence": [ln["text"] for ln in c["lines"]]} for c in picked]
-    shown = _fit(out, rows_, clamp(limit), EVIDENCE_CHARS)
-    out["clusters"] = rows_[:shown]
-    if shown < len(rows_):
+    every group's label; the evidence comes a page at a time (next_offset), or for clusters=[...].
+    A job past 20 s (job_status) on a large dataset."""
+    async def reply() -> str:
+        d = await _get(f"{_ds(dataset_id)}/clusters/evidence", column=column or None)
+        every = d.get("clusters") or []
         if clusters:
-            out["n_shown"] = f"{shown} of the {len(rows_)} groups asked for (the reply's size)"
-            out["not_shown"] = [r["group"] for r in rows_[shown:]]
-            out["more"] = "ask for the groups in not_shown with clusters=[...]"
+            known = {str(c["group"]) for c in every}
+            missing = [g for g in clusters if str(g) not in known]
+            if missing:
+                raise ToolError(f"No group {', '.join(map(repr, missing))} in '{d.get('column')}'; its groups: "
+                                f"{', '.join(str(c['group']) for c in every[:60])}.")
+            wanted = {str(g) for g in clusters}
+            picked = [c for c in every if str(c["group"]) in wanted]
         else:
-            nxt = offset + shown
-            out["n_shown"] = f"{shown} of {len(every)} groups, from offset {offset}"
-            out["next_offset"] = nxt
-            out["more"] = (f"cluster_evidence(dataset_id, column, offset={nxt}) shows the next groups; "
-                           "clusters=[...] picks groups by name")
-    return dumps(out, 10**9)
+            picked = every[offset:]
+        out = {"dataset_id": dataset_id, **pick(d, "column", "n_groups", "markers", "typing", "annotation", "notes"),
+               # Every group's label in one line each, so a group past this page is seen and can be asked for.
+               "all_groups": {"columns": ["group", "n_cells", "label", "decided"],
+                              "rows": [[c["group"], c["n_cells"], c["label"], c["decided"]] for c in every]}}
+        rows_ = [{"group": c["group"], "n_cells": c["n_cells"], "label": c["label"], "decided": c["decided"],
+                  "evidence": [ln["text"] for ln in c["lines"]]} for c in picked]
+        shown = _fit(out, rows_, clamp(limit), EVIDENCE_CHARS)
+        out["clusters"] = rows_[:shown]
+        if shown < len(rows_):
+            if clusters:
+                out["n_shown"] = f"{shown} of the {len(rows_)} groups asked for (the reply's size)"
+                out["not_shown"] = [r["group"] for r in rows_[shown:]]
+                out["more"] = "ask for the groups in not_shown with clusters=[...]"
+            else:
+                nxt = offset + shown
+                out["n_shown"] = f"{shown} of {len(every)} groups, from offset {offset}"
+                out["next_offset"] = nxt
+                out["more"] = (f"cluster_evidence(dataset_id, column, offset={nxt}) shows the next groups; "
+                               "clusters=[...] picks groups by name")
+        return dumps(out, 10**9)
+
+    return await jobs.quick_or_job("cluster_evidence", dataset_id, reply, 10**9, body={
+        "column": column, "clusters": clusters, "limit": limit, "offset": offset}, exclusive=False)
 
 
 EVIDENCE_CHARS = 14000  # one cluster_evidence page (about 10-15 groups' evidence)
@@ -1551,11 +1580,16 @@ async def subcluster(
         "TRAC...); 'off' keeps them."))] = "vdj",
 ) -> str:
     """Split one group into sub-clusters on its own variable genes, PCA and graph, saved as
-    the column '<column>_sub' (other cells keep their group)."""
-    r = await _post(f"{_ds(dataset_id)}/clustering/subcluster",
-                    {"column": column, "group": group, "resolution": resolution,
-                     "hvg_exclude_receptor": hvg_exclude_receptor})
-    return dumps({"dataset_id": dataset_id, **r})
+    the column '<column>_sub' (other cells keep their group). A job past 20 s (job_status), as set_labels."""
+    async def reply() -> str:
+        r = await _post(f"{_ds(dataset_id)}/clustering/subcluster",
+                        {"column": column, "group": group, "resolution": resolution,
+                         "hvg_exclude_receptor": hvg_exclude_receptor})
+        return dumps({"dataset_id": dataset_id, **r})
+
+    return await jobs.quick_or_job("subcluster", dataset_id, reply, body={
+        "column": column, "group": group, "resolution": resolution,
+        "hvg_exclude_receptor": hvg_exclude_receptor}, edit=True)
 
 
 @tool(WRITE)
@@ -1614,7 +1648,8 @@ async def subset_dataset(
     """Make a NEW dataset of some cells (a cell type, a lineage for a trajectory, cells to re-cluster),
     leaving this one unchanged. It holds their counts, obs (scView's own clusters/annotations renamed
     parent_*, to compare after re-clustering), the parent's UMAP as X_umap_parent and per-cell
-    modalities; not PCA, the graph or stored results. Then process it with run_pipeline on the new id."""
+    modalities; not PCA, the graph or stored results. Then process it with run_pipeline on the new id.
+    A job past 20 s (job_status)."""
     given = sum([filter is not None, mask is not None, bool(column or values)])
     if given == 0 or (filter is None and mask is None and not (column and values)):
         raise ToolError("Give column + values (the groups to keep), or filter, or mask.")
@@ -1629,20 +1664,25 @@ async def subset_dataset(
         body["groups"] = {"column": column, "values": list(values or [])}
     if name:
         body["name"] = name
-    r = await _post(f"{_ds(dataset_id)}/subset", body)
-    out = {k: r.get(k) for k in ("dataset_id", "name", "n_cells", "n_parent_cells", "n_genes", "described",
-                                 "counts_source", "carried", "not_carried", "renamed", "steps_note")
-           if r.get(k) is not None}
-    steps = r.get("steps") or _FULL_RUN
-    if dry_run:
-        out["steps"] = steps
-        out["next"] = "subset_dataset again without dry_run to make it."
-    else:
-        out["parent_id"] = dataset_id
-        out["next"] = (f"run_pipeline(dataset_id='{r['dataset_id']}', steps={steps}) processes it from its "
-                       "counts (add batch_correction with params.batch_key when the cells span batches); the "
-                       "parent's clusters and QC values are the parent_* columns.")
-    return dumps(out)
+
+    async def reply() -> str:
+        r = await _post(f"{_ds(dataset_id)}/subset", body)
+        out = {k: r.get(k) for k in ("dataset_id", "name", "n_cells", "n_parent_cells", "n_genes", "described",
+                                     "counts_source", "carried", "not_carried", "renamed", "steps_note")
+               if r.get(k) is not None}
+        steps = r.get("steps") or _FULL_RUN
+        if dry_run:
+            out["steps"] = steps
+            out["next"] = "subset_dataset again without dry_run to make it."
+        else:
+            out["parent_id"] = dataset_id
+            out["next"] = (f"run_pipeline(dataset_id='{r['dataset_id']}', steps={steps}) processes it from its "
+                           "counts (add batch_correction with params.batch_key when the cells span batches); the "
+                           "parent's clusters and QC values are the parent_* columns.")
+        return dumps(out)
+
+    return await jobs.quick_or_job("subset_dataset", dataset_id, reply, body=body, exclusive=False,
+                                   saves=not dry_run)
 
 
 # --- statistics -----------------------------------------------------------------------------------
@@ -2028,24 +2068,30 @@ async def per_donor_expression(
     """One gene's (or protein's) pseudobulk value per donor in each group (and condition), with the design
     (paired when donors are in both tested conditions) and the per-group donor-level test
     (paired Wilcoxon signed-rank + paired t, or unpaired) of two conditions; `difference`
-    names the sign of mean_diff: the donor-aware check of a DE gene."""
-    d = await _get(f"{_ds(dataset_id)}/expression/per-donor", gene=gene, groupby=groupby,
-                   sample=sample, condition=condition, method=method, groups=groups or None,
-                   conditions=conditions or None, reference=reference or None,
-                   all_cells=all_cells or None, layer=layer or None)
-    points = d.pop("points", None) or []
-    if not d.get("groups_not_found"):
-        d.pop("groups_not_found", None)
-    # Per group x condition: the donors' values (compact: donor -> value).
-    table: dict[str, dict[str, dict[str, Any]]] = {}
-    for p in points:
-        g, c = str(p.get("group")), str(p.get("condition", ""))
-        donor = str(p.get("sample") or p.get("donor") or p.get("sample_id"))
-        table.setdefault(g, {}).setdefault(c or "all", {})[donor] = num(p.get("value"))
-    out = {"dataset_id": dataset_id, **d, "values_by_group": dict(list(table.items())[: clamp(limit)])}
-    if len(table) > clamp(limit):
-        out["n_groups"] = len(table)
-    return dumps(out, _max_chars(limit))
+    names the sign of mean_diff: the donor-aware check of a DE gene. A job past 20 s (job_status)."""
+    async def reply() -> str:
+        d = await _get(f"{_ds(dataset_id)}/expression/per-donor", gene=gene, groupby=groupby,
+                       sample=sample, condition=condition, method=method, groups=groups or None,
+                       conditions=conditions or None, reference=reference or None,
+                       all_cells=all_cells or None, layer=layer or None)
+        points = d.pop("points", None) or []
+        if not d.get("groups_not_found"):
+            d.pop("groups_not_found", None)
+        # Per group x condition: the donors' values (compact: donor -> value).
+        table: dict[str, dict[str, dict[str, Any]]] = {}
+        for p in points:
+            g, c = str(p.get("group")), str(p.get("condition", ""))
+            donor = str(p.get("sample") or p.get("donor") or p.get("sample_id"))
+            table.setdefault(g, {}).setdefault(c or "all", {})[donor] = num(p.get("value"))
+        out = {"dataset_id": dataset_id, **d, "values_by_group": dict(list(table.items())[: clamp(limit)])}
+        if len(table) > clamp(limit):
+            out["n_groups"] = len(table)
+        return dumps(out, _max_chars(limit))
+
+    return await jobs.quick_or_job("per_donor_expression", dataset_id, reply, _max_chars(limit), body={
+        "gene": gene, "groupby": groupby, "sample": sample, "condition": condition, "method": method,
+        "groups": groups, "conditions": conditions, "reference": reference, "all_cells": all_cells,
+        "layer": layer, "limit": limit}, exclusive=False)
 
 
 @tool(READ)
@@ -2060,7 +2106,9 @@ async def composition_test(
         "Scale the per-sample shares are tested on: logit (propeller's default) or arcsine square root."))] = "logit",
     paired: Annotated[bool | None, Field(description=(
         "Default: paired when every donor is in every condition. True: pair the sample values found "
-        "in every condition and leave the others out (the result says how many)."))] = None,
+        "in every condition and leave the others out (the result says how many). Samples of donor x "
+        "visit are never in every condition: put the donor column in covariates to block on it (design "
+        "'blocked on <column>')."))] = None,
     exclude_samples: Annotated[list[str] | None, Field(description=(
         "Values of the sample column to leave out (e.g. one donor's samples, for a leave-one-out)."))] = None,
     within_column: Annotated[str | None, Field(description=(
@@ -2194,28 +2242,32 @@ async def expression_by_group(
     numbers). mean is over all of a group's cells; fraction is the share with a value above 0.
     The default layer may be raw counts (then mean is mean counts): the result names it.
     Groups come a page at a time (at most limit, fewer when many genes): next_offset gives the
-    next page."""
-    d = await _get(f"{_ds(dataset_id)}/expression/by-group", genes=genes, groupby=groupby, layer=layer)
-    out = {"dataset_id": dataset_id, "groupby": d["groupby"], "layer": d["layer"],
-           **pick(d, "layer_label"), "genes": d["genes"], "n_groups": len(d["groups"]), "offset": offset,
-           "note": "mean[i][j] and fraction[i][j] are group i, gene j"}
-    missing = [x for x in genes if x not in d["genes"]]
-    if missing:
-        out["genes_missing"] = missing
-    # As many groups as fit the page (Liu 2021: 197 genes x 100 groups came back as 25 groups
-    # with no way to the rest), each whole.
-    budget = _max_chars(limit) - len(dumps(out, 10**9)) - 200
-    end = offset
-    while end < min(len(d["groups"]), offset + clamp(limit)):
-        size = len(dumps([d["groups"][end], d["mean"][end], d["fraction"][end]], 10**9))
-        if end > offset and size > budget:
-            break
-        budget -= size
-        end += 1
-    out.update(groups=d["groups"][offset:end], mean=d["mean"][offset:end], fraction=d["fraction"][offset:end])
-    if end < len(d["groups"]):
-        out["next_offset"] = end
-    return dumps(out, 10**9)
+    next page. A job past 20 s (job_status) on a large dataset."""
+    async def reply() -> str:
+        d = await _get(f"{_ds(dataset_id)}/expression/by-group", genes=genes, groupby=groupby, layer=layer)
+        out = {"dataset_id": dataset_id, "groupby": d["groupby"], "layer": d["layer"],
+               **pick(d, "layer_label"), "genes": d["genes"], "n_groups": len(d["groups"]), "offset": offset,
+               "note": "mean[i][j] and fraction[i][j] are group i, gene j"}
+        missing = [x for x in genes if x not in d["genes"]]
+        if missing:
+            out["genes_missing"] = missing
+        # As many groups as fit the page (Liu 2021: 197 genes x 100 groups came back as 25 groups
+        # with no way to the rest), each whole.
+        budget = _max_chars(limit) - len(dumps(out, 10**9)) - 200
+        end = offset
+        while end < min(len(d["groups"]), offset + clamp(limit)):
+            size = len(dumps([d["groups"][end], d["mean"][end], d["fraction"][end]], 10**9))
+            if end > offset and size > budget:
+                break
+            budget -= size
+            end += 1
+        out.update(groups=d["groups"][offset:end], mean=d["mean"][offset:end], fraction=d["fraction"][offset:end])
+        if end < len(d["groups"]):
+            out["next_offset"] = end
+        return dumps(out, 10**9)
+
+    return await jobs.quick_or_job("expression_by_group", dataset_id, reply, 10**9, body={
+        "genes": genes, "groupby": groupby, "layer": layer, "limit": limit, "offset": offset}, exclusive=False)
 
 
 @tool(READ)
