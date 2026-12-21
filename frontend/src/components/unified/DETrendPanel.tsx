@@ -318,7 +318,9 @@ export function DETrendPanel({
             donor samples
             {trend.paired
               ? " (every donor on every level: blocked on donor)"
-              : ""}
+              : trend.blocked_on
+                ? ` (blocked on ${prettyObsLabel(trend.blocked_on)}, a covariate)`
+                : ""}
             ; {result.n_genes_tested ?? "?"} genes tested; design{" "}
             {result.design}.
           </p>

@@ -124,7 +124,9 @@ class CompositionResult:
     transform: str
     robust: bool = True
     tested: bool = False
-    design: str | None = None  # "paired" | "unpaired"
+    # "paired" | "unpaired" | "blocked on <person column>" (the person a covariate, the samples
+    # nested in it and spanning the conditions: the same model as pairing by that column)
+    design: str | None = None
     test: str | None = None  # "moderated t" | "moderated F"
     df_residual: int | None = None
     df_prior: float | None = None  # None with ``tested``: infinite (variances pooled)
@@ -136,7 +138,8 @@ class CompositionResult:
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     dropped_samples: list[str] = field(default_factory=list)
-    # {"paired", "n_pairs", "conditions"}: whether the donors recur across conditions.
+    # {"paired", "n_pairs", "conditions"}: whether the donors recur across conditions; with
+    # "blocked_on" the person column blocked on as a covariate.
     pairing: dict = field(default_factory=lambda: {"paired": False, "n_pairs": 0, "conditions": []})
     # Shares within one compartment: {"column", "values", "n_cells"} (None: all cells).
     # Plain defaults: a result stored before these existed still loads.
@@ -809,6 +812,10 @@ def composition_test(
             result.n_significant_quadratic = int(np.nansum(qfdr < FDR))
     result.tested = True
     result.design = design
+    if (design == "unpaired" and rep and rep.get("blocked") and rep.get("within")
+            and rep["donor_key"] in (result.covariates or [])):
+        result.design = f"blocked on {rep['donor_key']}"
+        result.pairing = {**result.pairing, "blocked_on": rep["donor_key"]}
     result.test = ("moderated t (linear trend)" if level_x is not None
                    else "moderated t" if len(chosen) == 2 else "moderated F")
     result.df_residual = fit.df_residual

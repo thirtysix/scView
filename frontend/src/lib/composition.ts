@@ -64,8 +64,13 @@ export function describeTest(r: CompositionResult): string {
   if (r.robust && r.n_outliers > 0)
     prior += `; robust: ${r.n_outliers} outlying group${r.n_outliers === 1 ? "" : "s"} shrunk less`;
   else if (r.robust) prior += "; robust";
+  const blocked = r.pairing?.blocked_on;
   const design =
-    r.design === "paired" ? `paired by ${r.sample_key}` : `samples from ${r.sample_key} treated as independent`;
+    r.design === "paired"
+      ? `paired by ${r.sample_key}`
+      : blocked
+        ? `samples from ${r.sample_key} blocked on ${blocked} (a covariate: each ${blocked}'s samples compared within it)`
+        : `samples from ${r.sample_key} treated as independent`;
   const name = r.trend
     ? `Moderated t-test of a linear trend over ${r.conditions.join(" < ")}` +
       (r.scores ? ` (scores ${r.scores.join(", ")})` : "") +

@@ -1511,6 +1511,10 @@ async def differential_expression_trend(
         asked_genes=res.asked_genes if body.genes else None,
         trend={"levels": res.levels, "scores": res.scores, "n_samples": res.n_samples,
                "n_cells": res.n_cells, "n_donors": people, "paired": res.paired,
+               # the person as a covariate, its samples on several levels: blocked on it, the
+               # model pairing by that column would fit (QA round 14 read "paired: false" here)
+               "blocked_on": (rep["donor_key"] if rep and rep["blocked"] and rep["within"] and not res.paired
+                              and rep["donor_key"] in res.covariates else None),
                "effect": "log2 change per level step" if res.scores is None else "log2 change per unit of score",
                **({"test": body.trend, "bend_effect": BEND_EFFECT, **bend_counts} if with_bend else {})},
         bend=bends,
