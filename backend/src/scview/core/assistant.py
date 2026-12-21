@@ -821,19 +821,36 @@ def _add_label_clusters(adaptor, lines: list[str], sources: list[ChatSource]) ->
         sources.append(ChatSource(kind="result", ref=tag, detail=detail, evidence="\n".join(rows)))
 
 
+def _donor_trait(obs, col: str, donors: list[str]) -> str:
+    """A sentence when ``col`` holds one value per donor: a trait of the people (CMV
+    status, sex), which QA round 14 saw presented as the study's condition."""
+    for d in donors[:1]:
+        per = obs[[d, col]].dropna().groupby(d, observed=True)[col].nunique()
+        if len(per) >= 2 and (per <= 1).all():
+            return (f" Each '{d}' value has one '{col}' value, so it describes the donors, not a treatment "
+                    "or time point; comparing across it compares different people.")
+    return ""
+
+
 def _design_lines(adata) -> list[str]:
     """The condition columns (stim, treatment, disease, ...) with their groups, in the
     always-present summary: an answer about a gene once ignored that half the cells
-    were IFN-beta treated."""
+    were IFN-beta treated. scView picks them by name, so the line says so."""
     from scview.core import confounding
+    from scview.core.replicates import donor_candidates
 
     out = []
     try:
-        for col in confounding.condition_columns(adata.obs)[:2]:
-            vc = adata.obs[col].astype(str).value_counts()
+        obs = adata.obs
+        cols = confounding.condition_columns(obs)[:2]
+        donors = donor_candidates(obs, exclude=cols) if cols else []
+        for col in cols:
+            vc = obs[col].astype(str).value_counts()
             groups = ", ".join(f"{k} ({v:,})" for k, v in vc.items())
-            out.append(f"- Condition column '{col}': {groups}. A gene's level across cells or "
-                       "clusters mixes these conditions unless compared within one condition.")
+            out.append(f"- Condition column '{col}': {groups}. scView took it as a condition from its name; "
+                       "the study's condition (a treatment, a visit or time point) may be another column, "
+                       f"and the user can name it.{_donor_trait(obs, col, donors)} A gene's level across "
+                       "cells or clusters mixes these conditions unless compared within one condition.")
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: condition columns failed: %s", exc)
     return out

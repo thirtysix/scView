@@ -2,7 +2,8 @@
 (QA round 14: asked about a DE trend that existed as an older result, it said there
 was none), and a composition / DE fact says which cells it used and how the samples
 were paired or blocked (sub-shares were read as shares of all cells). Also: why there
-is no literature on a server without literature search."""
+is no literature on a server without literature search, and which column scView took
+as the condition."""
 
 from __future__ import annotations
 
@@ -242,3 +243,20 @@ async def test_a_literature_question_without_literature_search_is_told_why(clien
     assert "app:literature" in [s["ref"] for s in body["sources"]]
     r = await client.post(f"{API}/datasets/{did}/assistant/chat", json={"query": "Which genes mark cluster A?"})
     assert "app:literature" not in [s["ref"] for s in r.json()["sources"]]
+
+
+# --- the condition column ---------------------------------------------------------
+
+
+def test_the_summary_says_the_condition_was_taken_by_name_and_when_it_is_a_donor_trait(tmp_path):
+    obs = pd.DataFrame({
+        "donor_id": [f"d{i // 20}" for i in range(120)],
+        "visit": [f"V{(i // 10) % 2 + 1}" for i in range(120)],
+        "CMV_status": ["pos" if (i // 20) % 2 else "neg" for i in range(120)],
+    }, index=[f"c{i}" for i in range(120)]).astype("category")
+    adata = ad.AnnData(np.zeros((120, 2), dtype=np.float32), obs=obs)
+    context, _ = build_grounding_context(_StoredAdaptor(tmp_path, "w", adata), {"markers"})
+    line = next(ln for ln in context.splitlines() if ln.startswith("- Condition column 'CMV_status'"))
+    assert "scView took it as a condition from its name" in line and "the user can name it" in line
+    assert ("Each 'donor_id' value has one 'CMV_status' value, so it describes the donors, not a treatment "
+            "or time point") in line
