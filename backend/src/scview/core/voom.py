@@ -278,12 +278,12 @@ def choose_span(n_genes: int) -> float:
 
 
 def _lowess_trend(sx: np.ndarray, sy: np.ndarray, span: float) -> Trend:
-    from statsmodels.nonparametric.smoothers_lowess import lowess
+    from scview.core.edger_ql import r_lowess
 
-    # R's lowess: 3 robustness iterations, interpolation within 1% of the range.
-    delta = 0.01 * float(np.ptp(sx))
-    fitted = lowess(sy, sx, frac=span, it=3, delta=delta, return_sorted=True)
-    x, y = fitted[:, 0], fitted[:, 1]
+    # R's lowess as voom calls it: 3 robustness iterations, delta 1% of the range.
+    order = np.argsort(sx, kind="stable")
+    x = np.asarray(sx, dtype=np.float64)[order]
+    y = r_lowess(sx, sy, span, 3)[order]
     ux, inv = np.unique(x, return_inverse=True)  # ties: their mean, as approxfun
     uy = np.bincount(inv, weights=y) / np.bincount(inv)
     return Trend(x=ux, y=uy)

@@ -67,7 +67,7 @@ def test_voom_trend_leaves_out_genes_never_counted():
     ref = np.loadtxt(FIX / "voom_zero.weights.tsv").T
     X = np.column_stack([np.ones(6), np.repeat([0.0, 1.0], 3)])
     _E, w = voom.voom(C, X, lib_size=C.sum(axis=1))
-    np.testing.assert_allclose(w, ref, rtol=1e-8)
+    np.testing.assert_allclose(w, ref, rtol=1e-12)  # R lowess for the trend: exact (statsmodels ~1e-10)
 
 
 def test_voom_drops_a_repeated_design_column():
