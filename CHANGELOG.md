@@ -20,6 +20,9 @@ All notable changes to scView are documented here. The format is based on
 - DSB values can differ from R dsb's by up to about 2e-3 (Pearson 1.0 per protein): the mixture fit's last step
   could not be matched exactly from R's outputs.
 - voom's trend uses the same lowess as R, so its weights match limma's to about 1e-13.
+- The robust prior in edgeR quasi-likelihood tests (Milo) follows limma 4.0.1 / edgeR 5.0.0: outlier neighbourhoods
+  get a smaller prior df of their own, so their p values are a little larger (up to about 3x on Kang, unpaired;
+  significant neighbourhoods unchanged). Pseudobulk edgeR QL does not use the robust prior and is unchanged.
 - `NOTICE` credits every permissively licensed project whose code or exact method scView follows (Seurat, Signac,
   chromVAR, pertpy, miloDE, Scanorama, BBKNN, scanpy, decoupler, infercnvpy, scVelo, CellCharter, squidpy,
   KernSmooth, MOODS, GSVA, matplotlib, ColorBrewer, dsb, colour palettes) and describes the third-party software in
