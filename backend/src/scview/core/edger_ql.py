@@ -41,7 +41,7 @@ import math
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import special
+from scipy import special, stats
 
 # ---------------------------------------------------------------------------
 # Small numerical helpers
@@ -669,43 +669,141 @@ def average_ql_dispersion(y, mu, X, psi, ave_log_cpm_, groups=None, iterations: 
 
 
 # ---------------------------------------------------------------------------
-# Empirical Bayes with unequal df (limma's fitFDistUnequalDF1, black-box)
+# Empirical Bayes with unequal df (limma's fitFDistUnequalDF1, written from its help page, Smyth 2004,
+# Phipson et al 2016 and Chen et al 2025; every detail the help page leaves open was settled by running
+# limma 3.68.5 / 4.0.1 as a black box, research/v106/limma/notes.md)
 # ---------------------------------------------------------------------------
 
-_U_RANGE = (0.5, 0.9998)  # u = d0 / (d0 + 2)
+# d0 is searched as u = d0 / (d0 + 2) on this interval (d0 from 2 to 9998) by Brent's method with this
+# absolute tolerance; limma's df2 agrees to ~1e-11 with exactly these three numbers (black-box)
+_U_RANGE = (0.5, 0.9998)
 _U_TOL = 2.0**-13
+# values whose df1 is below this are left out of the plain fit (black-box: 0.01 itself is kept)
 _EB_MIN_DF = 0.01
+# x below this share of the median positive x is raised to it before logs are taken (black-box)
+_X_FLOOR = 1e-12
+# the default lowess span: chooseLowessSpan(n, small.n = 500), n counting every value (help page; black-box)
+_SPAN_SMALL_N = 500
+
+
+def _log_scale_base(x: np.ndarray, df1: np.ndarray, keep: np.ndarray, weights: np.ndarray,
+                    covariate: np.ndarray | None, span: float | None) -> np.ndarray:
+    """Per value, the weighted mean (or, with a covariate, the weighted lowess trend) of
+    e = log x - digamma(df1/2) + log(df1/2), whose expectation is log s0^2 - digamma(d0/2) + log(d0/2)
+    (Smyth 2004, section 6.2). The weights are 1/trigamma(df1/2), the inverse of e's chi-square
+    variance, times the prior weights; values not kept weigh 0."""
+    half = np.where(keep, df1, 1.0) / 2.0
+    e = np.where(keep, np.log(x) - special.digamma(half) + np.log(half), 0.0)
+    w = np.where(keep, weights / special.polygamma(1, half), 0.0)
+    if covariate is None:
+        return np.full(len(x), float(np.sum(w * e) / np.sum(w)))
+    cov = np.asarray(covariate, dtype=np.float64)
+    if span is None:
+        span = choose_lowess_span(len(x), small_n=_SPAN_SMALL_N)
+    return weighted_lowess(cov, e, w, span, lowess_delta(cov))
+
+
+def _unequal_fit(x: np.ndarray, df1: np.ndarray, keep: np.ndarray, weights: np.ndarray,
+                 covariate: np.ndarray | None, span: float | None) -> tuple[np.ndarray, float]:
+    """(scale per value, df2) of x ~ scale F(df1, df2) over the kept values: the log scale is the
+    weighted moment baseline plus digamma(d0/2) - log(d0/2), and d0 maximises the prior-weighted
+    log-likelihood of the kept values given that scale (a profile likelihood)."""
+    if keep.sum() < 2:
+        return np.full(len(x), np.nan), float("nan")
+    pos = x[keep & (x > 0)]
+    xr = np.maximum(x, _X_FLOOR * (float(np.median(pos)) if len(pos) else 1.0))
+    base = _log_scale_base(xr, df1, keep, weights, covariate, span)
+    xk, dk, wk, bk = xr[keep], df1[keep], weights[keep], base[keep]
+
+    def log_scale(d0: float, b: np.ndarray) -> np.ndarray:
+        return b + special.digamma(d0 / 2.0) - math.log(d0 / 2.0)
+
+    def minus_loglik(u: float) -> float:
+        d0 = 2.0 * u / (1.0 - u)
+        ls = log_scale(d0, bk)
+        return -float(np.sum(wk * (_f_logpdf(xk / np.exp(ls), dk, d0) - ls)))
+
+    u = brent_min(minus_loglik, _U_RANGE[0], _U_RANGE[1], _U_TOL)
+    d0 = 2.0 * u / (1.0 - u)
+    return np.exp(log_scale(d0, base)), d0
 
 
 def fit_f_dist_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.ndarray | None = None,
                           span: float | None = None, prior_weights: np.ndarray | None = None,
                           ) -> tuple[np.ndarray, float]:
-    """(scale per gene, df2) of x_g ~ scale_g F(df1_g, df2): log-scale weighted moments for the
-    scale (weights 1/trigamma(df1/2), a weighted lowess trend in the covariate) and profile
-    maximum likelihood for df2. ``prior_weights`` multiply both: the trend weights and each gene's
-    log-likelihood term (black-box, limma's ``prior.weights``, to ~1e-11)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """(scale per value, df2) of x_g ~ scale_g F(df1_g, df2) when each value has its own df1, as
+    limma's fitFDistUnequalDF1 (robust=FALSE) does it per its help page: weighted moments on the log
+    scale for the scale, values with fewer df counting less (weights 1/trigamma(df1/2)), a weighted
+    lowess trend when there is a covariate, and profile maximum likelihood for df2. ``prior_weights``
+    multiply both the moment weights and each value's log-likelihood term. Values with df1 below
+    ``_EB_MIN_DF`` are left out of the fit but still get a scale. Fewer than two values: NaN."""
+    x = np.asarray(x, dtype=np.float64)
+    d = np.broadcast_to(np.asarray(df1, dtype=np.float64), x.shape)
+    w = np.ones(len(x)) if prior_weights is None else np.asarray(prior_weights, dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        keep = np.isfinite(x) & (x >= 0) & np.isfinite(d) & (d >= _EB_MIN_DF)
+    return _unequal_fit(x, d, keep, w, covariate, span)
 
 
-_ROBUST_Q = 0.3  # genes whose two-sided outlier FDR is below this are down-weighted (black-box)
+_ROBUST_Q = 0.3  # values whose two-sided outlier FDR is below this are down-weighted (black-box)
+
+
+def _non_outlier_chance(ratio: np.ndarray, right_p: np.ndarray) -> np.ndarray:
+    """Phipson et al 2016, section 4: the chance a value is not a hypervariable outlier, its right-tail
+    p over (n - rank + 0.5) / n (rank of ``ratio``, ascending), at most 1; then, in order of increasing
+    p, the leading run is pooled at the minimum of the running means and a running maximum makes it
+    non-decreasing in p."""
+    n = len(ratio)
+    chance = np.minimum(1.0, right_p * n / (n - stats.rankdata(ratio) + 0.5))
+    order = np.argsort(right_p, kind="stable")
+    run = chance[order]
+    means = np.cumsum(run) / np.arange(1, n + 1)
+    k = int(np.argmin(means))
+    run[: k + 1] = means[k]
+    chance[order] = np.maximum.accumulate(run)
+    return chance
 
 
 def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.ndarray | None = None,
                                  span: float | None = None,
                                  ) -> tuple[np.ndarray, float, np.ndarray]:
-    """(scale per gene, df2, df2 per gene) as ``fit_f_dist_unequal_df`` but robust to outlying
-    values (limma's fitFDistUnequalDF1 robust=TRUE, Phipson et al 2016; black-box, to ~1e-9 on
-    74 random cases). Three steps:
+    """(scale per value, df2, df2 per value) as ``fit_f_dist_unequal_df`` but robust to outlying values
+    (limma's fitFDistUnequalDF1 robust=TRUE: its help page says outliers are down-weighted through
+    the prior weights; Phipson et al 2016 for the outlier df). Steps, each matched to limma 3.68.5 by
+    black-box runs (limma 4.0.1 changed step 3; the test fixtures follow 3.68):
 
-    1. the plain fit; each value's two-sided tail p under it, Benjamini-Hochberg across values;
-       nothing below ``_ROBUST_Q`` returns the plain fit (one df2 for all);
-    2. the fit again with prior weight q for each value with q < ``_ROBUST_Q`` (1 for the rest):
-       outliers on either side count less in the scale trend and in df2;
-    3. a smaller df2 for each right-tail outlier, as fitFDistRobustly gives it: the chance of
-       not being an outlier, min(1, p / ((n - rank + 0.5) / n)) from the plain fit's right tail p
-       and the rank of x / scale, mixes df2 with an outlier df2 (log 0.5 / log p of the most
-       extreme value, refined once at that df2); then pooled so it never rises as p falls."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    1. the plain fit; under it each value's two-sided tail p, Benjamini-Hochberg across all values;
+       nothing below ``_ROBUST_Q`` returns the plain fit with one df2 for all;
+    2. the fit again with prior weight q for each value with q < ``_ROBUST_Q`` and 1 for the rest;
+    3. per value, the chance of not being an outlier (``_non_outlier_chance``) from the plain fit's
+       right-tail p, and its own df2: chance df2 + (1 - chance) d_out, where d_out starts at
+       df2 log(0.5) / log(p) for the value with the smallest p and is refined once at that d_out.
+
+    In all three steps a value with df1 below ``_EB_MIN_DF`` counts as df1 = 1 and takes part
+    (black-box), unlike the plain fit, which leaves it out."""
+    x = np.asarray(x, dtype=np.float64)
+    d = np.broadcast_to(np.asarray(df1, dtype=np.float64), x.shape)
+    scale0, d0 = fit_f_dist_unequal_df(x, d, covariate, span)
+    every = np.full(len(x), d0)
+    if not np.isfinite(d0):
+        return scale0, d0, every
+    dd = np.where(d < _EB_MIN_DF, 1.0, d)
+    ratio = x / scale0
+    right = stats.f.sf(ratio, dd, d0)
+    two_sided = np.minimum(1.0, 2.0 * np.minimum(right, stats.f.cdf(ratio, dd, d0)))
+    q = _bh(two_sided)
+    flagged = q < _ROBUST_Q
+    if not flagged.any():
+        return scale0, d0, every
+    weights = np.where(flagged, q, 1.0)
+    with np.errstate(invalid="ignore"):
+        usable = np.isfinite(x) & (x >= 0) & np.isfinite(dd)
+    scale, df2 = _unequal_fit(x, dd, usable, weights, covariate, span)
+    chance = _non_outlier_chance(ratio, right)
+    top = int(np.argmin(right))
+    d_out = df2 * math.log(0.5) / math.log(right[top])
+    d_out *= math.log(0.5) / math.log(float(stats.f.sf(ratio[top], dd[top], d_out)))
+    return scale, df2, chance * df2 + (1.0 - chance) * d_out
 
 
 def _bh(p: np.ndarray) -> np.ndarray:
