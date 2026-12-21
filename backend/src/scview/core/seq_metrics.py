@@ -513,8 +513,8 @@ def barcode_ranks(
     ``gradient_threshold``) are ignored, so a curve with two drops reports the first.
 
     Details the help page leaves open were matched to DropletUtils 1.34 by black-box runs
-    on 52 curves (notes: research/v106/hashing): windows are ignored once their midpoint is
-    past the end of the first elbow window; with no window above its chord the knee is the
+    on 52 curves: windows are ignored once their midpoint is past the end of the first
+    elbow window; with no window above its chord the knee is the
     inflection; and a curve shorter than one window gives its last (lowest) point for both."""
     t = np.asarray(totals, dtype=np.float64).ravel()
     order = np.argsort(-t, kind="stable")
@@ -526,7 +526,8 @@ def barcode_ranks(
     keep = t_sorted > lower
     t_kept, r_kept = t_sorted[keep][exclude_from:], rank_sorted[keep][exclude_from:]
     if np.unique(t_kept).size < 2:
-        raise ValueError(f"{np.unique(t_kept).size} distinct totals above {lower:g} after the first {exclude_from}")
+        raise ValueError(f"{np.unique(t_kept).size} distinct totals above {lower:g} "
+                         f"after the first {exclude_from}")
     x, y = np.log10(r_kept), np.log10(t_kept)
     step = np.hypot(np.diff(x), np.diff(y))
     cumdist = np.r_[0.0, np.cumsum(step)]

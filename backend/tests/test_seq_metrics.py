@@ -336,7 +336,7 @@ def _step_drop():
 
 
 # Expected: DropletUtils 1.34.0 (R 4.6.1) barcodeRanks on these totals, run as a black box
-# (research/v106/hashing/r/bb09_br.R, bb11b_br.R).
+# (black-box runs of DropletUtils 1.34 on these inputs).
 @pytest.mark.parametrize("totals,kwargs,knee,inflection", [
     # Windows count up to the one whose midpoint passes the end of the first elbow window:
     # stopping at the elbow window gives 2,254 here, stopping at its end 405.
