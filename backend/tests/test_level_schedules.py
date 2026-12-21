@@ -206,3 +206,33 @@ def test_the_value_cap_counts_the_compared_samples_only():
     hits = confounding.level_coincidence(both, sides, skip=["Visit", "celltypes"], sample_key="sample")
     assert [h["column"] for h in hits] == ["Vaccine"]
 
+
+async def test_de_trend_route_checks_off_the_event_loop(monkeypatch):
+    import asyncio
+
+    import anndata as ad
+    import scipy.sparse as sp
+
+    from scview.api.v1 import de as de_api
+    from scview.api.v1.de import DETrendRequest, differential_expression_trend
+    from tests.test_de_trend_api import _DM
+
+    seen = []
+    real = de_api.technology_warnings
+
+    def spy(*a, **k):
+        try:
+            asyncio.get_running_loop()
+            seen.append("loop")
+        except RuntimeError:
+            seen.append("thread")
+        return real(*a, **k)
+
+    monkeypatch.setattr(de_api, "technology_warnings", spy)
+    obs = _obs(cells=30)
+    rng = np.random.default_rng(3)
+    a = ad.AnnData(X=sp.csr_matrix(rng.poisson(3.0, (len(obs), 30)).astype(np.float32)), obs=obs)
+    a.var_names = [f"G{i}" for i in range(30)]
+    req = DETrendRequest(split_by="Visit", levels=LEVELS, replicate_key="sample", covariates=["donor_id"])
+    await differential_expression_trend("x", req, _DM(a))
+    assert seen == ["thread"]
