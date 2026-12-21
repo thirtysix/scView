@@ -61,6 +61,7 @@ from scipy.special import ndtr
 
 from scview.core import atac, gene_annotation, genome_seq, results_store
 from scview.core.atac import MATRIX, AtacCancelled, AtacError, _bh
+from scview.core.atac_motifs import _r_density
 from scview.core.genome_build import standard_chromosomes
 
 logger = logging.getLogger(__name__)
@@ -104,25 +105,11 @@ METHOD = ("Signac's LinkPeaks: Pearson r of peak counts with log-normalised RNA,
 
 
 def r_density(values):
-    """R's ``density(values, bw = 1)`` on its 512 points (stats 4.6, gaussian): (x, y). Linear
-    binning on a 512-point grid, a circular convolution of twice that length, then interpolation.
-    With bandwidth 1 and a range of thousands the grid is far coarser than the kernel, so the result
-    is spiky rather than smooth: that is what Signac's weights are made of, and it is kept."""
-    n = DENSITY_N
-    x = np.asarray(values, dtype=np.float64)
-    start, stop = x.min() - 3.0, x.max() + 3.0
-    lo, up = start - 4.0, stop + 4.0
-    pos = (x - lo) / ((up - lo) / (n - 1))
-    ix = np.floor(pos).astype(np.int64)
-    fx = pos - ix
-    each = 1.0 / x.size
-    y = (np.bincount(ix, (1.0 - fx) * each, minlength=2 * n) + np.bincount(ix + 1, fx * each, minlength=2 * n))[:2 * n]
-    kords = np.linspace(0.0, (2 * n - 1) / (n - 1) * (up - lo), 2 * n)
-    kords[n + 1:] = -kords[n - 1:0:-1]
-    kernel = np.exp(-0.5 * kords * kords) / np.sqrt(2.0 * np.pi)
-    smooth = np.maximum(0.0, np.fft.ifft(np.fft.fft(y) * np.conj(np.fft.fft(kernel))).real[:n])
-    grid = np.linspace(start, stop, n)
-    return grid, np.interp(grid, np.linspace(lo, up, n), smooth)
+    """R's ``density(values, bw = 1)`` on its ``DENSITY_N`` points: (x, y), from
+    ``atac_motifs._r_density`` (the one implementation). With bandwidth 1 and a range of
+    thousands the 512-point grid is far coarser than the kernel, so the result is spiky rather
+    than smooth: that is what Signac's weights are made of, and it is kept."""
+    return _r_density(values, 1.0, DENSITY_N)
 
 
 class BackgroundSampler:
@@ -455,7 +442,7 @@ def iter_links(store, rows, cell_mask, read_genes, genes, peak_names, chrom, sta
 
 REPLAY_CONSTANTS = ("DISTANCE", "MIN_CELLS", "SCORE_CUTOFF", "N_SAMPLE", "P_CUTOFF", "SEED", "OUTSIDE", "DENSITY_N",
                     "LINK_BLOCK_VALUES", "PRODUCT_VALUES", "RNA_BATCH_BYTES", "MAX_RNA_BATCH", "GC_BATCH")
-REPLAY_CODE = (_selection_hash, r_density, BackgroundSampler, ByPeak, signac_bases, peak_widths, peak_gc, place_genes, order_genes, signed_distance,
+REPLAY_CODE = (_selection_hash, _r_density, r_density, BackgroundSampler, ByPeak, signac_bases, peak_widths, peak_gc, place_genes, order_genes, signed_distance,
                iter_links)
 
 
