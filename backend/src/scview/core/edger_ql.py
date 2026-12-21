@@ -684,34 +684,7 @@ def fit_f_dist_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.ndarray 
     scale (weights 1/trigamma(df1/2), a weighted lowess trend in the covariate) and profile
     maximum likelihood for df2. ``prior_weights`` multiply both: the trend weights and each gene's
     log-likelihood term (black-box, limma's ``prior.weights``, to ~1e-11)."""
-    x = np.asarray(x, dtype=np.float64)
-    d = np.asarray(df1, dtype=np.float64)
-    pw = np.ones_like(x) if prior_weights is None else np.asarray(prior_weights, dtype=np.float64)
-    use = np.isfinite(x) & (d >= _EB_MIN_DF)  # below that df a gene gets weight 0 (black-box)
-    x = np.where(use, x, 1.0)
-    pos = x[use] > 0
-    if not pos.all():  # zero variances: floored at 1e-12 x median (black-box, approximately)
-        x = np.where(use & (x <= 0), 1e-12 * np.median(x[use]), x)
-    dd = np.where(use, d, 1.0)
-    z = np.log(x) - special.digamma(dd / 2) + np.log(dd / 2)
-    w = np.where(use, pw / special.polygamma(1, dd / 2), 0.0)
-    if covariate is None:
-        trend = np.full_like(z, np.sum(w * z) / np.sum(w))
-    else:
-        cov = np.asarray(covariate, dtype=np.float64)
-        sp = choose_lowess_span(len(x), small_n=500) if span is None else span
-        trend = weighted_lowess(cov, z, w, sp, lowess_delta(cov, 200))
-    xu, du, tu, pu = x[use], d[use], trend[use], pw[use]
-
-    def nll(u):
-        d0 = 2 * u / (1 - u)
-        ls = tu + special.digamma(d0 / 2) - math.log(d0 / 2)
-        return -np.sum(pu * (_f_logpdf(xu * np.exp(-ls), du, d0) - ls))
-
-    u = brent_min(nll, _U_RANGE[0], _U_RANGE[1], _U_TOL)
-    d0 = 2 * u / (1 - u)
-    scale = np.exp(trend + special.digamma(d0 / 2) - math.log(d0 / 2))
-    return scale, float(d0)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 _ROBUST_Q = 0.3  # genes whose two-sided outlier FDR is below this are down-weighted (black-box)
@@ -732,37 +705,7 @@ def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.n
        not being an outlier, min(1, p / ((n - rank + 0.5) / n)) from the plain fit's right tail p
        and the rank of x / scale, mixes df2 with an outlier df2 (log 0.5 / log p of the most
        extreme value, refined once at that df2); then pooled so it never rises as p falls."""
-    from scipy import stats
-
-    x = np.asarray(x, dtype=np.float64)
-    d = np.asarray(df1, dtype=np.float64)
-    n = len(x)
-    s0, d0 = fit_f_dist_unequal_df(x, d, covariate, span)
-    d = np.where(d >= _EB_MIN_DF, d, 1.0)  # the plain fit's stand-in df (black-box)
-    F0 = x / s0
-    lp = stats.f.logsf(F0, d, d0)
-    p = np.exp(lp)
-    q = _bh(2 * np.minimum(p, 1 - p))
-    if not (q < _ROBUST_Q).any():
-        return s0, d0, np.full(n, d0)
-    s, d2 = fit_f_dist_unequal_df(x, d, covariate, span, np.where(q < _ROBUST_Q, q, 1.0))
-    rank = stats.rankdata(F0)
-    log_not_outlier = np.minimum(lp - (np.log(n - rank + 0.5) - math.log(n)), 0.0)
-    not_outlier = np.exp(log_not_outlier)
-    i = int(np.argmin(lp))
-    if lp[i] == -np.inf:
-        shrunk = not_outlier * d2
-    else:
-        out = math.log(0.5) / lp[i] * d2
-        out = math.log(0.5) / float(stats.f.logsf(F0[i], d[i], out)) * out
-        shrunk = not_outlier * d2 - np.expm1(log_not_outlier) * out
-    o = np.argsort(lp, kind="stable")
-    ordered = shrunk[o]
-    running = np.cumsum(ordered) / np.arange(1, n + 1)
-    imin = int(np.argmin(running))
-    ordered[: imin + 1] = running[imin]
-    shrunk[o] = np.maximum.accumulate(ordered)
-    return s, d2, shrunk
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _bh(p: np.ndarray) -> np.ndarray:

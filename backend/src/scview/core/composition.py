@@ -234,37 +234,14 @@ def transform_props(counts: np.ndarray, kind: Transform = "logit") -> np.ndarray
 
 def _trigamma_inverse(x: float) -> float:
     """y with trigamma(y) = x (limma's trigammaInverse, Newton's method)."""
-    if x > 1e7:
-        return 1.0 / np.sqrt(x)
-    if x < 1e-6:
-        return 1.0 / x
-    y = 0.5 + 1.0 / x
-    for _ in range(50):
-        tri = special.polygamma(1, y)
-        dif = tri * (1 - tri / x) / special.polygamma(2, y)
-        y += dif
-        if -dif / y < 1e-8:
-            break
-    return float(y)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def fit_f_dist(s2: np.ndarray, df: float) -> tuple[float, float]:
     """(prior variance, prior df) of residual variances ``s2`` that each have
     ``df`` degrees of freedom: limma's fitFDist, moment estimates on log(s2).
     The prior df is inf when the variances vary no more than chance allows."""
-    x = np.asarray(s2, dtype=np.float64)
-    x = np.maximum(x[np.isfinite(x)], 0)
-    if len(x) < 2:
-        return float("nan"), float("nan")
-    m = float(np.median(x)) or 1.0  # limma: more than half exactly zero
-    x = np.maximum(x, 1e-5 * m)
-    e = np.log(x) - special.digamma(df / 2) + np.log(df / 2)
-    emean = float(e.mean())
-    evar = float(((e - emean) ** 2).sum() / (len(x) - 1)) - float(special.polygamma(1, df / 2))
-    if evar > 0:
-        df2 = 2 * _trigamma_inverse(evar)
-        return float(np.exp(emean + special.digamma(df2 / 2) - np.log(df2 / 2))), df2
-    return float(x.mean()), float("inf")
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 # 128-point Gauss-Legendre on [0, 1] (statmod's gauss.quad.prob, uniform).
@@ -287,18 +264,7 @@ def _f_pdf(x: np.ndarray, df1: float, df2: float) -> np.ndarray:
 def _winsorized_moments(df1: float, df2: float, tail: tuple[float, float]) -> tuple[float, float]:
     """Mean and variance of log(F(df1, df2)) winsorized at the ``tail``
     probabilities (limma's winsorizedMoments, by quadrature on x / (1 + x))."""
-    fq = _f_ppf(np.array([tail[0], 1 - tail[1]]), df1, df2)
-    zq = np.log(fq)
-    q = fq / (1 + fq)
-    nodes = q[0] + (q[1] - q[0]) * _GL_NODES
-    fnodes = nodes / (1 - nodes)
-    znodes = np.log(fnodes)
-    f = _f_pdf(fnodes, df1, df2) / (1 - nodes) ** 2
-    q21 = q[1] - q[0]
-    m = q21 * float((_GL_WEIGHTS * f * znodes).sum()) + float((zq * tail).sum())
-    v = (q21 * float((_GL_WEIGHTS * f * (znodes - m) ** 2).sum())
-         + float(((zq - m) ** 2 * tail).sum()))
-    return m, v
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def fit_f_dist_robust(s2: np.ndarray, df: float, tail: tuple[float, float] = (0.05, 0.1),
@@ -308,79 +274,7 @@ def fit_f_dist_robust(s2: np.ndarray, df: float, tail: tuple[float, float] = (0.
     df). The prior df is estimated from the winsorized log-variances, so a few
     outlying variances do not drag it down, and each outlier then gets a smaller
     prior df of its own, by how unlikely its variance is under the prior."""
-    x = np.asarray(s2, dtype=np.float64)
-    n = len(x)
-    s0, df2_plain = fit_f_dist(x, df)
-    if n < 3 or all(t < 1 / n for t in tail):
-        return s0, np.full(n, df2_plain)  # limma: the plain fit
-    m = float(np.median(x))
-    if m <= 0:
-        raise CompositionError("The groups' variances are mostly zero.")
-    x = np.maximum(x, m * 1e-12)
-    tail_a = np.array(tail, dtype=np.float64)
-
-    z = np.log(x)
-    ztrend = float(stats.trim_mean(z, tail[1]))
-    zresid = z - ztrend
-    lo, hi = np.quantile(zresid, [tail[0], 1 - tail[1]])
-    zwins = np.clip(zresid, lo, hi)
-    zwmean = float(zwins.mean())
-    zwvar = float(((zwins - zwmean) ** 2).mean()) * n / (n - 1)
-
-    mean_inf, var_inf = _winsorized_moments(df, np.inf, tail_a)
-    funval_inf = np.log(zwvar / var_inf)
-    rank = stats.rankdata(z)  # = rank of the F statistics (same order)
-    if funval_inf <= 0:
-        s20 = float(np.exp(ztrend + zwmean - mean_inf))
-        fstat = np.exp(z) / s20
-        tail_p = stats.chi2.sf(fstat * df, df)
-        not_outlier = np.minimum(tail_p / ((n - rank + 0.5) / n), 1)
-        shrunk = np.full(n, np.inf)
-        out = not_outlier < 1
-        if out.any():
-            shrunk[out] = not_outlier[out] * n * df
-            o = np.argsort(tail_p, kind="stable")
-            shrunk[o] = np.maximum.accumulate(shrunk[o])
-        return s20, shrunk
-
-    if not np.isfinite(df2_plain):
-        return s0, np.full(n, df2_plain)
-
-    def fun(u: float) -> float:
-        if u >= 1:
-            return funval_inf
-        return float(np.log(zwvar / _winsorized_moments(df, u / (1 - u), tail_a)[1]))
-
-    rbx = df2_plain / (1 + df2_plain)
-    funval_low = fun(rbx)
-    if funval_low >= 0:
-        df2 = df2_plain
-    else:
-        u = optimize.brentq(fun, rbx, 1, xtol=1e-8)
-        df2 = u / (1 - u) if u < 1 else np.inf
-    mean_df2, _ = _winsorized_moments(df, df2, tail_a)
-    s20 = float(np.exp(ztrend + zwmean - mean_df2))
-    fstat = np.exp(z) / s20
-    log_tail_p = stats.f.logsf(fstat, df, df2)
-    log_not_outlier = np.minimum(log_tail_p - (np.log(n - rank + 0.5) - np.log(n)), 0)
-    if not (log_not_outlier < 0).any():
-        return s20, np.full(n, df2)
-    not_outlier = np.exp(log_not_outlier)
-    p_outlier = -np.expm1(log_not_outlier)
-    min_log_tail_p = float(log_tail_p.min())
-    if min_log_tail_p == -np.inf:
-        shrunk = not_outlier * df2
-    else:
-        df2_out = np.log(0.5) / min_log_tail_p * df2
-        df2_out = np.log(0.5) / float(stats.f.logsf(fstat.max(), df, df2_out)) * df2_out
-        shrunk = not_outlier * df2 + p_outlier * df2_out
-    o = np.argsort(log_tail_p, kind="stable")
-    ordered = shrunk[o]
-    running = np.cumsum(ordered) / np.arange(1, n + 1)
-    imin = int(np.argmin(running))
-    ordered[: imin + 1] = running[imin]
-    shrunk[o] = np.maximum.accumulate(ordered)
-    return s20, shrunk
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 @dataclass
@@ -398,52 +292,7 @@ def moderated_test(Y: np.ndarray, X: np.ndarray, coefs: list[int], robust: bool 
     variances squeezed by empirical Bayes, then a moderated t-test of the one
     coefficient in ``coefs`` or an F-test of them all (limma lmFit + eBayes,
     ``robust`` as eBayes' argument)."""
-    n, p = X.shape
-    if np.linalg.matrix_rank(X) < p:
-        raise CompositionError("The design has no residual degrees of freedom to test against.")
-    df = n - p
-    if df < 1:
-        raise CompositionError("Too few samples for the design: no residual degrees of freedom.")
-    V = np.linalg.inv(X.T @ X)  # unscaled covariance of the coefficients
-    beta = V @ X.T @ Y  # p x groups
-    resid = Y - X @ beta
-    s2 = (resid**2).sum(axis=0) / df
-
-    G = Y.shape[1]
-    if G < 3:  # limma's squeezeVar: nothing to borrow from, plain t / F
-        s0, prior = float("nan"), np.zeros(G)
-    elif robust:
-        s0, prior = fit_f_dist_robust(s2, df)
-    else:
-        s0, d = fit_f_dist(s2, df)
-        prior = np.full(G, d)
-    if not np.isfinite(s0):
-        s_post, prior = s2, np.zeros(G)
-    else:
-        with np.errstate(invalid="ignore"):
-            s_post = np.where(np.isfinite(prior), (df * s2 + prior * s0) / (df + prior), s0)
-    df_prior = float(np.max(prior)) if len(prior) else 0.0
-    # limma caps the total df at the residual df pooled over every group.
-    df_total = np.minimum(df + prior, df * G)
-
-    with np.errstate(divide="ignore", invalid="ignore"):
-        if len(coefs) == 1:
-            j = coefs[0]
-            stat = beta[j] / np.sqrt(s_post * V[j, j])
-            pval = 2 * stats.t.sf(np.abs(stat), df_total)
-            coef = beta[j]
-        else:
-            b = beta[coefs]  # r x groups
-            W = np.linalg.inv(V[np.ix_(coefs, coefs)])
-            r = len(coefs)
-            stat = np.einsum("ig,ij,jg->g", b, W, b) / (r * s_post)
-            # limma's F (classifyTestsF) takes df.residual + df.prior uncapped,
-            # and a chi-square once that passes 1e6 (an infinite prior df).
-            df2 = df + prior
-            pval = np.where(df2 > 1e6, stats.chi2.sf(r * stat, r),
-                            stats.f.sf(stat, r, np.minimum(df2, 1e6)))
-            coef = None
-    return _Fit(stat=stat, pval=pval, df_residual=df, df_prior=df_prior, df_prior_each=prior, coef=coef)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _bh(p: np.ndarray) -> np.ndarray:
