@@ -34,3 +34,14 @@ x <- c(rep(0, 30), runif(70)); lw("pile", x, rnorm(100) + x, 0.2, 3)  # h = 0 at
 x <- c(0, 0, 0, 0, 0.03, 0.06, 10:33); lw("flat", x, c(0, 0, 0, 0, 1, rep(0, 25)), 0.2, 0, 0)  # local mean
 x <- rnorm(500); lw("delta", x, sin(x) + rnorm(500, sd = 0.3), 0.4, 2, 0.3)
 b <- read.table("lowess_band.input.tsv"); lw("band", b[, 1], b[, 2], 0.3, 1, 0)
+
+# TMM reference when the median upper quartile is (near) zero: 3 of 5 samples sparse, drawn until the
+# "upper quartile nearest the mean" sample differs from the largest sum of sqrt(counts)
+repeat {
+  C <- matrix(rpois(5 * 300, rep(c(0.1, 3, 0.1, 6, 0.1), each = 300) * rgamma(300, 0.5, 0.5)), 300)
+  C <- C[rowSums(C) > 0, ]
+  uq <- apply(t(t(C) / colSums(C)), 2, quantile, 0.75)
+  if (median(uq) == 0 && which.min(abs(uq - mean(uq))) != which.max(colSums(sqrt(C)))) break
+}
+out(C, "tmm_sparse.counts.tsv")
+out(rbind(normLibSizes(C)), "tmm_sparse.factors.tsv")

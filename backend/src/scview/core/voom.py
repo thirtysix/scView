@@ -37,6 +37,8 @@ TMM_LOGRATIO_TRIM = 0.3
 TMM_SUM_TRIM = 0.05
 # A pair whose log ratios are all smaller than this is taken as equal (factor 1).
 TMM_ZERO_M = 1e-6
+# A median upper quartile below this counts as zero (the reference is then chosen by sqrt counts).
+TMM_ZERO_UQ = 1e-20
 
 
 class VoomError(ValueError):
@@ -97,6 +99,21 @@ def _tmm_one(obs: np.ndarray, ref: np.ndarray, n_obs: float, n_ref: float) -> fl
     return float(2.0 ** (np.sum(w * m[keep]) / np.sum(w)))
 
 
+def _tmm_reference(counts: np.ndarray, lib: np.ndarray) -> int:
+    """TMM's reference sample (``counts`` samples x genes, genes never counted left out): the one
+    whose upper-quartile proportion is nearest the mean of them all, as the edgeR help page says;
+    but when the median upper quartile is below 1e-20 (most samples sparse), the one with the
+    largest sum of sqrt(counts), the rule the help page gives for TMMwsp (black-box, edgeR 5.0.0:
+    a median of 4.97e-21 switches, 4.97e-20 does not). The first sample wins a tie."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        uq = _quantile_factors(counts, lib, 0.75)
+    if not np.all(np.isfinite(uq)):
+        raise VoomError("A sample has a library size of zero: it has no counts to normalise.")
+    if np.median(uq) < TMM_ZERO_UQ:
+        return int(np.argmax(np.sqrt(counts).sum(axis=1)))
+    return int(np.argmin(np.abs(uq - uq.mean())))
+
+
 def norm_factors(counts: np.ndarray, method: str = "TMM", lib_size: np.ndarray | None = None) -> np.ndarray:
     """Per-sample normalisation factors (geometric mean 1), as edgeR's
     calcNormFactors: ``TMM`` (against the sample whose upper quartile is closest
@@ -106,8 +123,9 @@ def norm_factors(counts: np.ndarray, method: str = "TMM", lib_size: np.ndarray |
     Genes with no count in any sample are left out first (they would change
     neither method). ``upperquartile`` is Bullard et al. (2010): each sample's 75th
     percentile of count / library size. For ``TMM`` the reference sample is the
-    one whose upper-quartile proportion lies closest to the mean of them all (the
-    first on a tie), as the edgeR help page describes."""
+    one whose upper-quartile proportion lies closest to the mean of them all, or
+    the deepest by sum of sqrt(counts) when most samples are sparse
+    (``_tmm_reference``)."""
     C = np.asarray(counts, dtype=np.float64)
     n = C.shape[0]
     if method == "none":
@@ -116,14 +134,11 @@ def norm_factors(counts: np.ndarray, method: str = "TMM", lib_size: np.ndarray |
         raise VoomError(f"Unknown normalisation method {method!r}.")
     lib = C.sum(axis=1) if lib_size is None else np.asarray(lib_size, dtype=np.float64)
     C = C[:, C.sum(axis=0) > 0]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        uq = _quantile_factors(C, lib, 0.75)
-    if method == "TMM" and not np.all(np.isfinite(uq)):
-        raise VoomError("A sample has a library size of zero: it has no counts to normalise.")
     if method == "upperquartile":
-        f = uq
+        with np.errstate(invalid="ignore", divide="ignore"):
+            f = _quantile_factors(C, lib, 0.75)
     else:
-        r = int(np.argmin(np.abs(uq - uq.mean())))
+        r = _tmm_reference(C, lib)
         f = np.array([_tmm_one(C[k], C[r], lib[k], lib[r]) for k in range(n)])
     return f / np.exp(np.mean(np.log(f)))
 
@@ -250,12 +265,12 @@ def choose_span(n_genes: int) -> float:
 
 
 def _lowess_trend(sx: np.ndarray, sy: np.ndarray, span: float) -> Trend:
-    from statsmodels.nonparametric.smoothers_lowess import lowess
+    from scview.core.edger_ql import r_lowess
 
-    # R's lowess: 3 robustness iterations, interpolation within 1% of the range.
-    delta = 0.01 * float(np.ptp(sx))
-    fitted = lowess(sy, sx, frac=span, it=3, delta=delta, return_sorted=True)
-    x, y = fitted[:, 0], fitted[:, 1]
+    # R's lowess as voom calls it: 3 robustness iterations, delta 1% of the range.
+    order = np.argsort(sx, kind="stable")
+    x = np.asarray(sx, dtype=np.float64)[order]
+    y = r_lowess(sx, sy, span, 3)[order]
     ux, inv = np.unique(x, return_inverse=True)  # ties: their mean, as approxfun
     uy = np.bincount(inv, weights=y) / np.bincount(inv)
     return Trend(x=ux, y=uy)
