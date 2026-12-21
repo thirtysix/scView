@@ -1721,13 +1721,12 @@ def _resolve_annotation_groupby(adata: ad.AnnData, params: PipelineParams) -> st
     When a clustering is present we pass it to CellTypist as ``over_clustering`` so
     labels align 1:1 with the user's clusters; when "", CellTypist computes its own
     over-clustering for majority voting (the canonical no-clustering call)."""
-    groupby = params.annotation_groupby or adata.uns.get("scview_active_clustering") or ""
-    if groupby and groupby in adata.obs.columns:
-        return groupby
-    for cand in ("cluster", "leiden", "louvain"):
-        if cand in adata.obs.columns and adata.obs[cand].nunique() > 1:
-            return cand
-    return ""  # no clustering: let CellTypist over-cluster internally
+    from scview.core.preflight import annotation_groupby
+
+    active = adata.uns.get("scview_active_clustering")
+    return annotation_groupby(adata.obs.columns, active if isinstance(active, str) else "",
+                              params.annotation_groupby or "",
+                              varies=lambda c: adata.obs[c].nunique() > 1)
 
 
 def _annotate_celltypist(
