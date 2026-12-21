@@ -41,6 +41,7 @@ import io
 import json
 import logging
 import threading
+import uuid
 import weakref
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -72,6 +73,7 @@ MIN_CELLS = 10  # per side of a profile
 MIN_FILE_CYTOKINES, MIN_FILE_GENES = 20, 1000  # a smaller file is not the signature
 TAG = "result:cytokines"
 KIND = "cytokine"  # in the results store
+MAX_RUNS = 12  # stored runs the co-pilot reads
 
 
 class SignatureUnavailable(RuntimeError):
@@ -487,12 +489,16 @@ def remember(adaptor, key: tuple, result: dict) -> None:
             entry["by_key"][key] = result
             while len(entry["by_key"]) > 8:
                 entry["by_key"].pop(next(iter(entry["by_key"])))
-            entry["last"] = result
+            entry["last"], entry["last_key"] = result, key
+            ids = entry.setdefault("ids", {})  # key -> stored id, known before the write lands
+            if new:
+                ids[key] = uuid.uuid4().hex
+            rid = ids.get(key)
     except TypeError:  # not weak-referenceable (a test double)
         return
     if new:
         results_store.keep(adaptor, KIND, {"key": key, "result": result}, key=repr(key),
-                           label=f"Cytokine response: {describe(result)}")
+                           label=f"Cytokine response: {describe(result)}", result_id=rid)
 
 
 def describe(r: dict) -> str:
@@ -502,22 +508,11 @@ def describe(r: dict) -> str:
     return f"each '{r['groupby']}' group vs {'the rest' if r['reference'] == 'rest' else 'all cells'}"
 
 
-def grounding_lines(adaptor) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last cytokine-response run, top cytokines per group."""
-    try:
-        with _results_lock:
-            r = (_results.get(adaptor) or {}).get("last")
-    except TypeError:
-        return [], None
-    if not r:
-        stored = results_store.latest(adaptor, KIND)
-        r = stored["result"] if stored else None
-    if not r:
-        return [], None
+def _fact(r: dict) -> tuple[str, list[str]]:
+    """One run's head line (the ChatSource detail) and its per-group lines."""
     detail = (f"CytoSig cytokine response, {describe(r)}: ridge regression on {r['n_shared_genes']} "
               f"shared genes, {r['n_permutations']} permutations")
-    lines = ["\n## Cytokine response (CytoSig; signalling response, not cytokine production)",
-             f"- {detail} [{TAG}]."]
+    lines = []
     for t in r["top"][:12]:
         sig = [c for c in t["cytokines"] if c["z"] >= 2][:3]
         if not sig:
@@ -532,4 +527,58 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
                          f"({r['n_signature_genes']} signature genes mapped, {r['n_shared_genes']} expressed).")
         else:
             lines.append("- Caveat: human signature; mouse genes matched by upper-cased symbol.")
-    return lines, detail
+    return detail, lines
+
+
+def _terms(r: dict) -> tuple[str, ...]:
+    tops = [c["cytokine"] for t in r.get("top") or [] for c in t["cytokines"] if c["z"] >= 2]
+    return tuple(str(x) for x in (r.get("condition"), r.get("a"), r.get("b"), r.get("groupby"),
+                                  *(r.get("groups") or []), *tops) if x)
+
+
+def copilot_facts(adaptor) -> list:
+    """Every current cytokine-response run, newest first, as co-pilot facts
+    (core/result_facts.py), each by its result id: the last one (in memory) first, then
+    the stored ones."""
+    from scview.core.result_facts import Fact, tag
+
+    try:
+        with _results_lock:
+            entry = _results.get(adaptor) or {}
+            mem, mem_key = entry.get("last"), entry.get("last_key")
+            mem_id = (entry.get("ids") or {}).get(mem_key)
+    except TypeError:
+        return []
+    runs: list[tuple[dict, str | None, float | None]] = []
+    if mem:  # the last run, stored or still being written (a reused one keeps the first's id)
+        runs.append((mem, mem_id, None))
+    did = results_store.dataset_id_of(adaptor)
+    if did:
+        for e in results_store.entries(did, KIND, adaptor=adaptor):
+            if e.get("stale") or e.get("status") == "superseded" or len(runs) >= MAX_RUNS:
+                continue
+            if mem and (e["id"] == mem_id or (mem_id is None and e.get("key") == repr(mem_key))):
+                runs[0], mem_id = (mem, e["id"], e.get("created_at")), e["id"]
+                continue
+            got = results_store.load(did, e["id"])
+            r = (got[1] or {}).get("result") if got is not None and isinstance(got[1], dict) else None
+            if r:
+                runs.append((r, e["id"], e.get("created_at")))
+    out = []
+    for r, rid, when in runs:
+        ref = tag(TAG, rid)
+        detail, lines = _fact(r)
+        out.append(Fact(ref=ref, title=f"cytokine response, {describe(r)}", detail=detail,
+                        lines=lines, terms=_terms(r), when=when, result_id=rid))
+    return out
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[tuple[str, str, str]]]:
+    """For the co-pilot: every current cytokine-response run (core/result_facts.py: an
+    index line each, the top cytokines per group of the newest and those the question
+    names)."""
+    from scview.core.result_facts import block
+
+    return block("Cytokine response (CytoSig; signalling response, not cytokine production)",
+                 copilot_facts(adaptor), query, view_context)

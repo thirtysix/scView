@@ -578,15 +578,16 @@ async def test_the_last_test_reaches_the_copilot(client, dataset_manager):
     context, sources = build_grounding_context(adaptor, {"groups"})
     # Before any test: only the caution (the dataset has a condition column).
     assert "Never suggest a chi-square or Fisher test" in context
-    assert "Composition test (last run" not in context
+    assert "Composition tests (samples as replicates" not in context
 
     r = await client.post("/api/v1/datasets/ds/composition/test",
                           json={"condition_key": "stim", "group_key": "group"})
     assert r.status_code == 200
     context, sources = build_grounding_context(adaptor, {"groups"})
-    assert "Composition test (last run; samples as replicates" in context
-    assert "B vs A by 'group', samples from 'Donor' (A 4, B 4; paired)" in context
-    assert any(s.ref == "result:composition" for s in sources)
+    assert "Composition tests (samples as replicates" in context
+    assert ("B vs A by 'group', samples from 'Donor' (A 4, B 4); shares of all cells; paired: each "
+            "'Donor' value is in every condition and is a term in the model (4 of them)") in context
+    assert any(s.ref.startswith("result:composition") for s in sources)
     # Not part of a markers-only question.
     context, _ = build_grounding_context(adaptor, {"markers"})
     assert "Composition" not in context
@@ -600,12 +601,12 @@ def test_grounding_drops_a_result_whose_groups_changed():
 
     a = Adaptor()
     comp.remember(a, composition_test(obs, "cond", "donor", "group"))
-    lines, detail = comp.grounding_lines(a, obs)
-    assert detail and "of 5 groups" in detail
+    lines, cites = comp.grounding_lines(a, obs)
+    assert len(cites) == 1 and "of 5 groups" in cites[0][1]
     renamed = obs.copy()
     renamed["group"] = renamed["group"].cat.rename_categories({"g0": "T cells"})
-    lines, detail = comp.grounding_lines(a, renamed)
-    assert detail is None and not any("last run" in x for x in lines)
+    lines, cites = comp.grounding_lines(a, renamed)
+    assert cites == [] and not any("Composition tests" in x for x in lines)
 
 
 async def test_grounding_walks_back_to_the_newest_valid_tested_run(dataset_manager):
@@ -623,19 +624,20 @@ async def test_grounding_walks_back_to_the_newest_valid_tested_run(dataset_manag
     gone = dataclasses.replace(good, group_key="leiden_old")  # a column since removed
     comp.remember(a, gone)
     results_store.flush()
-    lines, detail = comp.grounding_lines(a, a.adata.obs)
+    lines, cites = comp.grounding_lines(a, a.adata.obs)
     text = "\n".join(lines)
-    assert detail and "of 5 groups" in detail and "(run: 'group' by 'cond')" in detail
-    assert "Composition test (earlier run" in text
-    assert "newest run ('leiden_old' by 'cond') is not used: its columns or groups changed" in text
+    (ref, detail, _ev), = cites
+    assert "of 5 groups" in detail and "(run: 'group' by 'cond')" in detail
+    assert "1 stored run is not used: its columns or groups changed since" in text
     # reloaded (nothing in memory): the stored runs are walked the same way
     comp._last.clear()
-    assert comp.grounding_lines(a, a.adata.obs)[1] == detail
-    # a newer untested run on the same columns: the tested one is still used
+    assert comp.grounding_lines(a, a.adata.obs)[1][0][:2] == (ref, detail)
+    # a newer untested run on the same columns: listed, and the tested one keeps its numbers
     comp.remember(a, dataclasses.replace(good, tested=False, n_significant=0))
     results_store.flush()
-    lines, detail2 = comp.grounding_lines(a, a.adata.obs)
-    assert detail2 == detail and any("is not used: not tested" in x for x in lines)
+    lines, cites = comp.grounding_lines(a, a.adata.obs)
+    assert [c[0] for c in cites][1] == ref and cites[1][1] == detail
+    assert "proportions only, not tested" in cites[0][1]
     # the cluster report asks for a run on its own column
     assert comp._last_result(a, a.adata.obs, group_key="group") is not None
     assert comp._last_result(a, a.adata.obs, group_key="cond") is None

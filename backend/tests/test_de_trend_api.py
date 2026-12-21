@@ -57,7 +57,8 @@ async def test_trend_route_stores_a_result_named_as_a_trend():
     assert len(genes) == r.n_genes_tested and np.isfinite(stats).all()
     rows = stored.rows()  # what GSEA ranks (signed -log10 p for pseudobulk)
     assert rows[0]["logfoldchange"] == pytest.approx(r.genes[0].logfoldchange)
-    lines, detail = pseudobulk.grounding_lines(dm.adaptor)
+    lines, cites = pseudobulk.grounding_lines(dm.adaptor)
+    detail = cites[0][1]
     assert "with a linear trend at adj. p < 0.05" in detail and "L1 4" in detail
 
 

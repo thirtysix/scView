@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
@@ -1046,6 +1047,7 @@ def design_warnings(obs: pd.DataFrame, condition_key: str, group_key: str, mask:
 # ---------------------------------------------------------------------------
 
 _last: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_last_id: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # (stored id, when) of _last
 _last_lock = threading.Lock()
 
 
@@ -1054,16 +1056,21 @@ def remember(adaptor, result: CompositionResult) -> str | None:
     re-processed, reloaded dataset starts without one) and store it; returns the stored
     result's id. The key and label name the whole comparison (conditions, subset, samples
     left out), so a run of another comparison does not supersede this one."""
+    result_id = uuid.uuid4().hex
     try:
         with _last_lock:
             _last[adaptor] = result
+            _last_id.pop(adaptor, None)
     except TypeError:  # not weak-referenceable (a test double)
         return None
-    result_id = uuid.uuid4().hex
     what = result.comparison()
     future = results_store.keep(adaptor, "composition", result, result_id=result_id,
                                 key=f"{what}|{result.sample_key}", label=f"Composition of {what}")
-    return result_id if future is not None else None
+    if future is None:
+        return None
+    with _last_lock:
+        _last_id[adaptor] = (result_id, time.time())
+    return result_id
 
 
 _CAUTION = (
@@ -1137,18 +1144,39 @@ def _run_name(r: CompositionResult) -> str:
     return f"'{r.group_key}' by '{r.condition_key}'"
 
 
-def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
-    """For the co-pilot: the newest valid test's summary (and a citable detail line
-    for it), plus the caution on cell-level tests wherever conditions exist."""
-    r, newer = _pick(adaptor, obs)
-    if r is None:
-        return ([f"\n## Composition between conditions\n{_CAUTION}"]
-                if condition_columns(obs) else []), None
-    which = "last run" if newer is None else "earlier run"
-    skipped = []
-    if newer is not None:
-        why = "not tested" if _fits(newer, obs) else "its columns or groups changed since"
-        skipped = [f"- The newest run ({_run_name(newer)}) is not used: {why}."]
+def scope_text(r: CompositionResult) -> str:
+    """What a run's shares are shares OF and how its samples were paired or blocked,
+    from the result's own fields: the co-pilot once read shares within CD14 monocytes
+    as shares of all cells, and a run blocked on donor_id as unpaired (QA round 14)."""
+    w = getattr(r, "within", None)
+    if w:
+        n = w.get("n_cells")
+        size = f", {n:,} cells" if isinstance(n, int) else ""
+        parts = [f"shares of the cells within {w['column']} = {', '.join(map(str, w['values']))}"
+                 f"{size} (not of all cells)"]
+    else:
+        parts = ["shares of all cells"]
+    covs = list(getattr(r, "covariates", None) or [])
+    pairing = r.pairing or {}
+    if r.design == "paired":
+        n = pairing.get("n_pairs")
+        parts.append(f"paired: each '{r.sample_key}' value is in every condition and is a term in the model"
+                     + (f" ({n} of them)" if n else ""))
+    if covs:
+        parts.append(f"blocked on / adjusted for {', '.join(covs)} (a term in the model)")
+    if r.design != "paired" and not covs and r.tested:
+        parts.append("samples treated as independent (no donor term in the model)")
+    ex = getattr(r, "excluded_samples", None)
+    if ex:
+        parts.append(f"samples left out on request: {', '.join(map(str, ex[:6]))}"
+                     + (f" and {len(ex) - 6} more" if len(ex) > 6 else ""))
+    if r.dropped_samples:
+        parts.append(f"{len(r.dropped_samples)} samples dropped for too few cells")
+    return "; ".join(parts)
+
+
+def _fact(r: CompositionResult) -> tuple[str, list[str]]:
+    """One run's head line (the ChatSource detail) and its per-group lines."""
     trend = getattr(r, "trend", None)
     if trend:
         vs = f"{trend} trend over {trend_coding.order_text(r.conditions, getattr(r, 'scores', None))}"
@@ -1156,15 +1184,16 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
         vs = " vs ".join(reversed(r.conditions)) if len(r.conditions) == 2 else ", ".join(r.conditions)
     head = f"{vs} by '{r.group_key}'"
     run = f" (run: {_run_name(r)})"
+    scope = scope_text(r)
     if not r.tested:
-        detail = f"{head}: proportions only, not tested{run}. " + " ".join(r.warnings)
-        return [f"\n## Composition test ({which})", f"- {detail} [result:composition]",
-                *skipped, _CAUTION], detail
+        detail = f"{head}: proportions only, not tested{run}; {scope}. " + " ".join(r.warnings)
+        return detail.strip(), []
     reps = ", ".join(f"{k} {n}" for k, n in r.n_samples.items())
-    detail = (f"{head}, samples from '{r.sample_key}' ({reps}; {r.design}), {r.test}: "
+    detail = (f"{head}, samples from '{r.sample_key}' ({reps}); {scope}; {r.test}: "
               f"{r.n_significant} of {len(r.groups)} groups at FDR < {FDR}{run}")
-    lines = [f"\n## Composition test ({which}; samples as replicates, propeller-style)",
-             f"- {detail} [result:composition].", *skipped]
+    w = getattr(r, "within", None)
+    of = f" of {', '.join(map(str, w['values']))} cells" if w else ""
+    lines = []
     for g in sorted(r.groups, key=lambda g: (g.fdr is None, g.fdr or 1.0))[:5]:
         shares = " -> ".join("n/a" if g.props[k] is None else f"{g.props[k] * 100:.1f}%"
                              for k in r.conditions)
@@ -1179,7 +1208,86 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
             if getattr(g, "quad_fdr", None) is not None:
                 parts.append(f"quadratic FDR {g.quad_fdr:.2g}")
             step = f"; {', '.join(parts)}" if parts else ""
-        lines.append(f"- {g.group}: {shares} ({' -> '.join(r.conditions)}), "
+        lines.append(f"- {g.group}: {shares}{of} ({' -> '.join(r.conditions)}), "
                      f"{'linear trend ' if trend else ''}FDR {fdr}{step}")
-    lines.append(_CAUTION)
-    return lines, detail
+    return detail, lines
+
+
+def _terms(r: CompositionResult) -> tuple[str, ...]:
+    w = getattr(r, "within", None) or {}
+    return tuple(str(x) for x in (
+        *r.conditions, r.condition_key, r.group_key, w.get("column"), *(w.get("values") or []),
+        *(getattr(r, "covariates", None) or []), getattr(r, "trend", None) and "trend",
+        getattr(r, "trend", None) == "linear+quadratic" and "bend") if x)
+
+
+def copilot_facts(adaptor, obs: pd.DataFrame) -> tuple[list, int]:
+    """Every stored run that still fits the data, newest first, as co-pilot facts
+    (core/result_facts.py), and how many stored runs no longer fit. An older run of the
+    same comparison is left out unless it was tested and the newer was not; the newest
+    tested run is the preferred one (given in full first), as ``_pick`` chooses."""
+    from scview.core.result_facts import Fact, tag
+
+    facts: list[Fact] = []
+    seen: set[str] = set()
+    n_unfit = 0
+    tested_seen = False
+    compared: dict[str, bool] = {}  # comparison key -> a kept run of it was tested
+
+    def add(r: CompositionResult, rid: str | None, when: float | None) -> None:
+        nonlocal n_unfit, tested_seen
+        if not _fits(r, obs):
+            n_unfit += 1
+            return
+        key = f"{r.comparison()}|{r.sample_key}"  # remember()'s store key
+        if compared.get(key) or (key in compared and not r.tested):
+            return  # an older run of the same comparison (kept: a tested one behind an untested)
+        compared[key] = compared.get(key, False) or r.tested
+        ref = tag("result:composition", rid)
+        detail, lines = _fact(r)
+        facts.append(Fact(ref=ref, title=f"composition of {r.comparison()}", detail=detail,
+                          lines=lines, terms=_terms(r), when=when, result_id=rid,
+                          preferred=r.tested and not tested_seen))
+        tested_seen = tested_seen or r.tested
+
+    try:
+        with _last_lock:
+            mem = _last.get(adaptor)
+            mem_id, mem_when = _last_id.get(adaptor, (None, None))
+    except TypeError:  # not weak-referenceable (a test double)
+        return [], 0
+    if mem is not None:
+        add(mem, mem_id, mem_when)
+        if mem_id:
+            seen.add(mem_id)
+    did = results_store.dataset_id_of(adaptor)
+    if did:
+        for e in results_store.entries(did, "composition", adaptor=adaptor):
+            if e["id"] in seen or e.get("stale"):
+                continue
+            if len(facts) + n_unfit >= _MAX_RUNS * 2:
+                break
+            got = results_store.load(did, e["id"])
+            if got is not None and isinstance(got[1], CompositionResult):
+                seen.add(e["id"])
+                add(got[1], e["id"], e.get("created_at"))
+    return facts, n_unfit
+
+
+def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[tuple[str, str, str]]]:
+    """For the co-pilot: every stored test that still fits (core/result_facts.py: an
+    index line each, the numbers of the newest tested one and those the question
+    names), as context lines and a ``(ref, detail, evidence)`` per test, plus the
+    caution on cell-level tests wherever conditions exist."""
+    from scview.core.result_facts import block
+
+    facts, n_unfit = copilot_facts(adaptor, obs)
+    if not facts:
+        return ([f"\n## Composition between conditions\n{_CAUTION}"]
+                if condition_columns(obs) else []), []
+    notes = ([f"- {n_unfit} stored run{'s are' if n_unfit > 1 else ' is'} not used: "
+              f"{'their' if n_unfit > 1 else 'its'} columns or groups changed since."] if n_unfit else [])
+    lines, cites = block("Composition tests (samples as replicates, propeller-style)", facts,
+                         query, view_context, notes + [_CAUTION])
+    return lines, cites

@@ -156,6 +156,9 @@ _RESULT_FACET_HINTS = {
         "rise with", "fall with", "per step", "along the levels",
         # its bend (the quadratic term, pseudobulk DE v1.02)
         "bend", "quadratic", "rise then fall", "rises then falls", "peaks at", "u-shaped", "u shaped", "dips",
+        # any stored result by what it compared: every one of a kind is listed (core/result_facts.py, v1.05)
+        "which result", "what result", "results", "differential expression", "de result", "over time",
+        "time course", "time point", "timepoint", "visit", "peak at", "share of", "shares",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",

@@ -654,19 +654,25 @@ def _add_mixscape(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
                                   evidence="\n".join(m_lines[1:])))
 
 
-def _add_cytokines(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """The last cytokine-response run (core/cytokine_activity.py): top cytokines per group."""
+def _add_results(lines: list[str], sources: list[ChatSource], got) -> None:
+    """A kind's stored results (core/result_facts.py block): its lines, and a source per result."""
+    r_lines, cites = got
+    lines.extend(r_lines)
+    for ref, detail, evidence in cites:
+        sources.append(ChatSource(kind="result", ref=ref, detail=detail, evidence=evidence))
+
+
+def _add_cytokines(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                   view_context: dict | None = None) -> None:
+    """Every current cytokine-response run (core/cytokine_activity.py): top cytokines per group."""
     from scview.core import cytokine_activity
 
     try:
-        c_lines, c_detail = cytokine_activity.grounding_lines(adaptor)
+        got = cytokine_activity.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: cytokine fact failed: %s", exc)
         return
-    if c_lines:
-        lines.extend(c_lines)
-        sources.append(ChatSource(kind="result", ref=cytokine_activity.TAG, detail=c_detail,
-                                  evidence="\n".join(c_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_activity(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -684,19 +690,17 @@ def _add_activity(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
                                   evidence="\n".join(a_lines[1:])))
 
 
-def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """The last pseudobulk DE run (core/pseudobulk.py): method, hits, group variances."""
+def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                    view_context: dict | None = None) -> None:
+    """Every current pseudobulk DE run (core/pseudobulk.py): cells, model, hits, group variances."""
     from scview.core import pseudobulk
 
     try:
-        pb_lines, pb_detail = pseudobulk.grounding_lines(adaptor)
+        got = pseudobulk.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: pseudobulk fact failed: %s", exc)
         return
-    if pb_lines:
-        lines.extend(pb_lines)
-        sources.append(ChatSource(kind="result", ref=pseudobulk.TAG, detail=pb_detail,
-                                  evidence="\n".join(pb_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_de_audit(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -854,12 +858,14 @@ def _qc_removal_fact(adaptor, lines: list[str], sources: list[ChatSource]) -> No
 
 
 def build_grounding_context(
-    adaptor, facets: set[str] | None = None
+    adaptor, facets: set[str] | None = None, query: str = "", view_context: dict | None = None,
 ) -> tuple[str, list[ChatSource]]:
     """Assemble a bounded, structured snapshot of the dataset's analysis state.
 
     Returns ``(context_text, sources)`` where ``context_text`` is the prompt
-    block and ``sources`` are the citable facts behind it.
+    block and ``sources`` are the citable facts behind it. ``query`` and
+    ``view_context`` choose which stored results of a kind get their numbers
+    (core/result_facts.py); every one gets an index line.
     """
     adata = adaptor.adata
     lines: list[str] = []
@@ -1004,16 +1010,11 @@ def build_grounding_context(
             except Exception as exc:  # pragma: no cover
                 logger.debug("assistant: obs summary failed for %s: %s", col, exc)
 
-    # 4a, continued. Composition between conditions: the last replicate-aware
+    # 4a, continued. Composition between conditions: every stored replicate-aware
     # test, and a caution against cell-level chi-square / Fisher tests.
     if want("groups"):
         try:
-            comp_lines, comp_detail = composition.grounding_lines(adaptor, adata.obs)
-            lines.extend(comp_lines)
-            if comp_detail:
-                sources.append(ChatSource(kind="result", ref="result:composition",
-                                          detail=comp_detail,
-                                          evidence="\n".join(comp_lines[1:])))
+            _add_results(lines, sources, composition.grounding_lines(adaptor, adata.obs, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: composition grounding failed: %s", exc)
         # Cell-cell communication: the last ligand-receptor run (Communication tab).
@@ -1061,9 +1062,9 @@ def build_grounding_context(
         _add_study_planner(adaptor, lines, sources)
         _add_vdj(adaptor, lines, sources)
         _add_mixscape(adaptor, lines, sources)
-        _add_cytokines(adaptor, lines, sources)
+        _add_cytokines(adaptor, lines, sources, query, view_context)
         _add_activity(adaptor, lines, sources)
-        _add_pseudobulk(adaptor, lines, sources)
+        _add_pseudobulk(adaptor, lines, sources, query, view_context)
         _add_de_audit(adaptor, lines, sources)
         _add_dsb(adaptor, lines, sources)
 
@@ -1797,7 +1798,7 @@ def _assemble(
     sources: list[ChatSource] = []
     if include_data_grounding and adaptor is not None:
         facets = set(data_facets) if data_facets else None
-        data_context, data_sources = build_grounding_context(adaptor, facets)
+        data_context, data_sources = build_grounding_context(adaptor, facets, query, view_context)
         blocks.append(data_context)
         sources.extend(data_sources)
         _add_named_atac(adaptor, query, blocks, sources)

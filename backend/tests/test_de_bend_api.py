@@ -52,7 +52,8 @@ async def test_bend_through_the_route(method):
     assert stored.bend["bend"] == pytest.approx([b.bend for b in r.bend])
     assert stored.comparison["trend"] == "linear+quadratic" and "trend" not in de_results.recall(
         "x", lin.result_id).comparison
-    _lines, detail = pseudobulk.grounding_lines(dm.adaptor)
+    _lines, cites = pseudobulk.grounding_lines(dm.adaptor)
+    detail = cites[0][1]  # the newest run: the one with the bend
     assert "with a linear trend at adj. p < 0.05" in detail and "genes peak and" in detail
 
 

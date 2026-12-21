@@ -228,12 +228,13 @@ async def test_stim_vs_ctrl_puts_ifn1_on_top_and_is_reused(client, dataset_manag
     from scview.core.assistant import build_grounding_context
 
     adaptor = await dataset_manager.get_or_load_dataset(did)
-    lines, detail = ca.grounding_lines(adaptor)
+    lines, cites = ca.grounding_lines(adaptor)
     assert any("cytokine response (CytoSig): T STIM vs CTRL top IFN1 z=" in ln for ln in lines)
     context, sources = build_grounding_context(adaptor, {"groups"})
     assert "cytokine response (CytoSig)" in context
     refs = [s.ref for s in sources]
-    assert ca.TAG in refs and resolve_tag("cytokines", refs) == [ca.TAG]
+    (ref, _d, _e), = cites  # the reused second run is the same result, with the same id
+    assert ref.startswith(ca.TAG) and ref in refs and resolve_tag("cytokines", refs) == [ref]
 
 
 async def test_groups_vs_the_rest(client, dataset_manager, signature):

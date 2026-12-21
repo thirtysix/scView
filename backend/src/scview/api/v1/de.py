@@ -1286,15 +1286,15 @@ async def _pseudobulk_compare(adata, body: DECompareRequest, mask_a, mask_b, dat
         res, de_results.describe({**comparison, "method": "pseudobulk",
                                   "pb_method": res.method, "ruv_k": res.ruv_k}))}
     comparison["design"] = res.design
-    pseudobulk.remember(adaptor, {**comparison, "method": "pseudobulk"})
+    result_id = de_results.remember(dataset_id, genes, method="pseudobulk", comparison=comparison,
+                                    adaptor=adaptor)
+    pseudobulk.remember(adaptor, {**comparison, "method": "pseudobulk", "result_id": result_id})
     return DEResponse(
         n_selected=res.n_cells_a,
         n_rest=res.n_cells_b,
         label=label,
         genes=genes,
-        result_id=de_results.remember(
-            dataset_id, genes, method="pseudobulk", comparison=comparison, adaptor=adaptor,
-        ),
+        result_id=result_id,
         replicate_key=key,
         n_donors_a=people[body.group_a],
         n_donors_b=people[body.group_b],
@@ -1489,12 +1489,12 @@ async def differential_expression_trend(
     params = {**comparison, "method": "pseudobulk", "pb_label": label,
               "n_sig": int(sum(1 for g in res.genes if g[3] < 0.05)), "n_tested": res.n_genes_tested,
               "n_samples": res.n_samples, **bend_counts}
-    pseudobulk.remember(adaptor, params)
     result_id = de_results.remember(dataset_id, genes, method="pseudobulk",
                                     comparison={**comparison, "n_sig": params["n_sig"],
                                                 "n_tested": res.n_genes_tested, "pb_label": label,
                                                 "n_samples": res.n_samples, **bend_counts},
                                     adaptor=adaptor, bend=bends)
+    pseudobulk.remember(adaptor, {**params, "result_id": result_id})
     within = f" ({body.within_text()})" if body.within_column else ""
     return DEResponse(
         n_selected=int(keep.sum()), n_rest=0,
