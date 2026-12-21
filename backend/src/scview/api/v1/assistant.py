@@ -25,6 +25,7 @@ from scview.core.assistant import (
     build_app_context,
     build_feature_context,
     build_insight,
+    literature_off_context,
     stream_answer,
     write_methods,
 )
@@ -32,7 +33,9 @@ from scview.core.guards import enforce_query_limits
 from scview.core.rag.retrieve import retrieve_context
 from scview.core import assessment_memory, cluster_evidence, results_store, selection_facts, working_copy
 from scview.core.assessor import assessment_need
-from scview.core.rag.router import RouteState, classify_intent, mentions_app_ui, wants_methods
+from scview.core.rag.router import (
+    RouteState, asks_for_literature, classify_intent, mentions_app_ui, wants_methods,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +258,8 @@ async def _prepare(
     # 2. RAG retrieval ONLY for the corpora the classifier picked.
     rag_corpora = [c for c in ("tutorials", "literature") if c in chosen]
     extra_context, extra_sources = await retrieve_context(query, settings, rag_corpora)
+    if not settings.rag_enabled and asks_for_literature(query):  # say why there are no papers
+        extra_context, extra_sources = literature_off_context(settings.rag_disabled_reason)
 
     # 2b. The selected cells' facts, when the question is about them or they were
     # just selected (core/selection_facts.py; off the event loop, cached).

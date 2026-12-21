@@ -180,10 +180,11 @@ def test_request_bounds():
 async def test_copilot_line_names_the_last_run():
     a = _counts(["a0", "a1", "a2", "a3", "a4"], ["b0", "b1", "b2", "b3", "b4"], sd_a=0.9, sd_b=0.1)
     dm = _DM(a)
-    assert pseudobulk.grounding_lines(dm.adaptor) == ([], None)
+    assert pseudobulk.grounding_lines(dm.adaptor) == ([], [])
     await differential_expression_compare("x", _req(pb_method="voom"), dm)
-    lines, detail = pseudobulk.grounding_lines(dm.adaptor)
+    lines, cites = pseudobulk.grounding_lines(dm.adaptor)
+    (ref, detail, _ev), = cites
     assert "limma-voom" in detail and "5 vs 5" in detail
-    assert pseudobulk.TAG in lines[1]
+    assert ref.startswith(pseudobulk.TAG) and ref in lines[1]
     assert any("voomByGroup suggested" in ln for ln in lines)
-    assert claims.resolve_tag("pseudobulk", [pseudobulk.TAG]) == [pseudobulk.TAG]
+    assert claims.resolve_tag("pseudobulk", [ref]) == [ref]

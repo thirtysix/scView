@@ -654,19 +654,25 @@ def _add_mixscape(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
                                   evidence="\n".join(m_lines[1:])))
 
 
-def _add_cytokines(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """The last cytokine-response run (core/cytokine_activity.py): top cytokines per group."""
+def _add_results(lines: list[str], sources: list[ChatSource], got) -> None:
+    """A kind's stored results (core/result_facts.py block): its lines, and a source per result."""
+    r_lines, cites = got
+    lines.extend(r_lines)
+    for ref, detail, evidence in cites:
+        sources.append(ChatSource(kind="result", ref=ref, detail=detail, evidence=evidence))
+
+
+def _add_cytokines(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                   view_context: dict | None = None) -> None:
+    """Every current cytokine-response run (core/cytokine_activity.py): top cytokines per group."""
     from scview.core import cytokine_activity
 
     try:
-        c_lines, c_detail = cytokine_activity.grounding_lines(adaptor)
+        got = cytokine_activity.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: cytokine fact failed: %s", exc)
         return
-    if c_lines:
-        lines.extend(c_lines)
-        sources.append(ChatSource(kind="result", ref=cytokine_activity.TAG, detail=c_detail,
-                                  evidence="\n".join(c_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_activity(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -684,19 +690,17 @@ def _add_activity(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
                                   evidence="\n".join(a_lines[1:])))
 
 
-def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """The last pseudobulk DE run (core/pseudobulk.py): method, hits, group variances."""
+def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                    view_context: dict | None = None) -> None:
+    """Every current pseudobulk DE run (core/pseudobulk.py): cells, model, hits, group variances."""
     from scview.core import pseudobulk
 
     try:
-        pb_lines, pb_detail = pseudobulk.grounding_lines(adaptor)
+        got = pseudobulk.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: pseudobulk fact failed: %s", exc)
         return
-    if pb_lines:
-        lines.extend(pb_lines)
-        sources.append(ChatSource(kind="result", ref=pseudobulk.TAG, detail=pb_detail,
-                                  evidence="\n".join(pb_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_de_audit(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -817,19 +821,36 @@ def _add_label_clusters(adaptor, lines: list[str], sources: list[ChatSource]) ->
         sources.append(ChatSource(kind="result", ref=tag, detail=detail, evidence="\n".join(rows)))
 
 
+def _donor_trait(obs, col: str, donors: list[str]) -> str:
+    """A sentence when ``col`` holds one value per donor: a trait of the people (CMV
+    status, sex), which QA round 14 saw presented as the study's condition."""
+    for d in donors[:1]:
+        per = obs[[d, col]].dropna().groupby(d, observed=True)[col].nunique()
+        if len(per) >= 2 and (per <= 1).all():
+            return (f" Each '{d}' value has one '{col}' value, so it describes the donors, not a treatment "
+                    "or time point; comparing across it compares different people.")
+    return ""
+
+
 def _design_lines(adata) -> list[str]:
     """The condition columns (stim, treatment, disease, ...) with their groups, in the
     always-present summary: an answer about a gene once ignored that half the cells
-    were IFN-beta treated."""
+    were IFN-beta treated. scView picks them by name, so the line says so."""
     from scview.core import confounding
+    from scview.core.replicates import donor_candidates
 
     out = []
     try:
-        for col in confounding.condition_columns(adata.obs)[:2]:
-            vc = adata.obs[col].astype(str).value_counts()
+        obs = adata.obs
+        cols = confounding.condition_columns(obs)[:2]
+        donors = donor_candidates(obs, exclude=cols) if cols else []
+        for col in cols:
+            vc = obs[col].astype(str).value_counts()
             groups = ", ".join(f"{k} ({v:,})" for k, v in vc.items())
-            out.append(f"- Condition column '{col}': {groups}. A gene's level across cells or "
-                       "clusters mixes these conditions unless compared within one condition.")
+            out.append(f"- Condition column '{col}': {groups}. scView took it as a condition from its name; "
+                       "the study's condition (a treatment, a visit or time point) may be another column, "
+                       f"and the user can name it.{_donor_trait(obs, col, donors)} A gene's level across "
+                       "cells or clusters mixes these conditions unless compared within one condition.")
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: condition columns failed: %s", exc)
     return out
@@ -854,12 +875,14 @@ def _qc_removal_fact(adaptor, lines: list[str], sources: list[ChatSource]) -> No
 
 
 def build_grounding_context(
-    adaptor, facets: set[str] | None = None
+    adaptor, facets: set[str] | None = None, query: str = "", view_context: dict | None = None,
 ) -> tuple[str, list[ChatSource]]:
     """Assemble a bounded, structured snapshot of the dataset's analysis state.
 
     Returns ``(context_text, sources)`` where ``context_text`` is the prompt
-    block and ``sources`` are the citable facts behind it.
+    block and ``sources`` are the citable facts behind it. ``query`` and
+    ``view_context`` choose which stored results of a kind get their numbers
+    (core/result_facts.py); every one gets an index line.
     """
     adata = adaptor.adata
     lines: list[str] = []
@@ -1004,16 +1027,11 @@ def build_grounding_context(
             except Exception as exc:  # pragma: no cover
                 logger.debug("assistant: obs summary failed for %s: %s", col, exc)
 
-    # 4a, continued. Composition between conditions: the last replicate-aware
+    # 4a, continued. Composition between conditions: every stored replicate-aware
     # test, and a caution against cell-level chi-square / Fisher tests.
     if want("groups"):
         try:
-            comp_lines, comp_detail = composition.grounding_lines(adaptor, adata.obs)
-            lines.extend(comp_lines)
-            if comp_detail:
-                sources.append(ChatSource(kind="result", ref="result:composition",
-                                          detail=comp_detail,
-                                          evidence="\n".join(comp_lines[1:])))
+            _add_results(lines, sources, composition.grounding_lines(adaptor, adata.obs, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: composition grounding failed: %s", exc)
         # Cell-cell communication: the last ligand-receptor run (Communication tab).
@@ -1061,9 +1079,9 @@ def build_grounding_context(
         _add_study_planner(adaptor, lines, sources)
         _add_vdj(adaptor, lines, sources)
         _add_mixscape(adaptor, lines, sources)
-        _add_cytokines(adaptor, lines, sources)
+        _add_cytokines(adaptor, lines, sources, query, view_context)
         _add_activity(adaptor, lines, sources)
-        _add_pseudobulk(adaptor, lines, sources)
+        _add_pseudobulk(adaptor, lines, sources, query, view_context)
         _add_de_audit(adaptor, lines, sources)
         _add_dsb(adaptor, lines, sources)
 
@@ -1234,6 +1252,29 @@ def build_feature_context() -> tuple[str, list[ChatSource]]:
     text = feature_guide.compact_guide()
     return (f"## scView app [app:features]\n{text}",
             [ChatSource(kind="app", ref="app:features", detail="scView tabs and capabilities",
+                        evidence=text)])
+
+
+# Why literature search is off (Settings.rag_disabled_reason), in the user's terms.
+_LITERATURE_OFF_WHY = {
+    "no_database": "no literature database is configured on it",
+    "no_api_key": "a literature database is configured but no DeepInfra key is set",
+    "provider": "its search runs on DeepInfra and this server sends questions to another provider",
+}
+
+
+def literature_off_context(reason: str | None) -> tuple[str, list[ChatSource]]:
+    """A fact for a literature question on a server without literature search: the
+    model once said "scView doesn't include a literature-search feature" (QA round 14)."""
+    if not reason:
+        return "", []
+    why = _LITERATURE_OFF_WHY.get(reason, "it is not configured")
+    text = (f"- Literature and tutorial search is not set up on this scView server ({why}), so no papers "
+            "or tutorial pages are in this context. If the user asks for literature, say that literature "
+            "search is not set up on this server (whoever runs it can set it up), not that scView lacks it; "
+            "answer from the dataset's facts and mark general knowledge as general.")
+    return (f"## Literature search [app:literature]\n{text}",
+            [ChatSource(kind="app", ref="app:literature", detail="literature search not set up on this server",
                         evidence=text)])
 
 
@@ -1797,7 +1838,7 @@ def _assemble(
     sources: list[ChatSource] = []
     if include_data_grounding and adaptor is not None:
         facets = set(data_facets) if data_facets else None
-        data_context, data_sources = build_grounding_context(adaptor, facets)
+        data_context, data_sources = build_grounding_context(adaptor, facets, query, view_context)
         blocks.append(data_context)
         sources.extend(data_sources)
         _add_named_atac(adaptor, query, blocks, sources)

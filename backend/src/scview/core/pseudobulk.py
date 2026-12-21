@@ -1227,47 +1227,40 @@ def remember(adaptor, params: dict) -> None:
         pass
 
 
-def _last_params(adaptor) -> dict | None:
-    try:
-        with _last_lock:
-            got = _last.get(adaptor)
-    except TypeError:
-        return None
-    if got is not None:
-        return got
-    from scview.core import results_store
-
-    dataset_id = results_store.dataset_id_of(adaptor)
-    if dataset_id is None:
-        return None
-    for e in results_store.entries(dataset_id, "de", adaptor=adaptor):
-        p = e.get("params") or {}
-        if p.get("method") == "pseudobulk" and not e.get("stale") and p.get("pb_label"):
-            return p
-    return None
+def _scope(p: dict) -> str:
+    """Which cells a run used and its model, from its own fields (QA round 14: a
+    fact without them let the model read a subset run as one on all cells)."""
+    within = p.get("within_value")
+    if isinstance(within, list):
+        within = ", ".join(map(str, within))
+    cells = (f"cells within {p['within_column']} = {within}" if p.get("within_column") and within is not None
+             else "all cells")
+    parts = [cells]
+    if p.get("replicate_key"):
+        parts.append(f"one sample per '{p['replicate_key']}' value")
+    if p.get("design"):
+        parts.append(f"model {p['design']}")
+    return "; ".join(parts)
 
 
-def grounding_lines(adaptor) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last pseudobulk DE run's method, hits and the
-    per-group variance check."""
-    p = _last_params(adaptor)
-    if p is None:
-        return [], None
+def _fact(p: dict) -> tuple[str, list[str]]:
+    """One run's head line (the ChatSource detail) and its further lines."""
     name = METHOD_NAMES.get(p.get("pb_method") or "deseq2", "DESeq2")
     if p.get("mode") == "trend":  # api/v1/de.py /de/trend
         per = ", ".join(f"{k} {v}" for k, v in (p.get("n_samples") or {}).items())
         covs = "".join(f" + {c}" for c in p.get("covariates") or [])
-        detail = (f"{p['pb_label']} ({name}{covs}; donor samples per level: {per}): {p.get('n_sig')} of "
-                  f"{p.get('n_tested')} genes with a linear trend at adj. p < 0.05 (log2FC = change per level step)")
+        detail = (f"{p['pb_label']} ({name}{covs}; donor samples per level: {per}; {_scope(p)}): "
+                  f"{p.get('n_sig')} of {p.get('n_tested')} genes with a linear trend at adj. p < 0.05 "
+                  "(log2FC = change per level step)")
         if p.get("n_bend_peak") is not None:
             detail += (f"; bend tested: {p['n_bend_peak']} genes peak and {p.get('n_bend_dip')} dip along the "
                        "levels at bend FDR < 0.05")
-        return ["\n## Pseudobulk DE trend (last run; donors as replicates)", f"- {detail} [{TAG}]."], detail
+        return detail, []
     ruv = f" + RUV k={p['ruv_k']}" if p.get("ruv_k") else ""
     ruv += "".join(f" + {c}" for c in p.get("covariates") or [])
     detail = (f"{p['pb_label']} ({name}{ruv}; {p.get('n_samples_a')} vs {p.get('n_samples_b')} "
-              f"donor samples): {p.get('n_sig')} of {p.get('n_tested')} genes at adj. p < 0.05")
-    lines = ["\n## Pseudobulk DE (last run; donors as replicates)", f"- {detail} [{TAG}]."]
+              f"donor samples; {_scope(p)}): {p.get('n_sig')} of {p.get('n_tested')} genes at adj. p < 0.05")
+    lines = []
     ratio = p.get("hetero_ratio")
     if ratio is not None:
         if p.get("hetero_flag"):
@@ -1278,4 +1271,58 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
             lines.append(f"- The two groups vary about as much ({ratio:.1f}x); one voom trend fits.")
     if p.get("ruv_warning"):
         lines.append(f"- RUV caution: {p['ruv_warning']}")
-    return lines, detail
+    return detail, lines
+
+
+def _terms(p: dict) -> tuple[str, ...]:
+    within = p.get("within_value")
+    within = within if isinstance(within, list) else [within]
+    trend = p.get("mode") == "trend"
+    return tuple(str(x) for x in (
+        *(p.get("levels") or []), p.get("group_a"), p.get("group_b"), p.get("column"),
+        p.get("within_column"), *within, *(p.get("covariates") or []),
+        METHOD_NAMES.get(p.get("pb_method") or "deseq2"), trend and "trend",
+        p.get("trend") == "linear+quadratic" and "bend") if x)
+
+
+def copilot_facts(adaptor) -> list:
+    """Every current pseudobulk DE run on the dataset, newest first, as co-pilot facts
+    (core/result_facts.py), each by its result id: the last run (in memory, its id kept
+    with it by api/v1/de.py) first, then the stored ones."""
+    from scview.core import results_store
+    from scview.core.result_facts import Fact, tag
+
+    try:
+        with _last_lock:
+            mem = _last.get(adaptor)
+    except TypeError:
+        return []
+    runs: list[tuple[dict, str | None, float | None]] = []
+    dataset_id = results_store.dataset_id_of(adaptor)
+    if dataset_id is not None:
+        for e in results_store.entries(dataset_id, "de", adaptor=adaptor):
+            p = e.get("params") or {}
+            if (p.get("method") == "pseudobulk" and p.get("pb_label") and not e.get("stale")
+                    and e.get("status") != "superseded"):
+                runs.append((p, e["id"], e.get("created_at")))
+    if mem is not None and mem.get("pb_label"):  # the last run, stored or still being written
+        rid = mem.get("result_id")
+        runs = [(mem, rid, next((w for _, i, w in runs if i == rid), None) if rid else None),
+                *(r for r in runs if not rid or r[1] != rid)]
+    out = []
+    for p, rid, when in runs:
+        ref = tag(TAG, rid)
+        detail, lines = _fact(p)
+        out.append(Fact(ref=ref, title=p["pb_label"], detail=detail, lines=lines, terms=_terms(p),
+                        when=when, result_id=rid))
+    return out
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[tuple[str, str, str]]]:
+    """For the co-pilot: every current pseudobulk DE run (core/result_facts.py: an index
+    line each, the numbers of the newest and those the question names), with each
+    run's cells, model, hits and the per-group variance check."""
+    from scview.core.result_facts import block
+
+    return block("Pseudobulk DE (donors as replicates)", copilot_facts(adaptor), query, view_context)

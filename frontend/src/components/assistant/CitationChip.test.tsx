@@ -36,6 +36,15 @@ describe("CitationChip", () => {
     expect(screen.getByText("mito").tagName).toBe("SPAN"); // a fact, not a jump
   });
 
+  it("labels one of several stored results by its kind, not its id", () => {
+    const onClick = vi.fn();
+    render(<CitationChip tag="result:pseudobulk:0151349c" onClick={onClick} />);
+    fireEvent.click(screen.getByRole("button", { name: "pseudobulk" }));
+    expect(onClick).toHaveBeenCalledWith("result:pseudobulk:0151349c");
+    render(<CitationChip tag="result:markers:0151349c" onClick={onClick} />);
+    expect(screen.getByRole("button", { name: "0151349c" })).toBeInTheDocument(); // a group name
+  });
+
   it("renders an unknown/non-data tag as a non-interactive chip", () => {
     const onClick = vi.fn();
     render(<CitationChip tag="provenance:clustering" onClick={onClick} />);

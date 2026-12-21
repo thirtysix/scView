@@ -156,6 +156,9 @@ _RESULT_FACET_HINTS = {
         "rise with", "fall with", "per step", "along the levels",
         # its bend (the quadratic term, pseudobulk DE v1.02)
         "bend", "quadratic", "rise then fall", "rises then falls", "peaks at", "u-shaped", "u shaped", "dips",
+        # any stored result by what it compared: every one of a kind is listed (core/result_facts.py, v1.05)
+        "which result", "what result", "results", "differential expression", "de result", "over time",
+        "time course", "time point", "timepoint", "visit", "peak at", "share of", "shares",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",
@@ -183,6 +186,19 @@ _RESULT_FACET_HINTS = {
            "absent marker", "absent gene", "negative marker", "should not express", "shouldn't express",
            "should lack", "lacks the gene"),
 }
+
+
+# A question that asks for papers or what is known: on a server without literature
+# search the co-pilot is told why there are none (assistant.literature_off_context).
+_LITERATURE_ASK_RE = re.compile(
+    r"\b(?:literature|papers?|publications?|published|pubmed|what is known|known (?:to|about|for)|"
+    r"reported|references?|citations?|prior work|(?:other|previous|earlier|published) stud(?:y|ies))\b",
+    re.I,
+)
+
+
+def asks_for_literature(query: str) -> bool:
+    return bool(_LITERATURE_ASK_RE.search(query or ""))
 
 
 def named_result_facets(query: str) -> list[str]:
