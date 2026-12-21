@@ -58,6 +58,41 @@ def test_clara_is_r_clara(case):
     assert got.tolist() == ref[ref["case"] == case]["cluster"].tolist()
 
 
+def test_clara_swaps_ties_and_numbers_are_rs():
+    # Data sets on which clara's swap phase (pamLike = FALSE) departs from PAM's, or with many
+    # equal distances: tie rules, cluster numbers, two medoids on the same point, and one where
+    # BUILD's rounding settles a tie (fixtures/hashing/make_clara_ties.R, cluster 2.1.8).
+    pts = pd.read_csv(FIX / "clara_ties_points.tsv", sep="\t")
+    ref = pd.read_csv(FIX / "clara_ties_reference.tsv", sep="\t").set_index("case")["clustering"]
+    for r in pts.itertuples():
+        x = np.array([[float(v) for v in row.split(",")] for row in r.x.split(";")])
+        got = hashing.clara(x, r.k, samples=r.samples, sampsize=r.sampsize)
+        assert " ".join(map(str, got)) == ref[r.case], r.case
+
+
+def test_claras_sampling_generator_and_draws_are_rs():
+    # R's clara(trace = 4) prints each state of its built-in generator and the row it
+    # draws (black-box R trace: 200 rows, sampsize 10).
+    states, rows, nrun = [], [], 0
+    for _ in range(10):
+        nrun, u = hashing._randm(nrun)
+        states.append(nrun)
+        rows.append(int(200 * u) + 1)
+    assert states == [999, 54606, 13365, 57500, 39555, 8682, 14033, 39224, 2335, 18054]
+    assert rows == [4, 167, 41, 176, 121, 27, 43, 120, 8, 56]
+    sample, nrun = hashing._clara_sample(200, 10, None, 0)
+    assert (sample + 1).tolist() == [4, 8, 27, 41, 43, 56, 120, 121, 167, 176] and nrun == 18054
+    # The next sample holds the best medoids so far (R: rows 41, 43, 56) and draws the rest.
+    sample, _ = hashing._clara_sample(200, 10, np.array([55, 40, 42]), nrun)
+    assert (sample + 1).tolist() == [14, 33, 41, 43, 53, 56, 63, 87, 115, 154]
+    # More than half the data: the draws pick the rows left out, never a kept medoid
+    # (black-box R trace: n = 20, sampsize 12, best medoids 15 and 16).
+    sample, nrun = hashing._clara_sample(20, 12, None, 0)
+    assert (sample + 1).tolist() == [2, 4, 7, 8, 9, 10, 11, 14, 15, 16, 19, 20]
+    sample, _ = hashing._clara_sample(20, 12, np.array([14, 15]), nrun)
+    assert (sample + 1).tolist() == [1, 3, 5, 10, 11, 13, 14, 15, 16, 18, 19, 20]
+
+
 def test_the_nb_fit_is_the_maximum_likelihood():
     rng = np.random.default_rng(3)
     v = rng.negative_binomial(1.5, 1.5 / (1.5 + 20), size=3000)
@@ -75,6 +110,19 @@ def test_the_nb_fit_is_the_maximum_likelihood():
     # Not over-dispersed: the Poisson limit.
     assert hashing.nb_fit(np.array([2, 2, 3, 3, 2, 3]))[0] == math.inf
     assert hashing.nb_fit(np.zeros(10)) == (math.inf, 0.0)
+
+
+@pytest.mark.parametrize("size,mu,p,want", [
+    # p a hair above a step of the CDF: R 4.6.1's qnbinom gives the next count once p is
+    # about 9 eps (relative) above it, and the count itself within about 8 eps.
+    (20.205630313801116, 35.233185094524231, 0.99997149458044987, 87),  # 86's CDF + 32 eps
+    (0.44852072477994925, 0.68950415887139249, 0.8375936055129537, 2),  # 1's CDF + 32 eps
+    (2.181272025109755, 10.642193506223963, 0.77844347454282525, 16),  # 15's CDF + 32 eps
+    (20.205630313801116, 35.233185094524231, 0.99997149458044365, 86),  # 86's CDF + 4 eps
+    (2.181272025109755, 10.642193506223963, 0.77844347454282037, 15),  # 15's CDF + 4 eps
+])
+def test_the_quantile_tolerance_is_rs(size, mu, p, want):
+    assert hashing.nb_quantile(size, mu, p) == want
 
 
 def test_the_quantile_is_rs_qnbinom():
@@ -187,6 +235,86 @@ def test_real_hashing_data_agrees_with_dropletutils_hasheddrops():
     call = hashing.hashed_drops(x, list(counts.columns))
     expected = np.where(ref["hd_doublet"], "Doublet", np.where(ref["hd_confident"], "Singlet", "Negative"))
     assert (call.cls == expected).all()
+
+
+# Expected values below: DropletUtils 1.34.0 (R 4.6.1) run as a black box on the same inputs
+# (black-box runs of DropletUtils 1.34 on these inputs).
+
+
+@pytest.mark.parametrize("parts,ambient", [
+    ((0, 40, 5, 10, 400, 5), 1.1818181818181819),
+    ((0, 40, 5, 30, 400, 15), 3.1764705882352939),
+    ((0, 40, 5, 60, 150, 40), 3.8717948717948718),
+    ((0, 40, 8, 10, 60, 40), 0.22727272727272727),
+])
+def test_the_lower_mode_is_kmeans_with_hartigan_transfers(parts, ambient):
+    # Lloyd's iterations alone stop elsewhere on each of these (1.268, 3.483, 3.759, 0.333).
+    a, na, b, nb, c, nc = parts
+    col = np.r_[np.full(na, a), np.full(nb, b), np.full(nc, c), np.arange(1, 30)].astype(float)
+    x = np.column_stack([col, np.resize([3.0, 400.0], col.size)])
+    assert hashing.ambient_profile(x)[0] == pytest.approx(ambient, rel=1e-12)
+
+
+def test_the_lower_mode_never_empties_a_group():
+    # A group of one value cannot give it up (the transfer would divide by zero).
+    for v, want in (([0.0, 5.0], [True, False]), ([0.0, 0.0, 7.0], [True, True, False]),
+                    ([0.0, 0.0, 0.0, 9.0, 9.0], [True, True, True, False, False])):
+        assert hashing._lower_mode(np.log1p(np.array(v)), 0.05).tolist() == want
+
+
+def test_the_lower_mode_when_the_quantiles_are_equal():
+    def amb(v):
+        return hashing.ambient_profile(np.column_stack([v, np.resize([3.0, 400.0], v.size)]))[0]
+
+    v = np.full(200, 4.0)
+    assert amb(v) == 4.0
+    v[:3] = [1, 2, 0]
+    assert amb(v) == pytest.approx(3.955, rel=1e-12)  # every cell at or below the quantile
+    v[3:5] = [300, 500]
+    assert amb(v) == pytest.approx(3.9545454545454546, rel=1e-12)
+    assert amb(np.r_[np.zeros(189), np.arange(1, 12)]) == pytest.approx(1 / 190, rel=1e-12)
+    assert amb(np.r_[np.zeros(194), [5, 9, 300, 2, 1, 400]]) == 0.0  # zero in 97% of cells
+
+
+def test_hasheddrops_thresholds_are_strict():
+    # 100 cells with LogFC2 = log2(10) and MAD 0: the doublet threshold is that value, and
+    # no cell on it is a doublet; the last cell is the one confident singlet.
+    x = np.vstack([np.tile([200.0, 100.0, 10.0], (100, 1)), [300.0, 10.0, 10.0]])
+    call = hashing.hashed_drops(x, ["A", "B", "C"], ambient=np.array([10.0, 10.0, 10.0]))
+    assert hashing.hashed_drops_stats(x, np.full(3, 10.0))["lfc2"][0] == pytest.approx(3.321928, abs=1e-6)
+    assert call.thresholds["doublet_lfc2"] == pytest.approx(3.321928, abs=1e-4)
+    assert (call.cls[:100] == "Negative").all() and call.cls[100] == "Singlet"
+    # 100 cells on the confident threshold (MAD 0): none is confident.
+    x = np.vstack([np.tile([400.0, 10.0, 10.0], (100, 1)), np.tile([50.0, 20.0, 10.0], (5, 1))])
+    call = hashing.hashed_drops(x, ["A", "B", "C"], ambient=np.array([10.0, 10.0, 10.0]))
+    assert call.thresholds["confident_lfc"] == pytest.approx(5.321928, abs=1e-4)
+    assert (call.cls == "Negative").all()
+
+
+def test_hasheddrops_ties_rank_the_later_tag_higher():
+    amb = np.array([0.105, 10.969, 12.753])
+    # Cells as DropletUtils 1.34 saw them, after ambient removal [136, 0, 0], [0, 7, 7] and [0, 0, 3].
+    x = np.array([[136.0, 0, 0], [0, 7, 7], [0, 0, 3]])
+    st = hashing.hashed_drops_stats(x, amb)
+    assert st["best"].tolist() == [0, 2, 2] and st["second"].tolist() == [2, 1, 1]
+
+
+def test_hasheddrops_leaves_out_a_tag_with_no_ambient():
+    x, tags, _, _ = _simulate(np.random.default_rng(5), n=300, n_tags=3)
+    st = hashing.hashed_drops_stats(x, np.array([0.0, 10.0, 12.0]))
+    two = hashing.hashed_drops_stats(x[:, 1:], np.array([10.0, 12.0]))
+    assert (st["best"] == two["best"] + 1).all() and np.allclose(st["lfc"], two["lfc"])
+    assert np.isnan(st["lfc2"]).all() and st["used"].tolist() == [1, 2]
+    call = hashing.hashed_drops(x, tags, ambient=np.array([0.0, 10.0, 12.0]))
+    assert call.thresholds["doublet_lfc2"] is None and not (call.cls == "Doublet").any()
+
+
+def test_hasheddrops_refuses_when_one_tag_is_left():
+    rng = np.random.default_rng(3)
+    x = np.column_stack([rng.poisson(60, 300), np.where(rng.random(300) < 0.98, 0, 40)]).astype(float)
+    assert hashing.ambient_profile(x)[1] == 0.0
+    with pytest.raises(hashing.HashingError, match="B has none"):
+        hashing.hashed_drops(x, ["A", "B"])
 
 
 def test_an_empty_background_group_is_refused_with_a_reason():

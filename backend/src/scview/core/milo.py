@@ -654,7 +654,7 @@ def _glm_ql(counts: np.ndarray, s_cond: np.ndarray, chosen: list[str],
             ) -> tuple[np.ndarray, np.ndarray]:
     """(log2 fold change, p) per row of ``counts`` (neighbourhoods x samples): miloR's
     ``testNhoods`` defaults, edgeR's quasi-likelihood F-test of the condition with TMM factors
-    and each sample's counted cells as its library size (core/edger_ql.py, = R edgeR 4.6.3,
+    and each sample's counted cells as its library size (core/edger_ql.py, = R edgeR 5.0.0 / limma 4.0.1,
     glmQLFit legacy=FALSE, robust=TRUE as miloR passes it since v0.82.0: a few neighbourhoods
     whose variance is an outlier no longer pull the prior for the rest). The logFC is
     edgeR's, from the fit with a prior count of 0.125: a neighbourhood with no cell of one

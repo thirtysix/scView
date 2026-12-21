@@ -3,9 +3,11 @@
 Antibody counts carry a background from unbound antibody in the droplet, at a level that
 differs by antibody, and a per-cell technical part (how well the droplet captured
 anything). DSB (Mulè, Martins & Tsang 2022, Nat Commun 13:2099,
-doi:10.1038/s41467-022-29356-8; R package ``dsb``, MIT licence) removes both. It is
-implemented here from the paper and the package source (dsb 2.0.1,
-``DSBNormalizeProtein`` and ``ModelNegativeADTnorm``):
+doi:10.1038/s41467-022-29356-8; R package ``dsb``, CRAN licence "CC0 | file LICENSE")
+removes both. It is implemented here from the paper and the package (dsb 2.0.1,
+``DSBNormalizeProtein`` and ``ModelNegativeADTnorm``); the 2-component mixture it takes
+from mclust (GPL) was written from the mclust papers and help pages and black-box runs
+of R (``qclass2``, ``_em2``, ``lower_means``):
 
 - **Step I, ambient correction**: each protein's counts in empty droplets, ``log(x + 10)``
   (pseudocount 10), give its background mean and SD; a cell's value is
@@ -42,12 +44,19 @@ Validation against R dsb 2.0.1 (limma 3.68.5, mclust 6.1.3; rocker/r2u 24.04,
 filtered feature-barcode h5 from
 cf.10xgenomics.com/samples/cell-exp/3.0.0/pbmc_10k_protein_v3/), same cells and the
 vignette's window on both sides: the binned background gave the same 69,162 droplets and
-background mean / SD to 1e-12; ``DSBNormalizeProtein`` with the 3 isotypes and without
-isotypes was matched to 1e-12 in every value (per-cell mixture means to 7e-13), Pearson
-1.0 per protein. Against ``ModelNegativeADTnorm`` Pearson per protein >= 0.9999991
-(largest difference 0.06): with more than 2,000 cells mclust starts each protein's fit
-from a random subset of 2,000 (``mclust.options("subset")``), scView from all cells, so
-the two differ where EM settles.
+background mean / SD to 1e-12. Against
+``ModelNegativeADTnorm`` Pearson per protein >= 0.9999991 (largest difference 0.06): with
+more than 2,000 cells mclust starts each protein's fit from a random subset of 2,000
+(``mclust.options("subset")``), scView from all cells, so the two differ where EM settles.
+The mixture fit was rewritten in v1.06 (clean room, 2026-12-21). Against ``Mclust(x, G =
+2)$parameters$mean[1]`` (mclust 6.1.4) on the 7,865 cells x 17 log1p antibody counts of
+pbmc_10k_protein_v3: the same one cell failed, 4,849 cells equal to 1e-9, the rest within
+1.3e-3 (99.9% within 4.2e-4); per protein over all cells within 6e-4. On 400 random
+vectors: the same start classes, model, BIC and failures in all, means equal in 329 and
+within 5e-3 in the rest (``_em2`` says why). ``DSBNormalizeProtein`` (quantile.clipping =
+FALSE) against ``compute`` on that dataset: with the 3 isotypes every value within 8.5e-4
+(median 2e-6; values run from -17 to 37), without isotypes within 2.1e-3, Pearson 1.0 per
+protein (the earlier mixture code matched to 1e-12).
 """
 
 from __future__ import annotations
@@ -85,9 +94,13 @@ NNZ_CHUNK = 8_000_000
 BC_CHUNK = 1_000_000
 MEX_ROWS = 1_000_000
 
-EM_TOL = 1e-5  # mclust emControl()$tol[1]
+# The mixture fits stop when the log-likelihood changes by less than EM_TOL x (1 + |loglik|)
+# (?emControl: tol 1e-5; the form of the test was matched to mclust 6.1 by black-box runs);
+# a variance at or below EM_EPS (?emControl: eps, the machine epsilon) is a failed fit.
+# mclust sets no iteration cap; EM_MAX_ITER only guards against a fit that never settles.
+EM_TOL = 1e-5
 EM_MAX_ITER = 5000
-EM_EPS = 2.220446049250313e-16  # .Machine$double.eps: smaller variance is a failed fit
+EM_EPS = 2.220446049250313e-16
 DSB_BLOCK_VALUES = 2_000_000  # values per block in the mixture fits
 
 MODES = ("auto", "empty_droplets", "model_negative")
@@ -371,120 +384,133 @@ def window_stats(bg, rna_window, prot_window):
 
 
 def qclass2(x):
-    """mclust's ``qclass(x, 2)``: the two-class split at the quantiles its univariate
-    mixture starts from (1 = lower, 2 = upper); None for a constant row."""
-    x = np.asarray(x, dtype=np.float64)
-    if x.size < 2 or x.max() == x.min():
+    """The two start classes of mclust's univariate fit (1 = lower, 2 = upper; None for a
+    constant row): ``?mclustBIC`` says univariate EM starts from quantiles.
+
+    Matched to ``mclust:::qclass(x, 2)`` by black-box runs (2,931 random vectors, all
+    equal): breaks are the distinct type-7 quantiles of ``x`` at m equally spaced
+    probabilities, m = 3, 4, ... until there are three; class 1 is [b0, b1), class 2
+    [b1, b2]. With distinct values that is a split below / from the median; ties at the
+    median push the split to the next distinct quantile."""
+    x = np.asarray(x, dtype=np.float64).ravel()
+    s = np.sort(x)
+    if x.size < 2 or s[0] == s[-1]:
         return None
-    eps = np.std(x, ddof=1) * math.sqrt(EM_EPS)
-    q = np.array([np.nan])
-    n = 2
-    while q.size < 3:
-        n += 1
-        q = np.unique(np.quantile(x, np.linspace(0.0, 1.0, n)))
-    if q.size > 3:
-        drop = np.argsort(np.diff(q), kind="stable")[:q.size - 3]
-        q = np.delete(q, drop)
-    q[0] = x.min() - eps
-    q[-1] = x.max() + eps
-    cl = np.zeros(x.size, dtype=np.int64)
-    for i in range(2):
-        cl[(x >= q[i]) & (x < q[i + 1])] = i + 1
-    return cl
+    n = s.size
+    m = 3
+    while True:
+        h = (n - 1) * (np.arange(m) / (m - 1))
+        lo = np.floor(h).astype(np.int64)
+        frac = h - lo
+        hi = np.minimum(lo + 1, n - 1)
+        q = np.where(frac > 0, s[lo] + frac * (s[hi] - s[lo]), s[lo])
+        breaks = np.unique(q)
+        if breaks.size >= 3:
+            break
+        m += 1
+    return np.where(x < breaks[1], 1, 2)
 
 
 def _em2(X, z1, equal):
-    """mclust ``me`` for 2 univariate components on each row of ``X`` from the start
-    responsibilities ``z1`` of component 1: model "E" (``equal`` variance) or "V".
-    Returns (component means (rows x 2), log-likelihood, fit ok)."""
-    m, n = X.shape
-    mu = np.full((m, 2), np.nan)
-    ll = np.full(m, np.nan)
-    ok = np.zeros(m, dtype=bool)
-    active = np.arange(m)
-    Xa, za = X, z1.copy()
-    hold = np.full(m, np.inf)
-    log2pi = math.log(2 * math.pi)
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        for _ in range(EM_MAX_ITER):
-            z2 = 1.0 - za
-            n1 = za.sum(axis=1)
-            n2 = n - n1
-            m1 = (za * Xa).sum(axis=1) / n1
-            m2 = (z2 * Xa).sum(axis=1) / n2
-            d1 = Xa - m1[:, None]
-            d2 = Xa - m2[:, None]
-            s1 = (za * d1 * d1).sum(axis=1)
-            s2 = (z2 * d2 * d2).sum(axis=1)
-            if equal:
-                v1 = v2 = (s1 + s2) / n
-            else:
-                v1, v2 = s1 / n1, s2 / n2
-            bad = ~(v1 > EM_EPS) | ~(v2 > EM_EPS) | ~np.isfinite(m1) | ~np.isfinite(m2)
-            l1 = np.log(n1 / n)[:, None] - 0.5 * (log2pi + np.log(v1))[:, None] - d1 * d1 / (2 * v1)[:, None]
-            l2 = np.log(n2 / n)[:, None] - 0.5 * (log2pi + np.log(v2))[:, None] - d2 * d2 / (2 * v2)[:, None]
-            lse = np.logaddexp(l1, l2)
-            hood = lse.sum(axis=1)
-            za = np.exp(l1 - lse)
-            err = np.abs(hood - hold) / (1.0 + np.abs(hood))
-            hold = hood
-            done = bad | ~np.isfinite(hood) | (err <= EM_TOL)
-            # Mclust then takes one more M-step from the last E-step when the mixing
-            # proportions still move (summary.mclustBIC: sum of squares > sqrt(eps)).
-            q1 = za.sum(axis=1)
-            again = 2 * ((n1 - q1) / n) ** 2 > math.sqrt(EM_EPS)
-            f1 = np.where(again, (za * Xa).sum(axis=1) / q1, m1)
-            f2 = np.where(again, ((1.0 - za) * Xa).sum(axis=1) / (n - q1), m2)
-            rows = active[done]
-            mu[rows, 0], mu[rows, 1] = f1[done], f2[done]
-            ll[rows] = hood[done]
-            ok[rows] = ~(bad[done] | ~np.isfinite(hood[done]))
-            if done.all():
-                return mu, ll, ok
-            keep = ~done
-            active, Xa, za, hold = active[keep], Xa[keep], za[keep], hold[keep]
-        mu[active, 0], mu[active, 1] = m1[keep], m2[keep]  # not converged: the last estimate
-        ll[active] = hood[keep]
-        ok[active] = True
-    return mu, ll, ok
+    """EM for a two-component univariate Gaussian mixture, fitted to each row of ``X``
+    (rows x values) from the responsibilities ``z1`` of component 1 (rows x values;
+    component 2 gets 1 - z1). ``equal``: one variance for both components (mclust model
+    "E"), else one each ("V"). Returns (component means, rows x 2; log-likelihood per row;
+    whether the fit worked per row).
+
+    The mixture is equation (1) of Scrucca et al. (2016, R Journal 8:289) with G = 2 and
+    its two one-dimensional models, fitted by EM (Dempster, Laird & Rubin 1977): each
+    round is the M-step (weighted proportions, means, variances) then the E-step (new
+    responsibilities and the log-likelihood). A row stops when its log-likelihood moves by less than EM_TOL x
+    (1 + |loglik|); it fails when a variance is at or below EM_EPS or not finite (mclust's
+    fits failed on the same 36 of 400 random vectors). Like mclust's ``me`` the fit starts
+    with an M-step. The means returned are those of one more M-step on the final
+    responsibilities, so they fit the final E-step: of 400 black-box vectors this matched
+    ``Mclust(x, G = 2)$parameters$mean`` exactly in 329 and the other 71 by 5e-3 at most
+    (median 4e-16); in those 71 R kept the means of the last round (research notes)."""
+    X = np.asarray(X, dtype=np.float64)
+    z = np.stack([np.asarray(z1, dtype=np.float64), 1.0 - np.asarray(z1, dtype=np.float64)])
+    rows, n = X.shape
+    loglik = np.full(rows, np.nan)
+    ok = np.ones(rows, dtype=bool)
+    running = np.ones(rows, dtype=bool)
+    half_log_2pi = 0.5 * math.log(2.0 * math.pi)
+
+    def m_step(z, x):
+        nk = z.sum(axis=2)  # 2 x rows
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mu = (z * x[None]).sum(axis=2) / nk
+            ss = (z * (x[None] - mu[:, :, None]) ** 2).sum(axis=2)
+            var = np.broadcast_to(ss.sum(axis=0) / n, ss.shape) if equal else ss / nk
+        return nk / n, mu, var
+
+    for _ in range(EM_MAX_ITER):
+        idx = np.flatnonzero(running)
+        if idx.size == 0:
+            break
+        x, zz = X[idx], z[:, idx]
+        pro, mu, var = m_step(zz, x)
+        bad = ~np.all(np.isfinite(var) & (var > EM_EPS) & (pro > 0), axis=0)
+        ok[idx[bad]] = False
+        running[idx[bad]] = False
+        good = ~bad
+        idx, x, pro, mu, var = idx[good], x[good], pro[:, good], mu[:, good], var[:, good]
+        if idx.size == 0:
+            break
+        logd = (np.log(pro)[:, :, None] - 0.5 * np.log(var)[:, :, None] - half_log_2pi
+                - 0.5 * (x[None] - mu[:, :, None]) ** 2 / var[:, :, None])
+        top = logd.max(axis=0)
+        lse = top + np.log(np.exp(logd - top[None]).sum(axis=0))
+        z[:, idx] = np.exp(logd - lse[None])
+        new = lse.sum(axis=1)
+        old = loglik[idx]
+        loglik[idx] = new
+        with np.errstate(invalid="ignore"):
+            settled = np.abs(new - old) < EM_TOL * (1.0 + np.abs(new))
+        running[idx[settled]] = False
+    _, mu, _ = m_step(z, X)
+    return mu.T, loglik, ok
 
 
 def lower_means(X):
     """Each row's mean of mixture component 1 (the lower start class), as
-    ``Mclust(x, G = 2)$parameters$mean[1]``: "E" and "V" fitted, the larger BIC kept.
-    Returns (means, fit ok); a row whose fits both fail gets its lower-half mean."""
+    ``Mclust(x, G = 2)$parameters$mean[1]`` gives it: models "E" and "V" are fitted from
+    ``qclass2`` and the one with the larger BIC kept (2 loglik - p log n, p = 4 for "E",
+    5 for "V"; this form gave R's BIC on all 400 black-box vectors; a tie keeps "E"). Returns (means, fit ok); a row whose fits
+    both fail (or a constant row) gets the mean of its lower start class (its value when
+    constant). Rows are fitted in blocks of about DSB_BLOCK_VALUES values."""
     X = np.asarray(X, dtype=np.float64)
-    m, n = X.shape
-    out = np.full(m, np.nan)
-    fitted = np.zeros(m, dtype=bool)
-    if m == 0:
-        return out, fitted
-    step = max(1, DSB_BLOCK_VALUES // max(n, 1))
-    for r0 in range(0, m, step):
-        B = X[r0:r0 + step]
-        med = np.median(B, axis=1)
-        lo, hi = B.min(axis=1), B.max(axis=1)
-        z1 = (B < med[:, None]).astype(np.float64)
-        odd = np.flatnonzero((med == lo) | (med == hi))
-        usable = np.ones(B.shape[0], dtype=bool)
-        for i in odd:
-            cl = qclass2(B[i])
-            if cl is None:
-                usable[i] = False
+    rows, n = X.shape
+    means = np.empty(rows)
+    fitted = np.zeros(rows, dtype=bool)
+    if rows == 0:
+        return means, fitted
+    step = max(1, DSB_BLOCK_VALUES // max(1, n))
+    for a in range(0, rows, step):
+        block = X[a:a + step]
+        z1 = np.empty(block.shape)
+        start = np.zeros(block.shape[0], dtype=bool)
+        for i, row in enumerate(block):
+            c = qclass2(row)
+            if c is None:
+                z1[i] = 1.0
+                means[a + i] = row.mean()
             else:
-                z1[i] = (cl == 1).astype(np.float64)
-        muE, llE, okE = _em2(B, z1, True)
-        muV, llV, okV = _em2(B, z1, False)
-        bicE = 2 * llE - 4 * math.log(n)
-        bicV = 2 * llV - 5 * math.log(n)
-        useV = okV & (~okE | (bicV > bicE))
-        res = np.where(useV, muV[:, 0], muE[:, 0])
-        good = (okE | okV) & usable
-        with np.errstate(invalid="ignore"):
-            fallback = np.where(z1.sum(axis=1) > 0, (z1 * B).sum(axis=1) / np.maximum(z1.sum(axis=1), 1), B.mean(axis=1))
-        out[r0:r0 + step] = np.where(good, res, fallback)
-        fitted[r0:r0 + step] = good
-    return out, fitted
+                z1[i] = (c == 1)
+                start[i] = True
+                means[a + i] = row[c == 1].mean()
+        sel = np.flatnonzero(start)
+        if sel.size == 0:
+            continue
+        best = np.full(sel.size, -np.inf)
+        for equal, n_par in ((True, 4), (False, 5)):
+            mu, ll, ok = _em2(block[sel], z1[sel], equal)
+            bic = np.where(ok, 2.0 * ll - n_par * math.log(n), -np.inf)
+            better = ok & (bic > best)
+            best = np.where(better, bic, best)
+            means[a + sel[better]] = mu[better, 0]
+            fitted[a + sel[better]] = True
+    return means, fitted
 
 
 def step1_empty(counts, mean, sd):

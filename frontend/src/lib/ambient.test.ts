@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { AmbientResponse } from "@/api/ambient";
-import { correctionText, flagIndex, flagTitle, isCorrectionSamples, pct, rhoText } from "./ambient";
+import type { AmbientSample } from "@/api/ambient";
+import { correctionText, flagIndex, flagTitle, isCorrectionSamples, pct, rhoStatusText, rhoText } from "./ambient";
 import { paramText } from "./provenanceParams";
 
 describe("ambient RNA words", () => {
@@ -10,6 +11,13 @@ describe("ambient RNA words", () => {
     expect(pct(null)).toBe("—");
     expect(rhoText({ rho: 0.191, rho_low: 0.138, rho_high: 0.253 })).toBe("19.1% (13.8-25.3%)");
     expect(rhoText({ rho: 0.05, rho_low: null, rho_high: null })).toBe("5.0%");
+  });
+
+  it("says why there is no rho, including an implausible estimate", () => {
+    const none = (rho_status: string) => ({ rho: null, rho_low: null, rho_high: null, rho_status }) as unknown as AmbientSample;
+    expect(rhoStatusText(none("implausible"))).toBe("Estimate over 50%: likely failed, set rho by hand");
+    expect(rhoStatusText(none("no_markers"))).toBe("No marker genes to estimate from");
+    expect(rhoStatusText(none("something_new"))).toBe("No estimate");
   });
 
   it("indexes the flags by group and gene, and explains each", () => {

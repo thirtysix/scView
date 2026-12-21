@@ -6,6 +6,42 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-21
+
+### Changed
+- Licence: a December 2026 audit found that some statistical code in scView followed the source of GPL-licensed R
+  packages (limma, edgeR, SoupX, cluster, DropletUtils, mclust, R's stats), which an MIT project cannot carry.
+  That code was written again by people who had not seen the R source or scView's earlier versions, from the
+  published methods, the packages' help pages and black-box runs of R: the empirical Bayes variance prior and
+  moderated t/F tests (composition, voom, Milo, miloDE), the edgeR QL prior for unequal residual df, TMM
+  normalisation, voom weights, R's lowess, the SoupX contamination estimate and subtraction, the dsb mixture fit,
+  R-style density for ATAC background weights, clara (HTODemux), hashedDrops and the barcode-rank knee. A separate
+  review compared the new code with the old and with upstream. Results are unchanged: on a 355,000-cell time course
+  and on Kang PBMC, composition, voom, voomByGroup, edgeR QL and DE trend p values moved by at most 7e-9 in log10
+  and no call changed.
+- DSB values can differ from R dsb's by up to about 2e-3 (Pearson 1.0 per protein): the mixture fit's last step
+  could not be matched exactly from R's outputs.
+- voom's trend uses the same lowess as R, so its weights match limma's to about 1e-13.
+- The robust prior in edgeR quasi-likelihood tests (Milo) follows limma 4.0.1 / edgeR 5.0.0: outlier neighbourhoods
+  get a smaller prior df of their own, so their p values are a little larger (up to about 3x on Kang, unpaired;
+  significant neighbourhoods unchanged). Pseudobulk edgeR QL does not use the robust prior and is unchanged.
+- `NOTICE` credits every permissively licensed project whose code or exact method scView follows (Seurat, Signac,
+  chromVAR, pertpy, miloDE, Scanorama, BBKNN, scanpy, decoupler, infercnvpy, scVelo, CellCharter, squidpy,
+  KernSmooth, MOODS, GSVA, matplotlib, ColorBrewer, dsb, colour palettes) and describes the third-party software in
+  the images. `LICENSE` and `NOTICE` ship in every image under `/usr/share/doc/scview/`.
+- dsb's licence is given correctly as CC0.
+
+### Fixed
+- Milo: the robust prior no longer turns every p value into NaN when most neighbourhoods hold one condition (on Kang
+  with an unintegrated graph, all 871 were NaN; scView now matches edgeR's `glmQLFit(robust = TRUE)`).
+- TMM picks edgeR's reference sample when most samples' upper quartiles are zero (sparse pseudobulks), instead of
+  factors up to 19% off.
+- Barcode ranks: the knee is searched only up to the first elbow, and barcodes tied at the top count as one point,
+  as DropletUtils does.
+- hashedDrops refuses with a plain message when fewer than two tags have ambient counts, instead of calling every
+  cell Negative.
+- The ambient RNA panel says what an estimate over 50% means instead of "No estimate".
+
 ## [1.5.0] - 2026-12-21
 
 ### Added

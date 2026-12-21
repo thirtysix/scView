@@ -35,6 +35,10 @@ SMALL_N = 50
 # edgeR's TMM trims: 30% of log ratios (M) and 5% of mean abundances (A) each side.
 TMM_LOGRATIO_TRIM = 0.3
 TMM_SUM_TRIM = 0.05
+# A pair whose log ratios are all smaller than this is taken as equal (factor 1).
+TMM_ZERO_M = 1e-6
+# A median upper quartile below this counts as zero (the reference is then chosen by sqrt counts).
+TMM_ZERO_UQ = 1e-20
 
 
 class VoomError(ValueError):
@@ -51,54 +55,91 @@ def _quantile_factors(counts: np.ndarray, lib_size: np.ndarray, p: float) -> np.
     return np.quantile(counts / lib_size[:, None], p, axis=1)
 
 
+def _middle(values: np.ndarray, trim: float) -> np.ndarray:
+    """Which values survive cutting ``trim`` of them off each tail, by rank: with n
+    values, ranks floor(n trim) + 1 to n - floor(n trim) stay, tied values sharing
+    their average rank (so a tie at the cut stays or goes as a block)."""
+    from scipy.stats import rankdata
+
+    n = len(values)
+    cut = np.floor(n * trim)
+    r = rankdata(values)
+    return (r >= cut + 1) & (r <= n - cut)
+
+
 def _tmm_one(obs: np.ndarray, ref: np.ndarray, n_obs: float, n_ref: float) -> float:
     """TMM factor of one sample against the reference: the precision-weighted mean
-    of the log ratios left after trimming extreme ratios and abundances."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        log_r = np.log2((obs / n_obs) / (ref / n_ref))
-        abs_e = (np.log2(obs / n_obs) + np.log2(ref / n_ref)) / 2
-        v = (n_obs - obs) / n_obs / obs + (n_ref - ref) / n_ref / ref
-    fin = np.isfinite(log_r) & np.isfinite(abs_e)
-    log_r, abs_e, v = log_r[fin], abs_e[fin], v[fin]
-    if len(log_r) == 0 or np.max(np.abs(log_r)) < 1e-6:
+    of the log ratios left after trimming extreme ratios and abundances.
+
+    Robinson & Oshlack (2010), Genome Biology 11:R25, Methods: over the genes
+    counted in both samples, M = log2 of the ratio of the two proportions
+    (count / library size) and A = the mean of their log2s; 30% of the M values
+    and 5% of the A values are cut from each tail, and the kept M values are
+    averaged with weights 1/v, v = (N - Y) / (N Y) summed over the two samples
+    (the delta-method variance of a log binomial proportion). The factor is 2 to
+    that mean.
+
+    Matched to edgeR by black-box runs: a pair whose log ratios all lie within
+    1e-6 of zero, or that shares no counted gene, gets exactly 1."""
+    obs = np.asarray(obs, dtype=np.float64)
+    ref = np.asarray(ref, dtype=np.float64)
+    both = (obs > 0) & (ref > 0)
+    y1, y2 = obs[both], ref[both]
+    p1, p2 = y1 / n_obs, y2 / n_ref
+    # M as the log of the ratio, not the difference of logs: the two differ in the
+    # last bit, which decides ties at the trim (black-box, edgeR 5.0.0 and the
+    # 4.x fixtures); A likewise as the mean of the two logs.
+    m = np.log2(p1 / p2)
+    if not both.any() or np.max(np.abs(m)) < TMM_ZERO_M:
         return 1.0
-    n = len(log_r)
-    lo_l = np.floor(n * TMM_LOGRATIO_TRIM) + 1
-    hi_l = n + 1 - lo_l
-    lo_s = np.floor(n * TMM_SUM_TRIM) + 1
-    hi_s = n + 1 - lo_s
-    rl, ra = stats.rankdata(log_r), stats.rankdata(abs_e)
-    keep = (rl >= lo_l) & (rl <= hi_l) & (ra >= lo_s) & (ra <= hi_s)
-    if not keep.any():
-        return 1.0
-    f = float(np.sum(log_r[keep] / v[keep]) / np.sum(1 / v[keep]))
-    return float(2**f) if np.isfinite(f) else 1.0
+    a = 0.5 * (np.log2(p1) + np.log2(p2))
+    v = (n_obs - y1) / (n_obs * y1) + (n_ref - y2) / (n_ref * y2)
+    keep = _middle(m, TMM_LOGRATIO_TRIM) & _middle(a, TMM_SUM_TRIM)
+    w = 1.0 / v[keep]
+    return float(2.0 ** (np.sum(w * m[keep]) / np.sum(w)))
+
+
+def _tmm_reference(counts: np.ndarray, lib: np.ndarray) -> int:
+    """TMM's reference sample (``counts`` samples x genes, genes never counted left out): the one
+    whose upper-quartile proportion is nearest the mean of them all, as the edgeR help page says;
+    but when the median upper quartile is below 1e-20 (most samples sparse), the one with the
+    largest sum of sqrt(counts), the rule the help page gives for TMMwsp (black-box, edgeR 5.0.0:
+    a median of 4.97e-21 switches, 4.97e-20 does not). The first sample wins a tie."""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        uq = _quantile_factors(counts, lib, 0.75)
+    if not np.all(np.isfinite(uq)):
+        raise VoomError("A sample has a library size of zero: it has no counts to normalise.")
+    if np.median(uq) < TMM_ZERO_UQ:
+        return int(np.argmax(np.sqrt(counts).sum(axis=1)))
+    return int(np.argmin(np.abs(uq - uq.mean())))
 
 
 def norm_factors(counts: np.ndarray, method: str = "TMM", lib_size: np.ndarray | None = None) -> np.ndarray:
     """Per-sample normalisation factors (geometric mean 1), as edgeR's
     calcNormFactors: ``TMM`` (against the sample whose upper quartile is closest
     to the mean), ``upperquartile`` or ``none``. The effective library size is
-    ``lib_size * factors``."""
-    x = np.asarray(counts, dtype=np.float64)
-    n = x.shape[0]
+    ``lib_size * factors``.
+
+    Genes with no count in any sample are left out first (they would change
+    neither method). ``upperquartile`` is Bullard et al. (2010): each sample's 75th
+    percentile of count / library size. For ``TMM`` the reference sample is the
+    one whose upper-quartile proportion lies closest to the mean of them all, or
+    the deepest by sum of sqrt(counts) when most samples are sparse
+    (``_tmm_reference``)."""
+    C = np.asarray(counts, dtype=np.float64)
+    n = C.shape[0]
     if method == "none":
         return np.ones(n)
-    lib = x.sum(axis=1) if lib_size is None else np.asarray(lib_size, dtype=np.float64)
-    x = x[:, (x > 0).any(axis=0)]  # genes with a count somewhere
+    if method not in ("TMM", "upperquartile"):
+        raise VoomError(f"Unknown normalisation method {method!r}.")
+    lib = C.sum(axis=1) if lib_size is None else np.asarray(lib_size, dtype=np.float64)
+    C = C[:, C.sum(axis=0) > 0]
     if method == "upperquartile":
-        f = _quantile_factors(x, lib, 0.75)
-    elif method == "TMM":
-        f75 = _quantile_factors(x, lib, 0.75)
-        if np.median(f75) < 1e-20:
-            ref = int(np.argmax(np.sqrt(x).sum(axis=1)))
-        else:
-            ref = int(np.argmin(np.abs(f75 - f75.mean())))
-        f = np.array([_tmm_one(x[i], x[ref], lib[i], lib[ref]) for i in range(n)])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            f = _quantile_factors(C, lib, 0.75)
     else:
-        raise VoomError(f"Unknown normalisation '{method}' (TMM, upperquartile or none).")
-    if not np.all(np.isfinite(f) & (f > 0)):
-        raise VoomError("A sample's normalisation factor is zero; it has too few counts.")
+        r = _tmm_reference(C, lib)
+        f = np.array([_tmm_one(C[k], C[r], lib[k], lib[r]) for k in range(n)])
     return f / np.exp(np.mean(np.log(f)))
 
 
@@ -178,35 +219,22 @@ class EBayes:
 
 
 def ebayes(fit: LmFit, coef: int, robust: bool = False) -> EBayes:
-    """Moderated t-test of one coefficient: each gene's residual variance is
-    squeezed toward a prior fitted to them all (limma eBayes, ``robust`` as its
-    argument), and the t-test takes the prior's degrees of freedom too."""
-    from scview.core.composition import fit_f_dist, fit_f_dist_robust
+    """Moderated t-test of coefficient ``coef`` (Smyth 2004): each gene's residual variance is
+    replaced by its posterior given a scaled inverse chi-square prior fitted to all genes
+    (core/composition.py ``squeeze``; ``robust`` as limma eBayes' argument, Phipson et al. 2016),
+    and the t statistic is referred to a t distribution on the residual df plus the prior df, at
+    most the residual df of all genes together (eBayes' ``df.total``, per its help page)."""
+    from scview.core.composition import squeeze
 
     df = fit.df_residual
     if df < 1:
-        raise VoomError("No residual degrees of freedom: too few samples for the design.")
-    s2 = fit.s2
-    G = len(s2)
-    if G < 3:
-        s0, prior = float("nan"), np.zeros(G)
-    elif robust:
-        s0, prior = fit_f_dist_robust(s2, df)
-    else:
-        s0, d = fit_f_dist(s2, df)
-        prior = np.full(G, d)
-    if not np.isfinite(s0):
-        s_post, prior = s2.copy(), np.zeros(G)
-    else:
-        with np.errstate(invalid="ignore"):
-            s_post = np.where(np.isfinite(prior), (df * s2 + prior * s0) / (df + prior), s0)
-    df_total = np.minimum(df + prior, df * G)  # limma caps at the pooled residual df
+        raise VoomError("No residual degrees of freedom: the moderated t-test needs replicates.")
+    s0, common, each, post = squeeze(fit.s2, df, robust)
+    df_total = np.minimum(df + each, df * len(fit.s2))
     b = fit.coef[coef]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = b / (fit.stdev_unscaled[coef] * np.sqrt(s_post))
-    p = 2 * stats.t.sf(np.abs(t), df_total)
-    return EBayes(logfc=b, t=t, p=p, s2_post=s_post, s2_prior=float(s0),
-                  df_prior=float(np.max(prior)) if G else 0.0, df_total=df_total)
+    t = b / (fit.stdev_unscaled[coef] * np.sqrt(post))
+    p = 2.0 * stats.t.sf(np.abs(t), df_total)
+    return EBayes(logfc=b, t=t, p=p, s2_post=post, s2_prior=s0, df_prior=common, df_total=df_total)
 
 
 # ---------------------------------------------------------------------------
@@ -237,12 +265,12 @@ def choose_span(n_genes: int) -> float:
 
 
 def _lowess_trend(sx: np.ndarray, sy: np.ndarray, span: float) -> Trend:
-    from statsmodels.nonparametric.smoothers_lowess import lowess
+    from scview.core.edger_ql import r_lowess
 
-    # R's lowess: 3 robustness iterations, interpolation within 1% of the range.
-    delta = 0.01 * float(np.ptp(sx))
-    fitted = lowess(sy, sx, frac=span, it=3, delta=delta, return_sorted=True)
-    x, y = fitted[:, 0], fitted[:, 1]
+    # R's lowess as voom calls it: 3 robustness iterations, delta 1% of the range.
+    order = np.argsort(sx, kind="stable")
+    x = np.asarray(sx, dtype=np.float64)[order]
+    y = r_lowess(sx, sy, span, 3)[order]
     ux, inv = np.unique(x, return_inverse=True)  # ties: their mean, as approxfun
     uy = np.bincount(inv, weights=y) / np.bincount(inv)
     return Trend(x=ux, y=uy)
@@ -262,20 +290,33 @@ class VoomFit:
 
 def _voom_one(counts: np.ndarray, design: np.ndarray, lib: np.ndarray, span: float | None
               ) -> tuple[np.ndarray, np.ndarray, Trend | None, np.ndarray]:
-    """voom on one set of samples: (E, weights, trend, residual variances)."""
+    """voom on one set of samples: (E, weights, trend, residual variances).
+
+    Law et al. (2014), Genome Biology 15:R29, Methods: E is log2 CPM with 0.5
+    added to each count and 1 to each library size; an ordinary least-squares fit
+    of every gene on ``design`` gives its residual SD s; the trend is a lowess
+    curve of sqrt(s) against the gene's mean log2 count (mean E plus the mean of
+    log2(library size + 1), less log2(1e6)); each observation's fitted value,
+    turned back into a log2 count the same way, is read off the trend, and the
+    weight is that value to the power -4 (one over the predicted variance).
+    Genes with no count in any sample stay out of the trend fit (black-box,
+    limma 4.0.1); dependent design columns are dropped first, which leaves the
+    fitted values unchanged."""
     E = log_cpm(counts, lib)
-    fit = lm_fit_weighted(E, design)
-    if fit.df_residual < 1:  # no replication: limma sets every weight to 1
-        return E, np.ones_like(E), None, np.full(E.shape[1], np.nan)
-    sx = fit.amean + np.mean(np.log2(lib + 1)) - np.log2(1e6)
-    sy = np.sqrt(np.sqrt(fit.s2))
-    expressed = counts.sum(axis=0) > 0
-    span = choose_span(counts.shape[1]) if span is None else span
-    trend = _lowess_trend(sx[expressed], sy[expressed], span)
-    fitted_cpm = 2.0 ** (design @ fit.coef)
-    fitted_logcount = np.log2(1e-6 * fitted_cpm * (lib[:, None] + 1))
-    w = 1.0 / trend(fitted_logcount) ** 4
-    return E, w, trend, fit.s2
+    X = design[:, full_rank_columns(design)]
+    fit = lm_fit_weighted(E, X)
+    if fit.df_residual < 1:
+        return E, np.ones_like(E), None, fit.s2
+    log_lib = np.log2(lib + 1.0)
+    mean_count = fit.amean + log_lib.mean() - np.log2(1e6)
+    root_sd = np.sqrt(np.sqrt(fit.s2))
+    counted = counts.sum(axis=0) > 0
+    if span is None:
+        span = choose_span(counts.shape[1])
+    trend = _lowess_trend(mean_count[counted], root_sd[counted], span)
+    fitted_count = X @ fit.coef + log_lib[:, None] - np.log2(1e6)
+    weights = 1.0 / trend(fitted_count) ** 4
+    return E, weights, trend, fit.s2
 
 
 def _group_design(design: np.ndarray) -> np.ndarray:

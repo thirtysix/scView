@@ -28,10 +28,14 @@ The steps, in edgeR v4's order:
 Provenance: written from the papers (Chen, Chen, Lun, Baldoni & Smyth, NAR 2025 gkaf018; Lund
 et al 2012; Chen, Lun & Smyth 2016; Robinson & Oshlack 2010; McCarthy et al 2012; Smyth 2004;
 Phipson et al 2016; Cleveland 1979/1981 for lowess), the Bioconductor help pages (argument
-documentation) and black-box comparison with R edgeR 4.6.3 / limma 3.64.3: their outputs, and
-the arguments and results of their internal calls, observed by instrumenting the call site,
-never their source. No edgeR, limma, pyedger or inmoose code was read or copied. Each rule found
-that way is marked "black-box" below. Agreement with R and the parts that differ: see
+documentation) and black-box comparison with R edgeR 4.6.3 / limma 3.64.3, since v1.06 edgeR 5.0.0 /
+limma 4.0.1 (its robust prior takes each outlier chance from the robust fit): their outputs, and
+the arguments and results of their internal calls, observed by instrumenting the call site.
+A licence audit in December 2026 found that earlier versions of the unequal-df prior
+(``fit_f_dist_unequal_df``, ``fit_f_dist_robust_unequal_df``), ``tmm_factors`` and the lowess
+kernel followed limma/edgeR/R source; those were written again in v1.06 by people who had not
+seen that source or the earlier versions, from the papers, the help pages and black-box runs
+only. Each rule found by black-box runs is marked "black-box" below. Agreement with R and the parts that differ: see
 ``tests/test_edger_ql.py`` and the module's report (median |d log10 p| ~2e-5 on Kang pseudobulk).
 """
 
@@ -41,7 +45,7 @@ import math
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import special
+from scipy import special, stats
 
 # ---------------------------------------------------------------------------
 # Small numerical helpers
@@ -292,21 +296,74 @@ def lowess_delta(x: np.ndarray, npts: int = 200) -> float:
     return float(tail[0] / npts)
 
 
-def r_lowess(x: np.ndarray, y: np.ndarray, f: float, iterations: int = 3) -> np.ndarray:
-    """R's lowess(x, y, f, iter) fitted values in the input order (statsmodels' implementation of
-    the same Cleveland algorithm; delta = 1% of the range as R's default)."""
-    from statsmodels.nonparametric.smoothers_lowess import lowess
+def _clowess_numpy(x: np.ndarray, y: np.ndarray, f: float, nsteps: int, delta: float) -> np.ndarray:
+    """``_clowess_loop`` without numba (same rules, same numbers): numpy over all points at each
+    fitting point, h as the q-th smallest distance."""
+    n = len(x)
+    fit = np.empty(n)
+    if n == 0:
+        return fit
+    q = min(max(int(math.floor(f * n)), 2), n)
+    tiny_sd = 0.001 * (x[-1] - x[0])
+    rw = np.ones(n)
+    for step in range(nsteps + 1):
+        last = -1
+        i = 0
+        while i < n:
+            x0 = x[i]
+            d = np.abs(x - x0)
+            h = np.partition(d, q - 1)[q - 1]
+            if h > 0.0:
+                t = d / h
+                w = np.where(t <= 0.001, 1.0, np.where(t > 0.999, 0.0, (1.0 - np.minimum(t, 1.0) ** 3) ** 3))
+            else:
+                w = (d <= 0.0).astype(np.float64)
+            w *= rw
+            sw = w.sum()
+            if sw > 0.0:
+                mx = (w * x).sum() / sw
+                my = (w * y).sum() / sw
+                sxx = (w * (x - mx) ** 2).sum()
+                if math.sqrt(sxx / sw) > tiny_sd:
+                    fit[i] = my + (w * (x - mx) * (y - my)).sum() / sxx * (x0 - mx)
+                else:
+                    fit[i] = my
+            else:
+                fit[i] = y[i]
+            j = int(np.searchsorted(x, x0, side="right"))  # past the points tied with x0
+            fit[i + 1:j] = fit[i]
+            if last >= 0 and i - last > 1:
+                fit[last + 1:i] = fit[last] + (fit[i] - fit[last]) * (x[last + 1:i] - x[last]) / (x0 - x[last])
+            last = j - 1
+            if last >= n - 1:
+                break
+            i = max(last + 1, int(np.searchsorted(x, x[last] + delta, side="right")) - 1)
+        if step == nsteps:
+            break
+        res = np.abs(y - fit)
+        c = 6.0 * np.median(res)
+        if c <= 0.0 or c < 1e-7 * res.mean():
+            break
+        u = res / c
+        rw = np.where(u <= 0.001, 1.0, np.where(u > 0.999, 0.0, (1.0 - np.minimum(u, 1.0) ** 2) ** 2))
+    return fit
 
+
+def r_lowess(x: np.ndarray, y: np.ndarray, f: float, iterations: int = 3) -> np.ndarray:
+    """R's lowess(x, y, f, iter) fitted values in the input order, delta = 1% of the range of x (R's
+    default): Cleveland's (1979) robust locally weighted regression, with the details R's lowess
+    settles matched by black-box runs (see ``_clowess_loop``; numpy ``_clowess_numpy`` without numba).
+    Agrees with R 4.6.1 to ~1e-14; statsmodels' lowess, a different reading of the same paper,
+    differs from R by up to ~1e-5 with delta > 0 and more on tied x."""
     x = np.asarray(x, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
+    order = np.argsort(x, kind="stable")
+    xs, ys = np.ascontiguousarray(x[order]), np.ascontiguousarray(y[order])
+    delta = 0.01 * float(xs[-1] - xs[0]) if len(xs) else 0.0
     k = _kernels().get("clowess")
-    if k is not None:
-        o = np.argsort(x, kind="stable")
-        out = np.empty(len(x))
-        out[o] = k(x[o], y[o], float(f), int(iterations), 0.01 * float(np.ptp(x)))
-        return out
-    fit = lowess(y, x, frac=f, it=iterations, delta=0.01 * float(np.ptp(x)), return_sorted=False)
-    return np.asarray(fit, dtype=np.float64)
+    fit = np.empty(len(x))
+    fit[order] = (k if k is not None else _clowess_numpy)(xs, ys, float(f), int(iterations), delta)
+    return fit
 
 
 # ---------------------------------------------------------------------------
@@ -455,36 +512,11 @@ def _rank_window(v: np.ndarray, lo: float, hi: float) -> np.ndarray:
 def tmm_factors(counts: np.ndarray, lib: np.ndarray) -> np.ndarray:
     """TMM normalisation factors (Robinson & Oshlack 2010; edgeR calcNormFactors defaults: 30% of
     log ratios and 5% of abundances trimmed each side, precision weights, reference = the sample
-    whose upper-quartile count fraction is nearest the mean). Same numbers as
-    ``voom.norm_factors(counts, "TMM", lib)``, vectorised over samples."""
-    x = np.asarray(counts, dtype=np.float64)
-    x = x[:, (x > 0).any(axis=0)]
-    n = x.shape[0]
-    f75 = np.quantile(x / lib[:, None], 0.75, axis=1)
-    if np.median(f75) < 1e-20:
-        ref = int(np.argmax(np.sqrt(x).sum(axis=1)))
-    else:
-        ref = int(np.argmin(np.abs(f75 - f75.mean())))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        fr = x / lib[:, None]
-        lo_ = np.log2(fr)
-        log_r = np.log2(fr / fr[ref])  # this exact form: ties between equal ratios must stay ties
-        abs_e = 0.5 * (lo_ + lo_[ref])
-        v = (lib[:, None] - x) / lib[:, None] / x + ((lib[ref] - x[ref]) / lib[ref] / x[ref])[None, :]
-    fin = np.isfinite(log_r) & np.isfinite(abs_e)
-    f = np.ones(n)
-    for i in range(n):
-        lr, ae, vv = log_r[i, fin[i]], abs_e[i, fin[i]], v[i, fin[i]]
-        m = len(lr)
-        if m == 0 or np.max(np.abs(lr)) < 1e-6:
-            continue
-        lo_l = np.floor(m * 0.3) + 1
-        lo_s = np.floor(m * 0.05) + 1
-        keep = _rank_window(lr, lo_l, m + 1 - lo_l) & _rank_window(ae, lo_s, m + 1 - lo_s)
-        if keep.any():
-            val = float(np.sum(lr[keep] / vv[keep]) / np.sum(1.0 / vv[keep]))
-            f[i] = 2.0**val if np.isfinite(val) else 1.0
-    return f / np.exp(np.mean(np.log(f)))
+    whose upper-quartile count fraction is nearest the mean). One implementation serves both
+    pipelines: this is ``voom.norm_factors(counts, "TMM", lib)``."""
+    from scview.core.voom import norm_factors
+
+    return norm_factors(np.asarray(counts, dtype=np.float64), "TMM", np.asarray(lib, dtype=np.float64))
 
 
 def nb_deviance(y: np.ndarray, mu: np.ndarray, phi) -> np.ndarray:
@@ -669,100 +701,152 @@ def average_ql_dispersion(y, mu, X, psi, ave_log_cpm_, groups=None, iterations: 
 
 
 # ---------------------------------------------------------------------------
-# Empirical Bayes with unequal df (limma's fitFDistUnequalDF1, black-box)
+# Empirical Bayes with unequal df (limma's fitFDistUnequalDF1, written from its help page, Smyth 2004,
+# Phipson et al 2016 and Chen et al 2025; every detail the help page leaves open was settled by running
+# limma 4.0.1 as a black box, with 3.68.5 alongside where they differ, research/v106/limma/notes.md)
 # ---------------------------------------------------------------------------
 
-_U_RANGE = (0.5, 0.9998)  # u = d0 / (d0 + 2)
+# d0 is searched as u = d0 / (d0 + 2) on this interval (d0 from 2 to 9998) by Brent's method with this
+# absolute tolerance; limma's df2 agrees to ~1e-11 with exactly these three numbers (black-box)
+_U_RANGE = (0.5, 0.9998)
 _U_TOL = 2.0**-13
+# values whose df1 is below this are left out of the plain fit (black-box: 0.01 itself is kept)
 _EB_MIN_DF = 0.01
+# x below this share of the median positive x is raised to it before logs are taken (black-box)
+_X_FLOOR = 1e-12
+# the default lowess span: chooseLowessSpan(n, small.n = 500), n counting every value (help page; black-box)
+_SPAN_SMALL_N = 500
+
+
+def _log_scale_base(x: np.ndarray, df1: np.ndarray, keep: np.ndarray, weights: np.ndarray,
+                    covariate: np.ndarray | None, span: float | None) -> np.ndarray:
+    """Per value, the weighted mean (or, with a covariate, the weighted lowess trend) of
+    e = log x - digamma(df1/2) + log(df1/2), whose expectation is log s0^2 - digamma(d0/2) + log(d0/2)
+    (Smyth 2004, section 6.2). The weights are 1/trigamma(df1/2), the inverse of e's chi-square
+    variance, times the prior weights; values not kept weigh 0."""
+    half = np.where(keep, df1, 1.0) / 2.0
+    e = np.where(keep, np.log(x) - special.digamma(half) + np.log(half), 0.0)
+    w = np.where(keep, weights / special.polygamma(1, half), 0.0)
+    if covariate is None:
+        return np.full(len(x), float(np.sum(w * e) / np.sum(w)))
+    cov = np.asarray(covariate, dtype=np.float64)
+    if span is None:
+        span = choose_lowess_span(len(x), small_n=_SPAN_SMALL_N)
+    return weighted_lowess(cov, e, w, span, lowess_delta(cov))
+
+
+def _unequal_fit(x: np.ndarray, df1: np.ndarray, keep: np.ndarray, weights: np.ndarray,
+                 covariate: np.ndarray | None, span: float | None) -> tuple[np.ndarray, float]:
+    """(scale per value, df2) of x ~ scale F(df1, df2) over the kept values: the log scale is the
+    weighted moment baseline plus digamma(d0/2) - log(d0/2), and d0 maximises the prior-weighted
+    log-likelihood of the kept values given that scale (a profile likelihood)."""
+    if keep.sum() < 2:
+        return np.full(len(x), np.nan), float("nan")
+    pos = x[keep & (x > 0)]
+    xr = np.maximum(x, _X_FLOOR * (float(np.median(pos)) if len(pos) else 1.0))
+    base = _log_scale_base(xr, df1, keep, weights, covariate, span)
+    xk, dk, wk, bk = xr[keep], df1[keep], weights[keep], base[keep]
+
+    def log_scale(d0: float, b: np.ndarray) -> np.ndarray:
+        return b + special.digamma(d0 / 2.0) - math.log(d0 / 2.0)
+
+    def minus_loglik(u: float) -> float:
+        d0 = 2.0 * u / (1.0 - u)
+        ls = log_scale(d0, bk)
+        return -float(np.sum(wk * (_f_logpdf(xk / np.exp(ls), dk, d0) - ls)))
+
+    u = brent_min(minus_loglik, _U_RANGE[0], _U_RANGE[1], _U_TOL)
+    d0 = 2.0 * u / (1.0 - u)
+    return np.exp(log_scale(d0, base)), d0
 
 
 def fit_f_dist_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.ndarray | None = None,
                           span: float | None = None, prior_weights: np.ndarray | None = None,
                           ) -> tuple[np.ndarray, float]:
-    """(scale per gene, df2) of x_g ~ scale_g F(df1_g, df2): log-scale weighted moments for the
-    scale (weights 1/trigamma(df1/2), a weighted lowess trend in the covariate) and profile
-    maximum likelihood for df2. ``prior_weights`` multiply both: the trend weights and each gene's
-    log-likelihood term (black-box, limma's ``prior.weights``, to ~1e-11)."""
+    """(scale per value, df2) of x_g ~ scale_g F(df1_g, df2) when each value has its own df1, as
+    limma's fitFDistUnequalDF1 (robust=FALSE) does it per its help page: weighted moments on the log
+    scale for the scale, values with fewer df counting less (weights 1/trigamma(df1/2)), a weighted
+    lowess trend when there is a covariate, and profile maximum likelihood for df2. ``prior_weights``
+    multiply both the moment weights and each value's log-likelihood term. Values with df1 below
+    ``_EB_MIN_DF`` are left out of the fit but still get a scale. Fewer than two values: NaN."""
     x = np.asarray(x, dtype=np.float64)
-    d = np.asarray(df1, dtype=np.float64)
-    pw = np.ones_like(x) if prior_weights is None else np.asarray(prior_weights, dtype=np.float64)
-    use = np.isfinite(x) & (d >= _EB_MIN_DF)  # below that df a gene gets weight 0 (black-box)
-    x = np.where(use, x, 1.0)
-    pos = x[use] > 0
-    if not pos.all():  # zero variances: floored at 1e-12 x median (black-box, approximately)
-        x = np.where(use & (x <= 0), 1e-12 * np.median(x[use]), x)
-    dd = np.where(use, d, 1.0)
-    z = np.log(x) - special.digamma(dd / 2) + np.log(dd / 2)
-    w = np.where(use, pw / special.polygamma(1, dd / 2), 0.0)
-    if covariate is None:
-        trend = np.full_like(z, np.sum(w * z) / np.sum(w))
-    else:
-        cov = np.asarray(covariate, dtype=np.float64)
-        sp = choose_lowess_span(len(x), small_n=500) if span is None else span
-        trend = weighted_lowess(cov, z, w, sp, lowess_delta(cov, 200))
-    xu, du, tu, pu = x[use], d[use], trend[use], pw[use]
-
-    def nll(u):
-        d0 = 2 * u / (1 - u)
-        ls = tu + special.digamma(d0 / 2) - math.log(d0 / 2)
-        return -np.sum(pu * (_f_logpdf(xu * np.exp(-ls), du, d0) - ls))
-
-    u = brent_min(nll, _U_RANGE[0], _U_RANGE[1], _U_TOL)
-    d0 = 2 * u / (1 - u)
-    scale = np.exp(trend + special.digamma(d0 / 2) - math.log(d0 / 2))
-    return scale, float(d0)
+    d = np.broadcast_to(np.asarray(df1, dtype=np.float64), x.shape)
+    w = np.ones(len(x)) if prior_weights is None else np.asarray(prior_weights, dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        keep = np.isfinite(x) & (x >= 0) & np.isfinite(d) & (d >= _EB_MIN_DF)
+    return _unequal_fit(x, d, keep, w, covariate, span)
 
 
-_ROBUST_Q = 0.3  # genes whose two-sided outlier FDR is below this are down-weighted (black-box)
+_ROBUST_Q = 0.3  # values whose two-sided outlier FDR is below this are down-weighted (black-box)
+
+
+def _non_outlier_chance(ratio: np.ndarray, right_p: np.ndarray, log_right: np.ndarray) -> np.ndarray:
+    """Phipson et al 2016, section 4: the chance a value is not a hypervariable outlier, its right-tail
+    p over (n - rank + 0.5) / n (rank of ``ratio``, ascending), at most 1; then, in order of increasing
+    p, the leading run is pooled at the minimum of the running means and a running maximum makes it
+    non-decreasing in p."""
+    n = len(ratio)
+    chance = np.minimum(1.0, right_p * n / (n - stats.rankdata(ratio) + 0.5))
+    order = np.argsort(log_right, kind="stable")  # p values that underflow to 0 still sort apart
+    run = chance[order]
+    means = np.cumsum(run) / np.arange(1, n + 1)
+    k = int(np.argmin(means))
+    run[: k + 1] = means[k]
+    chance[order] = np.maximum.accumulate(run)
+    return chance
 
 
 def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.ndarray | None = None,
                                  span: float | None = None,
                                  ) -> tuple[np.ndarray, float, np.ndarray]:
-    """(scale per gene, df2, df2 per gene) as ``fit_f_dist_unequal_df`` but robust to outlying
-    values (limma's fitFDistUnequalDF1 robust=TRUE, Phipson et al 2016; black-box, to ~1e-9 on
-    74 random cases). Three steps:
+    """(scale per value, df2, df2 per value) as ``fit_f_dist_unequal_df`` but robust to outlying values
+    (limma's fitFDistUnequalDF1 robust=TRUE: its help page says outliers are down-weighted through
+    the prior weights; Phipson et al 2016 for the outlier df). Steps, each matched to limma 4.0.1 by
+    black-box runs:
 
-    1. the plain fit; each value's two-sided tail p under it, Benjamini-Hochberg across values;
-       nothing below ``_ROBUST_Q`` returns the plain fit (one df2 for all);
-    2. the fit again with prior weight q for each value with q < ``_ROBUST_Q`` (1 for the rest):
-       outliers on either side count less in the scale trend and in df2;
-    3. a smaller df2 for each right-tail outlier, as fitFDistRobustly gives it: the chance of
-       not being an outlier, min(1, p / ((n - rank + 0.5) / n)) from the plain fit's right tail p
-       and the rank of x / scale, mixes df2 with an outlier df2 (log 0.5 / log p of the most
-       extreme value, refined once at that df2); then pooled so it never rises as p falls."""
-    from scipy import stats
+    1. the plain fit; under it each value's two-sided tail p, Benjamini-Hochberg across all values;
+       nothing below ``_ROBUST_Q`` returns the plain fit with one df2 for all;
+    2. the fit again with prior weight q for each value with q < ``_ROBUST_Q`` and 1 for the rest;
+    3. per value, the chance of not being an outlier (``_non_outlier_chance``) from its right-tail p
+       under the robust fit of step 2, and its own df2: chance df2 + (1 - chance) d_out, where d_out
+       starts at df2 log(0.5) / log(p) for the value with the smallest p and is refined once at that
+       d_out. limma 3.68 took these p values from the plain fit of step 1; limma 4.0.1 (its changelog)
+       and scView take them from the robust fit, which lowers the outliers' df2.
 
+    In all three steps a value with df1 below ``_EB_MIN_DF`` counts as df1 = 1 and takes part
+    (black-box), unlike the plain fit, which leaves it out."""
     x = np.asarray(x, dtype=np.float64)
-    d = np.asarray(df1, dtype=np.float64)
-    n = len(x)
-    s0, d0 = fit_f_dist_unequal_df(x, d, covariate, span)
-    d = np.where(d >= _EB_MIN_DF, d, 1.0)  # the plain fit's stand-in df (black-box)
-    F0 = x / s0
-    lp = stats.f.logsf(F0, d, d0)
-    p = np.exp(lp)
-    q = _bh(2 * np.minimum(p, 1 - p))
-    if not (q < _ROBUST_Q).any():
-        return s0, d0, np.full(n, d0)
-    s, d2 = fit_f_dist_unequal_df(x, d, covariate, span, np.where(q < _ROBUST_Q, q, 1.0))
-    rank = stats.rankdata(F0)
-    log_not_outlier = np.minimum(lp - (np.log(n - rank + 0.5) - math.log(n)), 0.0)
-    not_outlier = np.exp(log_not_outlier)
-    i = int(np.argmin(lp))
-    if lp[i] == -np.inf:
-        shrunk = not_outlier * d2
-    else:
-        out = math.log(0.5) / lp[i] * d2
-        out = math.log(0.5) / float(stats.f.logsf(F0[i], d[i], out)) * out
-        shrunk = not_outlier * d2 - np.expm1(log_not_outlier) * out
-    o = np.argsort(lp, kind="stable")
-    ordered = shrunk[o]
-    running = np.cumsum(ordered) / np.arange(1, n + 1)
-    imin = int(np.argmin(running))
-    ordered[: imin + 1] = running[imin]
-    shrunk[o] = np.maximum.accumulate(ordered)
-    return s, d2, shrunk
+    d = np.broadcast_to(np.asarray(df1, dtype=np.float64), x.shape)
+    scale0, d0 = fit_f_dist_unequal_df(x, d, covariate, span)
+    every = np.full(len(x), d0)
+    if not np.isfinite(d0):
+        return scale0, d0, every
+    dd = np.where(d < _EB_MIN_DF, 1.0, d)
+    ratio = x / scale0
+    from scview.core.composition import f_log_sf
+
+    log_right = f_log_sf(ratio, dd, d0)  # log scale: an extreme outlier's p may underflow (black-box)
+    right = np.exp(log_right)
+    two_sided = np.minimum(1.0, 2.0 * np.minimum(right, stats.f.cdf(ratio, dd, d0)))
+    q = _bh(two_sided)
+    flagged = q < _ROBUST_Q
+    if not flagged.any():
+        return scale0, d0, every
+    weights = np.where(flagged, q, 1.0)
+    with np.errstate(invalid="ignore"):
+        usable = np.isfinite(x) & (x >= 0) & np.isfinite(dd)
+    scale, df2 = _unequal_fit(x, dd, usable, weights, covariate, span)
+    # limma 4.0.1: the outlier chance and d_out come from the robust fit, not the plain one (changelog)
+    ratio = x / scale
+    log_right = f_log_sf(ratio, dd, df2)
+    right = np.exp(log_right)
+    chance = _non_outlier_chance(ratio, right, log_right)
+    top = int(np.argmin(log_right))
+    if right[top] == 0.0:  # limma 4.0.1: a p that underflows gives d_out = 0 (black-box, e29)
+        return scale, df2, chance * df2
+    d_out = df2 * math.log(0.5) / float(log_right[top])
+    d_out *= math.log(0.5) / float(f_log_sf(ratio[top], dd[top], d_out))
+    return scale, df2, chance * df2 + (1.0 - chance) * d_out
 
 
 def _bh(p: np.ndarray) -> np.ndarray:
@@ -1009,116 +1093,115 @@ def _one_group_loop(y, off, phi, b, tol, maxit):
 def _clowess_loop(x, y, f, nsteps, delta):
     """Cleveland's (1979, 1981) LOWESS on sorted x: local linear fits with tricube weights over the
     f*n nearest points, ``nsteps`` robustness iterations with bisquare weights (6 x median absolute
-    residual), fits only at points more than ``delta`` apart, linear interpolation between."""
+    residual), fits only at points more than ``delta`` apart, linear interpolation between.
+
+    Written from Cleveland (1979) section 2 and R's ?lowess: at a fitting point x0, h is the
+    distance to its q-th nearest point (q = floor(f n), x0 itself counted), found from a window of
+    q consecutive sorted points slid right while that brings it nearer; every point within h gets
+    tricube weight (1 - (d/h)^3)^3 times its robustness weight, and the fit is the weighted
+    least-squares line at x0. Robustness weights are the bisquare (1 - u^2)^2 of u = residual /
+    (6 x median absolute residual). Points tied in x share a fit. Matched to R 4.6.1's lowess by
+    black-box runs: tricube weight 1 within 0.001 h and 0 beyond 0.999 h, bisquare weight 1 for
+    u <= 0.001 and 0 for u > 0.999; when h is 0 every point
+    at x0 counts fully; a local mean instead of a line when the weighted SD of x in the window is
+    at most 0.001 x the range of x; iteration stops when 6 x the median absolute residual falls
+    below 1e-7 x their mean; the next fitting point is the last one within ``delta`` of the
+    previous (at least one point on)."""
     n = x.shape[0]
-    ys = np.empty(n)
+    fit = np.empty(n)
+    if n == 0:
+        return fit
+    q = int(math.floor(f * n))
+    q = min(max(q, 2), n)
+    tiny_sd = 0.001 * (x[n - 1] - x[0])
     rw = np.ones(n)
     res = np.empty(n)
-    ns = max(2, min(n, int(f * n + 1e-7)))
-    xrange = x[n - 1] - x[0]
-    for it in range(nsteps + 1):
-        nleft = 0
-        nright = ns - 1
+    wt = np.empty(n)
+    for step in range(nsteps + 1):
+        lo = 0
         last = -1
         i = 0
-        while True:
-            if nright < n - 1:
-                d1 = x[i] - x[nleft]
-                d2 = x[nright + 1] - x[i]
-                if d1 > d2:
-                    nleft += 1
-                    nright += 1
-                    continue
-            # local fit at x[i]: one pass for the weighted moments of the window
-            xs = x[i]
-            h = max(xs - x[nleft], x[nright] - xs)
-            h9 = 0.999 * h
-            h1 = 0.001 * h
+        while i < n:
+            x0 = x[i]
+            while lo + q < n and x[lo + q] - x0 < x0 - x[lo]:
+                lo += 1
+            h = max(x0 - x[lo], x[lo + q - 1] - x0)
+            a = lo
+            while a > 0 and x0 - x[a - 1] <= h:
+                a -= 1
+            b = lo + q - 1
+            while b < n - 1 and x[b + 1] - x0 <= h:
+                b += 1
             sw = 0.0
-            swx = 0.0
-            swxx = 0.0
-            swy = 0.0
-            swxy = 0.0
-            j = nleft
-            while j < n:
-                r = abs(x[j] - xs)
-                if r <= h9:
-                    if r <= h1:
-                        wj = 1.0
+            sx = 0.0
+            sy = 0.0
+            for j in range(a, b + 1):
+                d = abs(x[j] - x0)
+                if h <= 0.0:
+                    w = 1.0 if d <= 0.0 else 0.0
+                else:
+                    t = d / h
+                    if t <= 0.001:
+                        w = 1.0
+                    elif t > 0.999:
+                        w = 0.0
                     else:
-                        q = r / h
-                        q = 1.0 - q * q * q
-                        wj = q * q * q
-                    if it > 0:
-                        wj *= rw[j]
-                    xj = x[j]
-                    sw += wj
-                    swx += wj * xj
-                    swxx += wj * xj * xj
-                    swy += wj * y[j]
-                    swxy += wj * xj * y[j]
-                elif x[j] > xs:
-                    break
-                j += 1
-            if sw <= 0.0:
-                ys[i] = y[i]
+                        t = 1.0 - t * t * t
+                        w = t * t * t
+                w *= rw[j]
+                wt[j] = w
+                sw += w
+                sx += w * x[j]
+                sy += w * y[j]
+            if sw > 0.0:
+                mx = sx / sw
+                my = sy / sw
+                sxx = 0.0
+                sxy = 0.0
+                for j in range(a, b + 1):
+                    w = wt[j]
+                    sxx += w * (x[j] - mx) * (x[j] - mx)
+                    sxy += w * (x[j] - mx) * (y[j] - my)
+                if math.sqrt(sxx / sw) > tiny_sd:
+                    fit[i] = my + sxy / sxx * (x0 - mx)
+                else:
+                    fit[i] = my
             else:
-                a = swx / sw
-                ybar = swy / sw
-                fit = ybar
-                if h > 0.0:
-                    c = swxx / sw - a * a
-                    if c > 0.0 and math.sqrt(c) > 0.001 * xrange:
-                        fit = ybar + (xs - a) / c * (swxy / sw - a * ybar)
-                ys[i] = fit
-            if last < i - 1:
-                denom = x[i] - x[last]
-                for j in range(last + 1, i):
-                    alpha = (x[j] - x[last]) / denom
-                    ys[j] = alpha * ys[i] + (1.0 - alpha) * ys[last]
-            last = i
-            cut = x[last] + delta
-            i = last + 1
-            while i < n:
-                if x[i] > cut:
-                    break
-                if x[i] == x[last]:
-                    ys[i] = ys[last]
-                    last = i
-                i += 1
-            i = max(last + 1, i - 1)
+                fit[i] = y[i]
+            j = i + 1
+            while j < n and x[j] == x0:  # points tied with x0 share its fit
+                fit[j] = fit[i]
+                j += 1
+            if last >= 0 and i - last > 1:  # straight line from the previous fitting point
+                gap = x0 - x[last]
+                for k in range(last + 1, i):
+                    fit[k] = fit[last] + (fit[i] - fit[last]) * (x[k] - x[last]) / gap
+            last = j - 1
             if last >= n - 1:
                 break
-        for i in range(n):
-            res[i] = y[i] - ys[i]
-        if it >= nsteps:
+            nxt = last + 1
+            while nxt + 1 < n and x[nxt + 1] <= x[last] + delta:
+                nxt += 1
+            i = nxt
+        if step == nsteps:
             break
-        sc = 0.0
-        for i in range(n):
-            sc += abs(res[i])
-        sc /= n
-        ar = np.abs(res)
-        srt = np.sort(ar)
-        m1 = n // 2
-        if n % 2 == 0:
-            cmad = 3.0 * (srt[m1 - 1] + srt[m1])
-        else:
-            cmad = 6.0 * srt[m1]
-        if cmad < 1e-7 * sc:
+        total = 0.0
+        for k in range(n):
+            res[k] = abs(y[k] - fit[k])
+            total += res[k]
+        c = 6.0 * np.median(res)
+        if c <= 0.0 or c < 1e-7 * total / n:
             break
-        c9 = 0.999 * cmad
-        c1 = 0.001 * cmad
-        for i in range(n):
-            r = ar[i]
-            if r <= c1:
-                rw[i] = 1.0
-            elif r <= c9:
-                q = r / cmad
-                q = 1.0 - q * q
-                rw[i] = q * q
+        for k in range(n):
+            u = res[k] / c
+            if u <= 0.001:
+                rw[k] = 1.0
+            elif u <= 0.999:
+                u = 1.0 - u * u
+                rw[k] = u * u
             else:
-                rw[i] = 0.0
-    return ys
+                rw[k] = 0.0
+    return fit
 
 
 def _adjust_loop(y, mu, h, phi, avg, t0, dt, cE, cV, mfloor):
