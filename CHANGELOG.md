@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
 ### Added
 - Cluster QC flags a cluster set apart by one gene alone ("Led by one gene"): a gene detected in nearly all its
   cells and few others, with no other gene close. On a 355,000-cell nuclei PBMC time course, 11 T-cell clusters
