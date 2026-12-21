@@ -21,9 +21,11 @@ Two calls, the user's choice (both deterministic, so the replay is exact):
 19:224, PMID 30567574; ported from Seurat 5.1.0's ``HTODemux`` source). Each tag's counts are
 CLR-normalised across cells, as ``NormalizeData(method = "CLR", margin = 1)``:
 ``log1p(x / exp(sum(log1p(x)) / n))`` per tag. The cells are clustered on those
-values into (tags + 1) groups by CLARA k-medoids (``cluster::clara``, 100
-samples, its own built-in random generator, which ``set.seed`` does not touch:
-ported line by line, so the groups are R's). For each tag the group with the
+values into (tags + 1) groups by CLARA k-medoids (Kaufman & Rousseeuw 1990), run as
+Seurat runs ``cluster::clara`` (100 samples, clara's built-in sampling generator, which
+``set.seed`` does not touch). scView's ``clara`` was written from the book and clara's help
+page, with the sampling and tie rules matched to R by black-box runs, so the groups are
+R's on the data checked. For each tag the group with the
 lowest mean ``expm1(CLR)`` is its background; a negative binomial is fitted to
 that group's counts by maximum likelihood and a cell is positive for the tag
 when its count is above the fit's 0.99 quantile. One positive tag: singlet,
@@ -34,11 +36,12 @@ integer cutoffs unchanged on the data checked.
 
 ``hashedDrops``: DropletUtils' ``hashedDrops`` (A. Lun; DropletUtils, Lun et al.
 2019, Genome Biol 20:63, PMID 30902100; the cell hashing chapter of OSCA,
-Amezquita et al. 2020, Nat Methods 17:137, PMID 31792435; ported from
-DropletUtils 1.24 ``hashedDrops.R`` + ``hashed_deltas.cpp``), on log-fold changes
-of the top two tags. The ambient profile is each tag's mean count over its lower mode (a
-two-centre k-means on ``log1p`` counts started from the 5% and 95% quantiles,
-``ambientProfileBimodal``; R uses Hartigan-Wong, Lloyd's iterations here). Per
+Amezquita et al. 2020, Nat Methods 17:137, PMID 31792435), written from its help pages
+(``?hashedDrops``, ``?ambientProfileBimodal``) with the details they leave open matched
+to DropletUtils by black-box runs, on log-fold changes of the top two tags. The ambient
+profile is each tag's mean count over its lower mode (a two-centre k-means on ``log1p``
+counts started from the 5% and 95% quantiles, with Hartigan-Wong's single-value
+transfers after Lloyd's iterations). Per
 cell, the ambient is scaled to the cell (median count/ambient ratio over tags;
 the 3rd largest with 3-4 tags) and subtracted; ``LogFC`` = log2 of the top tag
 over the second, ``LogFC2`` = log2 of the second over the ambient level. A
@@ -246,7 +249,7 @@ def candidates(adata) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# HTODemux (Seurat 5.1.0), with cluster::clara ported exactly
+# HTODemux (Seurat 5.1.0), with CLARA run as cluster::clara runs it
 # ---------------------------------------------------------------------------
 
 
@@ -278,32 +281,164 @@ def clr_tags(counts) -> np.ndarray:
 
 
 def _randm(nrun: int) -> tuple[int, float]:
-    """clara's built-in generator (period 65536)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """The next state of the sampling generator R's clara uses when ``rngR = FALSE``,
+    and its value in [0, 1). Its help page says the generator is built in, has period
+    2^16 and ignores ``set.seed``; the recurrence ``state = (5761 state + 999) mod
+    65536`` from a state of 0 was read off clara's own trace output (``trace = 4``
+    prints every state; a search over all multipliers and increments mod 2^16 left
+    this one), not from its code."""
+    nrun = (5761 * nrun + 999) % 65536
+    return nrun, nrun / 65536.0
 
 
 def _sq_dist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Squared Euclidean distances (rows of ``a`` x rows of ``b``), summed over
-    the features in order, as clara's C loops do (no pairwise summation)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """Squared Euclidean distances, rows of ``a`` x rows of ``b``. Each pair's sum
+    runs over the features one at a time, first to last, so the rounding is that of a
+    plain loop (numpy's pairwise summation can differ in the last bit, which can
+    change a tie)."""
+    out = np.zeros((a.shape[0], b.shape[0]))
+    for f in range(a.shape[1]):
+        step = a[:, f, None] - b[None, :, f]
+        out += step * step
+    return out
 
 
 def _seqsum(v: np.ndarray, axis: int = -1) -> np.ndarray:
-    """Sums accumulated in order along ``axis`` (cumsum is sequential)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """Sums along ``axis`` added up first to last (a running total), for the same
+    reason as ``_sq_dist``."""
+    return np.take(np.cumsum(v, axis=axis), -1, axis=axis)
 
 
-def _bswap2(k: int, dys: np.ndarray, s: float) -> np.ndarray:
-    """clara's BUILD + SWAP on one sample's distance matrix (``pam_like = FALSE``).
-    Returns the medoid flags over the sample."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+def _pam_sample(k: int, d: np.ndarray) -> np.ndarray:
+    """k medoids of one sample from its distance matrix ``d``: PAM's BUILD then SWAP
+    (Kaufman & Rousseeuw 1990, Finding Groups in Data, ch. 2.4). Returns the medoid
+    flags over the sample.
+
+    BUILD takes first the object with the smallest total distance to all others, then
+    one at a time the object that lowers the total distance to the nearest medoid the
+    most; a tie goes to the later object (measured on R: with the earlier object, 161
+    of 439 small test sets got other medoids). SWAP then takes, while it is negative,
+    the most negative change in that total over every (medoid i, non-medoid h)
+    exchange, looking at h in order and, for each, i in order (the first pair wins a
+    tie).
+
+    The change for one exchange is a sum of one term per object j, with D_j its distance
+    to its nearest medoid. If i is not among j's nearest medoids the term is the book's,
+    min(d_jh - D_j, 0): j moves to h only if h is closer. Where clara with ``pamLike =
+    FALSE`` departs from the book (its help page says the swap phase keeps a one-letter
+    difference from PAM) the terms below were measured on R, not taken from the book:
+    on 711 swap steps traced in R (``trace = 4`` prints each swap and its change) every
+    change and every chosen pair is reproduced when, for i the only nearest medoid of
+    j, the term is d_jh - D_j (j is taken to move to h even when its second medoid is
+    closer; the book has min(d_jh, E_j) - D_j), and for i one of two or more equally
+    near medoids the term is 0."""
+    n = d.shape[0]
+    med = np.zeros(n, dtype=bool)
+    # Before the first pick every object is "far": 1.1 x the largest distance + 1. The
+    # first gain is then n x far - (total distance), added up in order; its rounding
+    # settles near-ties the way R's does (black-box: the only start of those tried that
+    # gave R's first pick on tied 1-D samples).
+    near = np.full(n, 1.1 * float(d.max()) + 1.0)
+    for _ in range(k):
+        gain = _seqsum(np.maximum(near[:, None] - d, 0.0), axis=0)
+        gain[med] = -np.inf
+        pick = n - 1 - int(np.argmax(gain[::-1]))  # the last of equal gains
+        med[pick] = True
+        near = np.minimum(near, d[:, pick])
+    while True:
+        idx = np.flatnonzero(med)
+        to_med = d[:, idx]
+        nearest = to_med.min(axis=1)
+        at_nearest = to_med == nearest[:, None]  # objects x medoids
+        alone = at_nearest & (at_nearest.sum(axis=1) == 1)[:, None]
+        best, pair = 0.0, None
+        for h in np.flatnonzero(~med):
+            move = d[:, h] - nearest
+            terms = np.where(alone, move[:, None], np.where(at_nearest, 0.0, np.minimum(move, 0.0)[:, None]))
+            change = _seqsum(terms, axis=0)
+            j = int(np.argmin(change))  # the first medoid on a tie
+            if change[j] < best:
+                best, pair = float(change[j]), (h, idx[j])
+        if pair is None:
+            return med
+        med[pair[1]], med[pair[0]] = False, True
+
+
+def _clara_sample(n: int, size: int, keep: np.ndarray | None, nrun: int) -> tuple[np.ndarray, int]:
+    """One clara sample of ``size`` rows (sorted) and the generator's new state.
+
+    Behaviour read from R's trace output (black box): row ``floor(n u)`` (0-based) is
+    drawn for each generator value u, and a row already taken is drawn again. When the
+    sample is more than half the data, the draws pick the ``n - size`` rows left OUT
+    instead, and then a draw may not hit one of ``keep`` (the best medoids so far, which
+    every sample after the first must hold). Otherwise the sample starts from ``keep``
+    and draws the rest."""
+    taken = np.zeros(n, dtype=bool)
+    left_out = size > n / 2
+    if left_out:
+        need, blocked = n - size, np.zeros(n, dtype=bool)
+        if keep is not None:
+            blocked[keep] = True
+    else:
+        need, blocked = size, taken
+        if keep is not None:
+            taken[keep] = True
+    got = int(taken.sum())
+    while got < need:
+        nrun, u = _randm(nrun)
+        row = int(n * u)
+        if taken[row] or blocked[row]:
+            continue
+        taken[row] = True
+        got += 1
+    return np.flatnonzero(~taken if left_out else taken), nrun
 
 
 def clara(x: np.ndarray, k: int, samples: int = CLARA_SAMPLES, sampsize: int | None = None) -> np.ndarray:
-    """``cluster::clara(x, k, samples)`` with Euclidean distances, ``rngR =
-    FALSE`` and ``pamLike = FALSE`` (HTODemux's call): the same sub-samples, the
-    same medoids and the same cluster numbers 1..k as R. ``x`` has no NaN."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """CLARA k-medoids (Kaufman & Rousseeuw 1990, ch. 3) with Euclidean distances,
+    as R's ``cluster::clara(x, k, samples)`` runs it with its defaults ``rngR = FALSE``
+    and ``pamLike = FALSE`` (Seurat's HTODemux call). Cluster numbers 1..k per row.
+    ``x`` has no NaN.
+
+    Each of ``samples`` samples of ``sampsize`` rows (default ``min(n, 40 + 2k)``, as
+    ?clara gives it; all rows when that is n, and then one sample) is split into k
+    groups by ``_pam_sample``; every row of ``x`` goes to its nearest medoid, and the
+    sample with the smallest mean distance is kept (a later sample must be strictly
+    better). From the second sample on, a sample holds the best medoids so far
+    (?clara, Details). The rows drawn, the order of the draws, the PAM tie rules and
+    the cluster numbers were matched to R (cluster 2.1.8) by black-box runs: the same
+    clusters as R on 439 single-sample sets, 300 small integer sets full of equal
+    distances, 30 larger sets (120-3,000 rows, 5-100 samples, incl. CLR hashtag data),
+    the test fixtures and the 1,000-cell PBMC reference."""
+    x = np.asarray(x, dtype=np.float64)
+    n = x.shape[0]
+    size = min(n, 40 + 2 * k) if sampsize is None else int(sampsize)
+    full = size >= n
+    best_cost, best_med, nrun = math.inf, None, 0
+    for _ in range(1 if full else samples):
+        if full:
+            rows = np.arange(n)
+        else:
+            rows, nrun = _clara_sample(n, size, best_med, nrun)
+        sub = x[rows]
+        med = rows[_pam_sample(k, np.sqrt(_sq_dist(sub, sub)))]
+        cost = float(_seqsum(np.sqrt(_sq_dist(x, x[med])).min(axis=1))) / n
+        if cost < best_cost:
+            best_cost, best_med = cost, med
+    # Cluster numbers, as measured on R (300 small integer sets with many equal
+    # distances): a medoid is in its own cluster; the clusters are numbered in the order
+    # they first come up down the rows when each other row goes to the first of its
+    # nearest medoids in row order; then a row with several nearest medoids joins the
+    # one with the lowest number.
+    meds = np.sort(best_med)
+    to_med = np.sqrt(_sq_dist(x, x[meds]))
+    tied = to_med == to_med.min(axis=1)[:, None]
+    tied[meds] = np.eye(len(meds), dtype=bool)
+    first = np.argmax(tied, axis=1)
+    _, seen = np.unique(first, return_index=True)
+    number = np.empty(len(meds), dtype=np.int64)
+    number[first[np.sort(seen)]] = np.arange(1, len(meds) + 1)
+    return np.where(tied, number[None, :], len(meds) + 1).min(axis=1)
 
 
 def nb_fit(values: np.ndarray) -> tuple[float, float]:
@@ -417,35 +552,155 @@ def htodemux(counts: np.ndarray, tags: list[str], quantile: float = POSITIVE_QUA
 
 
 # ---------------------------------------------------------------------------
-# hashedDrops (DropletUtils 1.24)
+# hashedDrops (DropletUtils 1.24 behaviour)
 # ---------------------------------------------------------------------------
 
 
 def _lower_mode(x: np.ndarray, p: float) -> np.ndarray:
-    """DropletUtils' ``.get_lower_dist``: the lower of two k-means groups started
-    from the ``p`` and ``1 - p`` quantiles (Lloyd's iterations here)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """Which values of ``x`` (one tag's log1p counts) are in its lower mode: the lower
+    of two k-means groups whose centres start at the ``p`` and ``1 - p`` quantiles, as
+    ?ambientProfileBimodal describes. Lloyd's iterations first (each value to its
+    nearer centre, a tie to the lower one; centres = group means), then single values
+    are moved between the groups while a move lowers the within-group sum of squares,
+    the transfer rule of Hartigan & Wong (1979, Appl Stat 28:100, AS 136), which is
+    what R's ``kmeans`` does by default; with Lloyd's iterations alone 13 of 42 test
+    matrices gave a different ambient level from R. When the two quantiles are equal
+    the lower mode is every value at or below them (matched to R by black-box runs)."""
+    x = np.asarray(x, dtype=np.float64)
+    lo, hi = np.quantile(x, [p, 1 - p])
+    if not lo < hi:
+        return x <= lo
+    low = np.abs(x - lo) <= np.abs(x - hi)
+    while True:  # Lloyd
+        a, b = x[low].mean(), x[~low].mean()
+        new = np.abs(x - a) <= np.abs(x - b)
+        if (new == low).all() or new.all() or not new.any():
+            break
+        low = new
+    n_low, size = int(low.sum()), x.size
+    s_low, s_high = float(x[low].sum()), float(x[~low].sum())
+    tol = 1e-12 * (1.0 + float((x * x).sum()))
+    while True:  # Hartigan: one value at a time, the move that lowers the sum of squares most first
+        n_high = size - n_low
+        m_low, m_high = s_low / n_low, s_high / n_high
+        # change in the within-group sum of squares if the value changed group
+        out_low = n_low / (n_low - 1) if n_low > 1 else math.inf
+        out_high = n_high / (n_high - 1) if n_high > 1 else math.inf
+        with np.errstate(invalid="ignore"):
+            cost = np.where(low,
+                            n_high / (n_high + 1) * (x - m_high) ** 2 - out_low * (x - m_low) ** 2,
+                            n_low / (n_low + 1) * (x - m_low) ** 2 - out_high * (x - m_high) ** 2)
+        if n_low == 1:  # never empty a group
+            cost[low] = np.inf
+        if n_high == 1:
+            cost[~low] = np.inf
+        i = int(np.argmin(cost))
+        if not cost[i] < -tol:
+            break
+        step = -1 if low[i] else 1
+        low[i] = not low[i]
+        n_low += step
+        s_low += step * x[i]
+        s_high -= step * x[i]
+    return low
 
 
 def ambient_profile(counts: np.ndarray, min_prop: float = MIN_PROP) -> np.ndarray:
-    """``ambientProfileBimodal``: per tag, the mean count of its lower mode."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """Each tag's ambient level when no empty droplets are at hand: the mean count of
+    the cells in the lower mode of its log1p counts (``_lower_mode``), on the idea of
+    DropletUtils' ``ambientProfileBimodal`` (Lun et al. 2019; its help page): a tag
+    labels a minority of the cells, and the rest carry only ambient tag counts."""
+    counts = np.asarray(counts, dtype=np.float64)
+    return np.array([float(counts[_lower_mode(np.log1p(col), min_prop), j].mean()) if col.size else 0.0
+                     for j, col in enumerate(counts.T)])
 
 
 def _mad(v: np.ndarray, center: float) -> float:
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """The median absolute deviation from ``center``, times 1.4826 (R's ``mad``
+    default: consistent with the SD for normal data)."""
+    return 1.4826 * float(np.median(np.abs(np.asarray(v, dtype=np.float64) - center)))
 
 
 def hashed_drops_stats(counts: np.ndarray, ambient: np.ndarray | None = None) -> dict[str, Any]:
-    """hashedDrops' per-cell statistics (``hashed_deltas``): the top and second
-    tag after ambient removal, ``lfc`` (log2 top / second) and ``lfc2`` (log2
-    second / ambient level; NaN with 2 tags or fewer)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """Per-cell statistics of DropletUtils' hashedDrops, from its help page (Lun et al.
+    2019, Genome Biol 20:63; Stoeckius et al. 2018). Per cell:
+
+    - the ambient profile (``ambient_profile`` unless given) is scaled to the cell by the
+      median of its count / ambient ratios over the tags (5 tags or more), the 3rd
+      largest ratio (3-4 tags) or the 2nd largest (2 tags), and subtracted (floored at 0);
+    - pc = the mean of the scaled profile, at least ``PSEUDO_COUNT``;
+    - ``lfc`` = log2((top + pc) / (second + pc)) and ``lfc2`` = log2((second + pc) / pc)
+      on the ambient-free amounts (NaN with 2 tags or fewer).
+
+    A tag with an ambient level of 0 is left out of everything (DropletUtils drops it
+    too, with a warning). Among equal amounts the later tag ranks higher (matched to R
+    by black-box runs). Returns ``best``, ``second`` (tag indices into ``counts``; with
+    one usable tag both are it), ``lfc``, ``lfc2``, ``ambient`` and ``used`` (tags kept)."""
+    counts = np.asarray(counts, dtype=np.float64)
+    n, t = counts.shape
+    amb = ambient_profile(counts) if ambient is None else np.asarray(ambient, dtype=np.float64)
+    used = np.flatnonzero(amb > 0)
+    best, second = np.zeros(n, dtype=np.int64), np.zeros(n, dtype=np.int64)
+    lfc, lfc2 = np.full(n, np.nan), np.full(n, np.nan)
+    out = {"best": best, "second": second, "lfc": lfc, "lfc2": lfc2, "ambient": amb, "used": used}
+    if used.size == 0 or n == 0:
+        return out
+    x, a = counts[:, used], amb[used]
+    m = used.size
+    if m == 1:
+        best[:], second[:] = used[0], used[0]
+        return out
+    ratios = np.sort(x / a, axis=1)
+    scale = np.median(ratios, axis=1) if m >= 5 else ratios[:, -3] if m >= 3 else ratios[:, -2]
+    level = scale[:, None] * a[None, :]
+    clean = np.maximum(x - level, 0.0)
+    pc = np.maximum(level.mean(axis=1), PSEUDO_COUNT)
+    rank = np.argsort(clean, axis=1, kind="stable")  # ascending; equal amounts keep tag order
+    top, nxt = rank[:, -1], rank[:, -2]
+    rows = np.arange(n)
+    best[:], second[:] = used[top], used[nxt]
+    lfc[:] = np.log2((clean[rows, top] + pc) / (clean[rows, nxt] + pc))
+    if m > 2:
+        lfc2[:] = np.log2((clean[rows, nxt] + pc) / pc)
+    return out
 
 
 def hashed_drops(counts: np.ndarray, tags: list[str], ambient: np.ndarray | None = None) -> Call:
-    """DropletUtils' hashedDrops on ``counts`` (cells x tags), default settings."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """DropletUtils' hashedDrops on ``counts`` (cells x tags) with its default
+    settings, from its help page: a doublet has ``lfc2`` above both its median +
+    ``DOUBLET_NMADS`` MADs (over all cells) and ``DOUBLET_MIN``; a confident singlet is
+    a cell that is not a doublet with ``lfc`` above both the median - ``CONFIDENT_NMADS``
+    MADs (over the non-doublets) and ``CONFIDENT_MIN``. Both comparisons are strict
+    (a value on the threshold is not called; checked on R). With 2 usable tags there
+    are no doublet calls. hashedDrops calls no negatives: the cells that are neither
+    are "Negative" here (not assigned). ``hash_margin`` is ``lfc``."""
+    counts = np.asarray(counts, dtype=np.float64)
+    st = hashed_drops_stats(counts, ambient)
+    lfc, lfc2 = st["lfc"], st["lfc2"]
+    n = counts.shape[0]
+    doublet = np.zeros(n, dtype=bool)
+    d_thr = c_thr = None
+    if st["used"].size > 2 and n:
+        mid = float(np.median(lfc2))
+        d_thr = max(mid + DOUBLET_NMADS * _mad(lfc2, mid), DOUBLET_MIN)
+        doublet = lfc2 > d_thr
+    rest = lfc[~doublet]
+    confident = np.zeros(n, dtype=bool)
+    if st["used"].size > 1 and rest.size:
+        mid = float(np.median(rest))
+        c_thr = max(mid - CONFIDENT_NMADS * _mad(rest, mid), CONFIDENT_MIN)
+        confident = ~doublet & (lfc > c_thr)
+    cls = np.where(doublet, DOUBLET, np.where(confident, SINGLET, NEGATIVE)).astype(object)
+    best, amb = st["best"], st["ambient"]
+    per_tag = [{"tag": name, "ambient": round(float(amb[j]), 6),
+                "n_singlets": int(((cls == SINGLET) & (best == j)).sum())} for j, name in enumerate(tags)]
+    thresholds = {"doublet_lfc2": None if d_thr is None else round(d_thr, 4),
+                  "confident_lfc": None if c_thr is None else round(c_thr, 4)}
+    params = {"ambient": "given" if ambient is not None else "lower mode of each tag (ambientProfileBimodal)",
+              "min_prop": MIN_PROP, "pseudo_count": PSEUDO_COUNT, "doublet_nmads": DOUBLET_NMADS,
+              "doublet_min": DOUBLET_MIN, "confident_nmads": CONFIDENT_NMADS, "confident_min": CONFIDENT_MIN}
+    margin = np.where(np.isfinite(lfc), lfc, 0.0)
+    return Call(HASHEDDROPS, list(tags), best, st["second"], margin, cls, per_tag, thresholds, params)
 
 
 def call_columns(call: Call) -> dict[str, Any]:
@@ -1104,8 +1359,8 @@ REPLAY_CONSTANTS = ("CALL", "CLASS", "MAX", "SECOND", "MARGIN", "SINGLET", "DOUB
                     "HTODEMUX", "HASHEDDROPS", "POSITIVE_QUANTILE", "CLARA_SAMPLES", "MIN_PROP",
                     "PSEUDO_COUNT", "DOUBLET_NMADS", "DOUBLET_MIN", "CONFIDENT_NMADS", "CONFIDENT_MIN",
                     "SPLIT_ABSENT_SHARE", "SPLIT_MIN_CELLS")
-REPLAY_CODE = (HashingError, clr_denominators, clr_tags, _randm, _sq_dist, _seqsum, _bswap2, clara, nb_fit,
-               nb_quantile, Call, htodemux, _lower_mode, ambient_profile, _mad, hashed_drops_stats,
+REPLAY_CODE = (HashingError, clr_denominators, clr_tags, _randm, _sq_dist, _seqsum, _pam_sample, _clara_sample,
+               clara, nb_fit, nb_quantile, Call, htodemux, _lower_mode, ambient_profile, _mad, hashed_drops_stats,
                hashed_drops, call_columns, split_call)
 
 
