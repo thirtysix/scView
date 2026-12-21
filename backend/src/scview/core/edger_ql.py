@@ -29,9 +29,12 @@ Provenance: written from the papers (Chen, Chen, Lun, Baldoni & Smyth, NAR 2025 
 et al 2012; Chen, Lun & Smyth 2016; Robinson & Oshlack 2010; McCarthy et al 2012; Smyth 2004;
 Phipson et al 2016; Cleveland 1979/1981 for lowess), the Bioconductor help pages (argument
 documentation) and black-box comparison with R edgeR 4.6.3 / limma 3.64.3: their outputs, and
-the arguments and results of their internal calls, observed by instrumenting the call site,
-never their source. No edgeR, limma, pyedger or inmoose code was read or copied. Each rule found
-that way is marked "black-box" below. Agreement with R and the parts that differ: see
+the arguments and results of their internal calls, observed by instrumenting the call site.
+A licence audit in December 2026 found that earlier versions of the unequal-df prior
+(``fit_f_dist_unequal_df``, ``fit_f_dist_robust_unequal_df``), ``tmm_factors`` and the lowess
+kernel followed limma/edgeR/R source; those were written again in v1.06 by people who had not
+seen that source or the earlier versions, from the papers, the help pages and black-box runs
+only. Each rule found by black-box runs is marked "black-box" below. Agreement with R and the parts that differ: see
 ``tests/test_edger_ql.py`` and the module's report (median |d log10 p| ~2e-5 on Kang pseudobulk).
 """
 
