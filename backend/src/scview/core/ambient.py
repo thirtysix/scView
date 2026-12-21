@@ -293,26 +293,7 @@ def _alloc_row(target, y, w):
     """How much of ``target`` each of the counts ``y`` gives up, in proportion to the
     weights ``w`` and never more than ``y`` itself (water-filling: an entry that runs
     out passes its remaining share to the others, SoupX's ``alloc``)."""
-    ws = w.sum()
-    if target <= 0 or ws <= 0:
-        return np.zeros_like(y)
-    w = w / ws
-    if np.all(target * w <= y):
-        return target * w
-    with np.errstate(divide="ignore", invalid="ignore"):
-        order = np.argsort(np.where(w > 0, y / w, np.inf), kind="stable")
-    wo, yo = w[order], y[order]
-    cw = np.concatenate(([0.0], np.cumsum(wo)[:-1]))
-    cy = np.concatenate(([0.0], np.cumsum(yo)[:-1]))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        k = np.where(wo > 0, yo / wo * (1.0 - cw) + cy, np.inf)
-    full = k <= target
-    rest = 1.0 - wo[full].sum()
-    resid = target - yo[full].sum()
-    out = np.where(full, yo, resid * wo / rest if rest > 0 else 0.0)
-    back = np.empty_like(out)
-    back[order] = out
-    return back
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _round_row(v):
@@ -419,9 +400,7 @@ def quick_markers(counts, codes: np.ndarray, k: int, gene_names=None) -> pd.Data
 
 def _gamma_k_theta(mode: float, sd: float) -> tuple[float, float]:
     """SoupX's gamma prior parameters from its mode and standard deviation."""
-    v2 = (sd / mode) ** 2
-    k = 1.0 + v2 ** -2 / 2.0 * (1.0 + math.sqrt(1.0 + 4.0 * v2))
-    return k, mode / (k - 1.0)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 @dataclass
@@ -448,72 +427,7 @@ def estimate_rho(counts, codes: np.ndarray, frac: np.ndarray, gene_names=None) -
     """SoupX ``autoEstCont`` on one sample: ``counts`` cells x genes (raw counts),
     ``codes`` each cell's cluster (-1: none; those cells are left out), ``frac`` the soup
     share of each gene (``soup_fractions``)."""
-    codes = np.asarray(codes, dtype=np.int64)
-    keep = codes >= 0
-    X = sp.csr_matrix(counts)[np.flatnonzero(keep)] if not keep.all() else sp.csr_matrix(counts)
-    _, codes = np.unique(codes[keep], return_inverse=True)
-    k = int(codes.max()) + 1 if codes.size else 0
-    if k < 2:
-        return RhoFit(None, status="few_clusters",
-                      notes=["Fewer than 2 clusters among this sample's cells: rho needs genes "
-                             "that one cluster expresses and another does not."])
-    frac = np.asarray(frac, dtype=np.float64)
-    n_umi = np.asarray(X.sum(axis=1)).ravel()
-    mk = quick_markers(X, codes, k, gene_names)
-    mk = mk[mk["tfidf"] > TFIDF_MIN]
-    soup_min = float(np.quantile(frac, SOUP_QUANTILE))
-    mk = mk[frac[mk["gene"].to_numpy()] > soup_min].head(MAX_MARKERS)
-    if mk.empty:
-        return RhoFit(None, status="no_markers",
-                      notes=["No gene is both specific to one cluster and high in the soup, so "
-                             "rho can't be estimated (a low-complexity sample?)."])
-    genes = mk["gene"].to_numpy()
-    sub = X[:, genes].toarray()  # cells x markers
-    from scipy.stats import gamma, poisson
-
-    # Clusters where no cell clearly expresses the gene, even at 80% contamination.
-    expected = frac[genes][None, :] * n_umi[:, None] * RHO_RANGE[1]
-    p = poisson.sf(sub - 1, expected)
-    q = bh(p.T)  # per gene, over the cells
-    oh = _onehot(codes, k)
-    min_q = np.full((k, genes.size), np.inf)
-    for c in range(k):
-        rows = np.flatnonzero(codes == c)
-        if rows.size:
-            min_q[c] = q[:, rows].min(axis=1)
-    usable = min_q >= RHO_MAX_FDR  # k x markers
-    obs = np.asarray(oh @ sub)  # k x markers
-    exp = frac[genes][None, :] * np.asarray(oh @ n_umi).ravel()[:, None]
-    use = usable & (exp > 0)
-    fit = RhoFit(None, n_markers=int(genes.size), n_estimates=int(use.sum()),
-                 genes=[str(gene_names[g]) if gene_names is not None else str(g) for g in genes])
-    if fit.n_markers < FEW_MARKERS:
-        fit.notes.append(f"Only {fit.n_markers} marker genes to estimate from (SoupX warns under "
-                         f"{FEW_MARKERS}): rho is uncertain.")
-    if fit.n_estimates == 0:
-        fit.status = "no_markers"
-        fit.notes.append("No cluster is free of the marker genes, so rho can't be estimated.")
-        return fit
-    if fit.n_estimates < FEW_MARKERS:
-        fit.notes.append(f"Only {fit.n_estimates} estimates (SoupX warns under {FEW_MARKERS}): "
-                         "rho is unstable.")
-    kk, theta = _gamma_k_theta(PRIOR_RHO, PRIOR_RHO_SD)
-    o, e = obs[use], exp[use]
-    probes = np.round(np.arange(0, 1.0 + RHO_STEP / 2, RHO_STEP), 6)
-    post = np.array([gamma.pdf(r, kk + o, scale=theta / (1.0 + theta * e)).mean() for r in probes])
-    window = (probes >= RHO_RANGE[0]) & (probes <= RHO_RANGE[1])
-    w_probes, w_post = probes[window], post[window]
-    i = int(np.argmax(w_post))
-    half = w_probes[w_post >= w_post[i] / 2.0]
-    fit.rho, fit.low, fit.high = float(w_probes[i]), float(half.min()), float(half.max())
-    if fit.rho >= RHO_IMPLAUSIBLE:
-        fit.notes.append(f"rho {fit.rho:.0%} is implausibly high (SoupX refuses over "
-                         f"{RHO_IMPLAUSIBLE:.0%} unless forced): check the clusters and the raw matrix.")
-    elif fit.rho >= RHO_HIGH:
-        fit.notes.append(f"rho {fit.rho:.0%} is high: a fifth or more of each droplet's RNA is ambient.")
-    if fit.rho <= RHO_RANGE[0]:
-        fit.notes.append("At the 1% floor SoupX searches from: little ambient RNA.")
-    return fit
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 # ---------------------------------------------------------------------------

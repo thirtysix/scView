@@ -732,19 +732,7 @@ class EnrichmentError(ValueError):
 
 def _r_density(x, bw=1.0, n=512):
     """R's ``density(x, bw = bw)``, gaussian: linear binning on a grid of 2n, FFT, n points."""
-    lo0, hi0 = float(x.min()) - 3 * bw, float(x.max()) + 3 * bw
-    lo, up = lo0 - 4 * bw, hi0 + 4 * bw
-    delta = (up - lo) / (n - 1)
-    pos = (x - lo) / delta
-    ix = np.floor(pos).astype(np.int64)
-    fx = pos - ix
-    y = (np.bincount(ix, weights=1 - fx, minlength=2 * n) + np.bincount(ix + 1, weights=fx, minlength=2 * n))[:2 * n] / x.size
-    grid = np.linspace(0, 2 * (up - lo), 2 * n)
-    grid[n + 1:] = -grid[n - 1:0:-1]
-    kernel = np.exp(-0.5 * (grid / bw) ** 2) / (bw * np.sqrt(2 * np.pi))
-    conv = np.maximum(0.0, np.fft.ifft(np.fft.fft(y) * np.conj(np.fft.fft(kernel))).real[:n])
-    xout = np.linspace(lo0, hi0, n)
-    return xout, np.interp(xout, np.linspace(lo, up, n), conv)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def match_background(gc, query, n, rng):

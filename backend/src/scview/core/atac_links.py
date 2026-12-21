@@ -108,21 +108,7 @@ def r_density(values):
     binning on a 512-point grid, a circular convolution of twice that length, then interpolation.
     With bandwidth 1 and a range of thousands the grid is far coarser than the kernel, so the result
     is spiky rather than smooth: that is what Signac's weights are made of, and it is kept."""
-    n = DENSITY_N
-    x = np.asarray(values, dtype=np.float64)
-    start, stop = x.min() - 3.0, x.max() + 3.0
-    lo, up = start - 4.0, stop + 4.0
-    pos = (x - lo) / ((up - lo) / (n - 1))
-    ix = np.floor(pos).astype(np.int64)
-    fx = pos - ix
-    each = 1.0 / x.size
-    y = (np.bincount(ix, (1.0 - fx) * each, minlength=2 * n) + np.bincount(ix + 1, fx * each, minlength=2 * n))[:2 * n]
-    kords = np.linspace(0.0, (2 * n - 1) / (n - 1) * (up - lo), 2 * n)
-    kords[n + 1:] = -kords[n - 1:0:-1]
-    kernel = np.exp(-0.5 * kords * kords) / np.sqrt(2.0 * np.pi)
-    smooth = np.maximum(0.0, np.fft.ifft(np.fft.fft(y) * np.conj(np.fft.fft(kernel))).real[:n])
-    grid = np.linspace(start, stop, n)
-    return grid, np.interp(grid, np.linspace(lo, up, n), smooth)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 class BackgroundSampler:

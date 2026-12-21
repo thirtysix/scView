@@ -373,118 +373,21 @@ def window_stats(bg, rna_window, prot_window):
 def qclass2(x):
     """mclust's ``qclass(x, 2)``: the two-class split at the quantiles its univariate
     mixture starts from (1 = lower, 2 = upper); None for a constant row."""
-    x = np.asarray(x, dtype=np.float64)
-    if x.size < 2 or x.max() == x.min():
-        return None
-    eps = np.std(x, ddof=1) * math.sqrt(EM_EPS)
-    q = np.array([np.nan])
-    n = 2
-    while q.size < 3:
-        n += 1
-        q = np.unique(np.quantile(x, np.linspace(0.0, 1.0, n)))
-    if q.size > 3:
-        drop = np.argsort(np.diff(q), kind="stable")[:q.size - 3]
-        q = np.delete(q, drop)
-    q[0] = x.min() - eps
-    q[-1] = x.max() + eps
-    cl = np.zeros(x.size, dtype=np.int64)
-    for i in range(2):
-        cl[(x >= q[i]) & (x < q[i + 1])] = i + 1
-    return cl
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _em2(X, z1, equal):
     """mclust ``me`` for 2 univariate components on each row of ``X`` from the start
     responsibilities ``z1`` of component 1: model "E" (``equal`` variance) or "V".
     Returns (component means (rows x 2), log-likelihood, fit ok)."""
-    m, n = X.shape
-    mu = np.full((m, 2), np.nan)
-    ll = np.full(m, np.nan)
-    ok = np.zeros(m, dtype=bool)
-    active = np.arange(m)
-    Xa, za = X, z1.copy()
-    hold = np.full(m, np.inf)
-    log2pi = math.log(2 * math.pi)
-    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
-        for _ in range(EM_MAX_ITER):
-            z2 = 1.0 - za
-            n1 = za.sum(axis=1)
-            n2 = n - n1
-            m1 = (za * Xa).sum(axis=1) / n1
-            m2 = (z2 * Xa).sum(axis=1) / n2
-            d1 = Xa - m1[:, None]
-            d2 = Xa - m2[:, None]
-            s1 = (za * d1 * d1).sum(axis=1)
-            s2 = (z2 * d2 * d2).sum(axis=1)
-            if equal:
-                v1 = v2 = (s1 + s2) / n
-            else:
-                v1, v2 = s1 / n1, s2 / n2
-            bad = ~(v1 > EM_EPS) | ~(v2 > EM_EPS) | ~np.isfinite(m1) | ~np.isfinite(m2)
-            l1 = np.log(n1 / n)[:, None] - 0.5 * (log2pi + np.log(v1))[:, None] - d1 * d1 / (2 * v1)[:, None]
-            l2 = np.log(n2 / n)[:, None] - 0.5 * (log2pi + np.log(v2))[:, None] - d2 * d2 / (2 * v2)[:, None]
-            lse = np.logaddexp(l1, l2)
-            hood = lse.sum(axis=1)
-            za = np.exp(l1 - lse)
-            err = np.abs(hood - hold) / (1.0 + np.abs(hood))
-            hold = hood
-            done = bad | ~np.isfinite(hood) | (err <= EM_TOL)
-            # Mclust then takes one more M-step from the last E-step when the mixing
-            # proportions still move (summary.mclustBIC: sum of squares > sqrt(eps)).
-            q1 = za.sum(axis=1)
-            again = 2 * ((n1 - q1) / n) ** 2 > math.sqrt(EM_EPS)
-            f1 = np.where(again, (za * Xa).sum(axis=1) / q1, m1)
-            f2 = np.where(again, ((1.0 - za) * Xa).sum(axis=1) / (n - q1), m2)
-            rows = active[done]
-            mu[rows, 0], mu[rows, 1] = f1[done], f2[done]
-            ll[rows] = hood[done]
-            ok[rows] = ~(bad[done] | ~np.isfinite(hood[done]))
-            if done.all():
-                return mu, ll, ok
-            keep = ~done
-            active, Xa, za, hold = active[keep], Xa[keep], za[keep], hold[keep]
-        mu[active, 0], mu[active, 1] = m1[keep], m2[keep]  # not converged: the last estimate
-        ll[active] = hood[keep]
-        ok[active] = True
-    return mu, ll, ok
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def lower_means(X):
     """Each row's mean of mixture component 1 (the lower start class), as
     ``Mclust(x, G = 2)$parameters$mean[1]``: "E" and "V" fitted, the larger BIC kept.
     Returns (means, fit ok); a row whose fits both fail gets its lower-half mean."""
-    X = np.asarray(X, dtype=np.float64)
-    m, n = X.shape
-    out = np.full(m, np.nan)
-    fitted = np.zeros(m, dtype=bool)
-    if m == 0:
-        return out, fitted
-    step = max(1, DSB_BLOCK_VALUES // max(n, 1))
-    for r0 in range(0, m, step):
-        B = X[r0:r0 + step]
-        med = np.median(B, axis=1)
-        lo, hi = B.min(axis=1), B.max(axis=1)
-        z1 = (B < med[:, None]).astype(np.float64)
-        odd = np.flatnonzero((med == lo) | (med == hi))
-        usable = np.ones(B.shape[0], dtype=bool)
-        for i in odd:
-            cl = qclass2(B[i])
-            if cl is None:
-                usable[i] = False
-            else:
-                z1[i] = (cl == 1).astype(np.float64)
-        muE, llE, okE = _em2(B, z1, True)
-        muV, llV, okV = _em2(B, z1, False)
-        bicE = 2 * llE - 4 * math.log(n)
-        bicV = 2 * llV - 5 * math.log(n)
-        useV = okV & (~okE | (bicV > bicE))
-        res = np.where(useV, muV[:, 0], muE[:, 0])
-        good = (okE | okV) & usable
-        with np.errstate(invalid="ignore"):
-            fallback = np.where(z1.sum(axis=1) > 0, (z1 * B).sum(axis=1) / np.maximum(z1.sum(axis=1), 1), B.mean(axis=1))
-        out[r0:r0 + step] = np.where(good, res, fallback)
-        fitted[r0:r0 + step] = good
-    return out, fitted
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def step1_empty(counts, mean, sd):
