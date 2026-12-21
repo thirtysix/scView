@@ -157,3 +157,52 @@ async def test_de_trend_route_says_vaccine_once():
     assert len(hit) == 1 and hit[0].startswith("'Vaccine' and the levels coincide")
     assert "a gene's trend along the levels" in hit[0] and "Add 'library'" not in hit[0]
     assert r.trend["blocked_on"] == "donor_id"
+
+
+# Review of v1.05 (three defects in the first version).
+
+def _cross_sectional(sample_name: str) -> pd.DataFrame:
+    """30 donors, 5 per severity level, each on one level; 'clin0' is v1 on L1 and L6, v0 on
+    L2-L5 (a function of the level), 'batch' likewise (b1 on L1-L3, b2 on L4-L6)."""
+    rng = np.random.default_rng(1)
+    levels = ["L1", "L2", "L3", "L4", "L5", "L6"]
+    d_level = np.repeat(np.arange(6), 5)
+    donor = rng.integers(0, 30, 30000)
+    obs = pd.DataFrame({
+        sample_name: pd.Categorical([f"donor{d}" for d in donor]),
+        "severity": pd.Categorical(np.array(levels)[d_level[donor]], categories=levels),
+        "clin0": pd.Categorical([f"v{x}" for x in np.array([1, 0, 0, 0, 0, 1])[d_level[donor]]]),
+        "batch": pd.Categorical(np.where(d_level[donor] < 3, "b1", "b2")),
+        "celltype": pd.Categorical(rng.choice(["T", "B", "NK", "Mono"], 30000)),
+    }, index=[f"c{i}" for i in range(30000)])
+    return obs
+
+
+@pytest.mark.parametrize("sample_name", ["donor_id", "specimen"])
+def test_a_column_that_is_a_function_of_the_level_gets_no_advice_the_app_refuses(sample_name):
+    obs = _cross_sectional(sample_name)
+    levels = list(obs["severity"].cat.categories)
+    r = composition_test(obs, "severity", sample_name, "celltype", conditions=levels, trend="linear")
+    assert not any("'clin0'" in w for w in r.warnings)  # a coarser copy of the levels
+    batch = [w for w in r.warnings if w.startswith("'batch' and the levels")]
+    assert len(batch) == 1
+    assert "covariate here (it would stand for the levels)" in batch[0]
+    assert "Add 'batch'" not in batch[0] and "share their levels" not in batch[0]
+    with pytest.raises(CompositionError, match="confounded"):
+        composition_test(obs, "severity", sample_name, "celltype", conditions=levels, trend="linear",
+                         covariates=["batch"])
+
+
+def test_the_value_cap_counts_the_compared_samples_only():
+    obs = _obs()
+    other = obs.iloc[:700].copy()
+    other.index = [f"x{i}" for i in range(700)]
+    other["Visit"] = "V0"
+    other["Vaccine"] = [f"cohort{i % 7}" for i in range(700)]
+    v = obs["Vaccine"].astype(str).to_numpy().copy()
+    v[:200] = "unknown"
+    both = pd.concat([obs.assign(Vaccine=v).astype(str), other.astype(str)]).astype("category")
+    sides = {lv: (both["Visit"] == lv).to_numpy() for lv in LEVELS}
+    hits = confounding.level_coincidence(both, sides, skip=["Visit", "celltypes"], sample_key="sample")
+    assert [h["column"] for h in hits] == ["Vaccine"]
+
