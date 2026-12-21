@@ -1,11 +1,13 @@
 """v1.05: the co-pilot gets every stored result of a kind, not only the newest
 (QA round 14: asked about a DE trend that existed as an older result, it said there
 was none), and a composition / DE fact says which cells it used and how the samples
-were paired or blocked (sub-shares were read as shares of all cells)."""
+were paired or blocked (sub-shares were read as shares of all cells). Also: why there
+is no literature on a server without literature search."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -19,9 +21,14 @@ from scview.core import pseudobulk, result_facts, results_store
 from scview.core.assistant import build_grounding_context
 from scview.core.claims import Vocab, check_answer, resolve_tag
 from scview.core.composition import composition_test
+from scview.core.rag.router import asks_for_literature
 from tests.test_composition_design import _obs as _depot_obs
 from tests.test_de_trend_api import _req
+from tests.test_mcp import msigdb_dir, test_settings  # noqa: F401 - fixtures
 from tests.test_pseudobulk_trend import _adata
+
+API = "/api/v1"
+
 
 class _StoredAdaptor:
     """An adaptor the results store can file results for (its path names the dataset)."""
@@ -203,3 +210,35 @@ def test_composition_facts_say_the_subset_and_the_blocking_and_list_every_run(tm
     results_store.flush()
     _, cites = comp.grounding_lines(adaptor, adata.obs)
     assert len(cites) == 2
+
+
+# --- literature search not set up -------------------------------------------------
+
+
+def _register(dm, did: str) -> str:
+    d = Path(dm.data_dir) / "uploads" / did
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "metadata.json").write_text(json.dumps({"id": did, "name": did, "status": "ready"}))
+    a = ad.AnnData(np.random.default_rng(0).poisson(0.3, size=(60, 20)).astype("float32"))
+    a.var_names = [f"G{i}" for i in range(20)]
+    a.obs_names = [f"C{i}" for i in range(60)]
+    a.obs["cluster"] = pd.Categorical(["A"] * 30 + ["B"] * 30)
+    a.write_h5ad(d / "data.h5ad")
+    return did
+
+
+async def test_a_literature_question_without_literature_search_is_told_why(client, dataset_manager):
+    assert asks_for_literature("What does the literature say about cluster A?")
+    assert asks_for_literature("Is this reported in other studies?")
+    assert not asks_for_literature("Which genes mark cluster A?")
+    did = _register(dataset_manager, "lit1")
+    r = await client.post(f"{API}/datasets/{did}/assistant/chat",
+                          json={"query": "What does the literature say about cluster A?"})
+    assert r.status_code == 200, r.text
+    body = r.json()  # no LLM key in tests: the answer lays out the context
+    assert ("Literature and tutorial search is not set up on this scView server (no literature database "
+            "is configured on it)") in body["answer"]
+    assert "not that scView lacks it" in body["answer"]
+    assert "app:literature" in [s["ref"] for s in body["sources"]]
+    r = await client.post(f"{API}/datasets/{did}/assistant/chat", json={"query": "Which genes mark cluster A?"})
+    assert "app:literature" not in [s["ref"] for s in r.json()["sources"]]

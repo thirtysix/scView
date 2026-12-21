@@ -1238,6 +1238,29 @@ def build_feature_context() -> tuple[str, list[ChatSource]]:
                         evidence=text)])
 
 
+# Why literature search is off (Settings.rag_disabled_reason), in the user's terms.
+_LITERATURE_OFF_WHY = {
+    "no_database": "no literature database is configured on it",
+    "no_api_key": "a literature database is configured but no DeepInfra key is set",
+    "provider": "its search runs on DeepInfra and this server sends questions to another provider",
+}
+
+
+def literature_off_context(reason: str | None) -> tuple[str, list[ChatSource]]:
+    """A fact for a literature question on a server without literature search: the
+    model once said "scView doesn't include a literature-search feature" (QA round 14)."""
+    if not reason:
+        return "", []
+    why = _LITERATURE_OFF_WHY.get(reason, "it is not configured")
+    text = (f"- Literature and tutorial search is not set up on this scView server ({why}), so no papers "
+            "or tutorial pages are in this context. If the user asks for literature, say that literature "
+            "search is not set up on this server (whoever runs it can set it up), not that scView lacks it; "
+            "answer from the dataset's facts and mark general knowledge as general.")
+    return (f"## Literature search [app:literature]\n{text}",
+            [ChatSource(kind="app", ref="app:literature", detail="literature search not set up on this server",
+                        evidence=text)])
+
+
 def build_app_context(
     datasets: list[dict] | None, view_context: dict | None = None
 ) -> tuple[str, list[ChatSource]]:

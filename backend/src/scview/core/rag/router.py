@@ -188,6 +188,19 @@ _RESULT_FACET_HINTS = {
 }
 
 
+# A question that asks for papers or what is known: on a server without literature
+# search the co-pilot is told why there are none (assistant.literature_off_context).
+_LITERATURE_ASK_RE = re.compile(
+    r"\b(?:literature|papers?|publications?|published|pubmed|what is known|known (?:to|about|for)|"
+    r"reported|references?|citations?|prior work|(?:other|previous|earlier|published) stud(?:y|ies))\b",
+    re.I,
+)
+
+
+def asks_for_literature(query: str) -> bool:
+    return bool(_LITERATURE_ASK_RE.search(query or ""))
+
+
 def named_result_facets(query: str) -> list[str]:
     """The facets of the stored results ``query`` names (cytokine response, miloDE,
     pseudobulk, CRISPR, programs, communication, ...)."""
