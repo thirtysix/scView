@@ -349,6 +349,9 @@ async def test_public_search_and_check_past_the_wait_are_jobs(client, dataset_ma
     done.pop("authors_note", None), quick.pop("authors_note", None)
     assert done == quick and quick["datasets"][0]["dataset_version_id"] == LIVER_B
     quick, done = await quick_then_job(monkeypatch, "check_public_dataset", {"dataset_version_id": LIVER_B})
+    # free disk moves while other tests (xdist workers) write: compare everything else
+    for r in (quick, done):
+        r.get("disk", {}).pop("free_bytes", None)
     assert done == quick and quick["memory"]
 
 
