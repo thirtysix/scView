@@ -123,3 +123,25 @@ async def test_a_large_dataset_is_checked_on_a_sample_read_from_its_counts_file(
     assert r.status_code == 200, r.text
     ds = (await client.get(f"{API}/datasets/mcl")).json()
     assert "scview_leiden_r2.0_merged" in [c["name"] for c in ds["obs_columns"]]
+
+
+def test_the_sampled_estimates_follow_the_measured_run(monkeypatch):
+    """QA-14 in large mode (354,958 cells, Leiden 0.5 with 2 passes, 24 clusters; 2 CPUs, 2 BLAS threads): a sample of
+    29,984 cells with 22.58M stored values took 66.9 s warm and raised RssAnon by 1.47 GB (1.54 GB in a first run)."""
+    from tests.test_hvg_sensitivity import _rec
+
+    rec = _rec(resolution=0.5, leiden_iterations=2)
+    codes = np.repeat(np.arange(24), 354_958 // 24 + 1)[:354_958]
+    p = mc.Plan("scview_leiden_r0.5", True, codes, [str(i) for i in range(24)], rec)
+    p.sample = np.arange(29_984)
+    monkeypatch.setattr(mc, "_sample_values", lambda adata, plan: 22_576_012)
+
+    class Big:  # what sample_need reads of a large dataset
+        n_vars, n_obs = 35_476, 354_958
+        uns = {"scview_large": {}}
+
+    monkeypatch.setattr("scview.core.large_mode.is_large", lambda obj: True)
+    gb = mc.sample_need(Big(), p) / 2**30
+    assert 1.54 * 1.1 <= gb <= 1.54 * 1.4, gb  # above the measured peak, with room, not far above
+    est = mc.plan_seconds(Big(), p)
+    assert abs(est - 66.9) <= 0.2 * 66.9, est

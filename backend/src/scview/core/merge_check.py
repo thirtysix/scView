@@ -109,8 +109,8 @@ HOST_SHARE = 0.5  # a checked cluster belongs to the training group holding more
 PART_SHARE = 0.2  # a training cluster holding this share of a checked cluster is one of its parts
 MAX_PAIRS = 200
 MAX_GROUPS = 100
-# Cells a sampled check runs on (large-dataset mode, or over hvg_sensitivity.MAX_CELLS cells):
-# research/v105/clusterqc/notes.md section 3 for the memory and the time.
+# Cells a sampled check runs on (large-dataset mode, or over hvg_sensitivity.MAX_CELLS cells): about
+# 1.9 GB and 70 s on QA-14's PBMC nuclei (SAMPLE_* below).
 SAMPLE_CELLS = 30_000
 SAMPLE_SEED = 0
 RESOLUTION_TRIES = 6  # quick counts of the training graph's clusters to match the cluster count
@@ -141,8 +141,17 @@ MATCH_RESOLUTION_FACTOR = 1.4  # the resolution found against the checked one (1
 PAIRS_PER_GROUP = 1.5
 SECONDS_PER_PAIR = 0.022
 first_run_seconds = hs.first_run_seconds  # numba's compile still to come (core/numba_warm.py)
-# Reading a sample's counts from a large dataset's counts file, per million stored values
-SAMPLE_READ_SECONDS_PER_M_VALUES = 0.5
+# A sampled check (research/v105/clusterqc/notes.md sections 4-5), measured 2026-12-21 in a container with 2 CPUs and
+# 2 BLAS threads on QA-14's 354,958-cell large dataset (sample 29,984 cells, 22.6M stored values): reading the
+# sample's counts from the counts file 4.7 s (0.21 s a million values); the rest 62 s warm against 42 s from
+# ``estimate_seconds`` (fitted on up to 13,836 cells; Leiden on the 30,000-cell training graph and matching its
+# count take longer), so a sampled check's estimate is scaled by SAMPLE_TIME_FACTOR. Memory: the sample's counts as
+# read (float32 values, int64 indices in the counts file) beside recluster_need's 20 B a value: RssAnon rose
+# 1.47-1.54 GB there (warm, cold) and 1.58 GB on a 200k-cell synthetic large dataset, against 1.59 / 1.58 GB
+# without the read and 1.86 / 1.84 GB with it.
+SAMPLE_READ_SECONDS_PER_M_VALUES = 0.2
+SAMPLE_TIME_FACTOR = 1.45
+SAMPLE_READ_BYTES_PER_VALUE = 12
 
 
 class MergeCheckError(ValueError):
@@ -305,7 +314,7 @@ def plan_seconds(adata, p: Plan) -> float:
     """``estimate_seconds`` for the cells the plan checks, plus reading a sample's counts."""
     out = estimate_seconds(p.n_cells, p.rec, len(p.names), p.match_count)
     if p.sample is not None:
-        out += SAMPLE_READ_SECONDS_PER_M_VALUES * _sample_values(adata, p) / 1e6
+        out = SAMPLE_TIME_FACTOR * out + SAMPLE_READ_SECONDS_PER_M_VALUES * _sample_values(adata, p) / 1e6
     return round(out, 1)
 
 
@@ -779,11 +788,12 @@ def _sample_values(adata, p: Plan) -> int:
 
 def sample_need(adata, p: Plan) -> int:
     """Estimated peak of a sampled check: ``hvg_sensitivity.recluster_need`` for the sample (its
-    counts held, the split's halves, the training half's re-clustering) and the bounded reads."""
+    counts held, the split's halves, the training half's re-clustering), the sample's counts as read
+    (``SAMPLE_READ_BYTES_PER_VALUE``) and what a large dataset holds open."""
     from scview.core import large_mode
 
     n_genes = int(adata.n_vars)
-    return int(_sample_values(adata, p) * hs.RECLUSTER_BYTES_PER_VALUE
+    return int(_sample_values(adata, p) * (hs.RECLUSTER_BYTES_PER_VALUE + SAMPLE_READ_BYTES_PER_VALUE)
                + p.n_cells * min(int(p.rec.n_top_genes), n_genes) * hs.RECLUSTER_BYTES_PER_CELL_GENE
                + (large_mode.held_bytes(int(adata.n_obs)) if large_mode.is_large(adata) else 0))
 
