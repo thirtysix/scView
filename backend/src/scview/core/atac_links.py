@@ -61,6 +61,7 @@ from scipy.special import ndtr
 
 from scview.core import atac, gene_annotation, genome_seq, results_store
 from scview.core.atac import MATRIX, AtacCancelled, AtacError, _bh
+from scview.core.atac_motifs import _r_density
 from scview.core.genome_build import standard_chromosomes
 
 logger = logging.getLogger(__name__)
@@ -104,11 +105,11 @@ METHOD = ("Signac's LinkPeaks: Pearson r of peak counts with log-normalised RNA,
 
 
 def r_density(values):
-    """R's ``density(values, bw = 1)`` on its 512 points (stats 4.6, gaussian): (x, y). Linear
-    binning on a 512-point grid, a circular convolution of twice that length, then interpolation.
-    With bandwidth 1 and a range of thousands the grid is far coarser than the kernel, so the result
-    is spiky rather than smooth: that is what Signac's weights are made of, and it is kept."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """R's ``density(values, bw = 1)`` on its ``DENSITY_N`` points: (x, y), from
+    ``atac_motifs._r_density`` (the one implementation). With bandwidth 1 and a range of
+    thousands the 512-point grid is far coarser than the kernel, so the result is spiky rather
+    than smooth: that is what Signac's weights are made of, and it is kept."""
+    return _r_density(values, 1.0, DENSITY_N)
 
 
 class BackgroundSampler:
@@ -441,7 +442,7 @@ def iter_links(store, rows, cell_mask, read_genes, genes, peak_names, chrom, sta
 
 REPLAY_CONSTANTS = ("DISTANCE", "MIN_CELLS", "SCORE_CUTOFF", "N_SAMPLE", "P_CUTOFF", "SEED", "OUTSIDE", "DENSITY_N",
                     "LINK_BLOCK_VALUES", "PRODUCT_VALUES", "RNA_BATCH_BYTES", "MAX_RNA_BATCH", "GC_BATCH")
-REPLAY_CODE = (_selection_hash, r_density, BackgroundSampler, ByPeak, signac_bases, peak_widths, peak_gc, place_genes, order_genes, signed_distance,
+REPLAY_CODE = (_selection_hash, _r_density, r_density, BackgroundSampler, ByPeak, signac_bases, peak_widths, peak_gc, place_genes, order_genes, signed_distance,
                iter_links)
 
 

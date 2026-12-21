@@ -38,8 +38,8 @@ package documentation (SoupX is GPL-2; no code of it is used):
 - **Correction** (``correct_counts``, the pipeline's ``ambient_correction`` step, opt-in):
   SoupX's ``adjustCounts`` subtraction for each cell alone (``clusters = FALSE``): rho x
   the cell's UMIs are removed, shared out in proportion to the soup profile over the
-  genes the cell has counts for, never below zero (the water-filling SoupX calls
-  ``alloc``); then rounded to whole counts per cell (largest remainders, so every value
+  genes the cell has counts for, never below zero (water-filling: what a gene cannot
+  give is shared out again over the others, ``_alloc_row``); then rounded to whole counts per cell (largest remainders, so every value
   stays at or below the original count). The original counts stay in
   ``layers[ORIGINAL_LAYER]``; reset to counts restores them.
 
