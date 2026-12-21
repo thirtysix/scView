@@ -112,6 +112,19 @@ def test_the_nb_fit_is_the_maximum_likelihood():
     assert hashing.nb_fit(np.zeros(10)) == (math.inf, 0.0)
 
 
+@pytest.mark.parametrize("size,mu,p,want", [
+    # p a hair above a step of the CDF: R 4.6.1's qnbinom gives the next count once p is
+    # about 9 eps (relative) above it, and the count itself within about 8 eps.
+    (20.205630313801116, 35.233185094524231, 0.99997149458044987, 87),  # 86's CDF + 32 eps
+    (0.44852072477994925, 0.68950415887139249, 0.8375936055129537, 2),  # 1's CDF + 32 eps
+    (2.181272025109755, 10.642193506223963, 0.77844347454282525, 16),  # 15's CDF + 32 eps
+    (20.205630313801116, 35.233185094524231, 0.99997149458044365, 86),  # 86's CDF + 4 eps
+    (2.181272025109755, 10.642193506223963, 0.77844347454282037, 15),  # 15's CDF + 4 eps
+])
+def test_the_quantile_tolerance_is_rs(size, mu, p, want):
+    assert hashing.nb_quantile(size, mu, p) == want
+
+
 def test_the_quantile_is_rs_qnbinom():
     ref = pd.read_csv(FIX / "qnbinom_reference.tsv", sep="\t")
     for r in ref.itertuples():
@@ -294,6 +307,14 @@ def test_hasheddrops_leaves_out_a_tag_with_no_ambient():
     assert np.isnan(st["lfc2"]).all() and st["used"].tolist() == [1, 2]
     call = hashing.hashed_drops(x, tags, ambient=np.array([0.0, 10.0, 12.0]))
     assert call.thresholds["doublet_lfc2"] is None and not (call.cls == "Doublet").any()
+
+
+def test_hasheddrops_refuses_when_one_tag_is_left():
+    rng = np.random.default_rng(3)
+    x = np.column_stack([rng.poisson(60, 300), np.where(rng.random(300) < 0.98, 0, 40)]).astype(float)
+    assert hashing.ambient_profile(x)[1] == 0.0
+    with pytest.raises(hashing.HashingError, match="B has none"):
+        hashing.hashed_drops(x, ["A", "B"])
 
 
 def test_an_empty_background_group_is_refused_with_a_reason():

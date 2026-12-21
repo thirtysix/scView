@@ -473,12 +473,16 @@ def nb_fit(values: np.ndarray) -> tuple[float, float]:
 
 def nb_quantile(size: float, mu: float, q: float = POSITIVE_QUANTILE) -> int:
     """R's ``qnbinom(q, size, mu = mu)``: the smallest count whose CDF reaches
-    ``q`` (with R's 64-epsilon fuzz); Poisson when ``size`` is infinite."""
+    ``q``; Poisson when ``size`` is infinite. A CDF within 8 eps (relative) below ``q``
+    counts as reaching it: on R 4.6.1, qnbinom/qpois still give count k for p about 8-9
+    eps above k's CDF and k + 1 from 16 eps (black-box runs; a 64-eps allowance
+    agreed with R on 293 of 468 such cases, 8 eps on 460, none at all on 389; scipy's
+    CDF itself is up to ~12 eps off R's, which accounts for the rest)."""
     from scipy import stats
 
     if mu <= 0:
         return 0
-    target = q * (1 - 64 * np.finfo(float).eps)
+    target = q * (1 - 8 * np.finfo(float).eps)
     dist = stats.poisson(mu) if math.isinf(size) else stats.nbinom(size, size / (size + mu))
     hi = max(16, int(dist.ppf(q)) + 2)
     while dist.cdf(hi) < target:
@@ -673,9 +677,17 @@ def hashed_drops(counts: np.ndarray, tags: list[str], ambient: np.ndarray | None
     MADs (over the non-doublets) and ``CONFIDENT_MIN``. Both comparisons are strict
     (a value on the threshold is not called; checked on R). With 2 usable tags there
     are no doublet calls. hashedDrops calls no negatives: the cells that are neither
-    are "Negative" here (not assigned). ``hash_margin`` is ``lfc``."""
+    are "Negative" here (not assigned). ``hash_margin`` is ``lfc``. Fewer than 2 tags
+    with an ambient level above 0 is a HashingError (scView's choice: every cell would
+    otherwise come out "Negative" without a word)."""
     counts = np.asarray(counts, dtype=np.float64)
     st = hashed_drops_stats(counts, ambient)
+    if st["used"].size < 2:
+        empty = [tags[j] for j in range(len(tags)) if j not in set(st["used"].tolist())]
+        raise HashingError(
+            f"hashedDrops needs at least 2 tags with background counts, and {', '.join(empty)} "
+            f"{'has' if len(empty) == 1 else 'have'} none (0 in most cells), so it cannot call "
+            "any cell. Pick tags that were used in this experiment, or try HTODemux.")
     lfc, lfc2 = st["lfc"], st["lfc2"]
     n = counts.shape[0]
     doublet = np.zeros(n, dtype=bool)

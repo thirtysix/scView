@@ -502,31 +502,36 @@ def barcode_ranks(
     inflection idea of Lun et al. 2019, Genome Biol 20:63). Returns the UMI totals
     ``{"knee", "inflection"}``; raises ValueError when fewer than 2 distinct totals are left.
 
-    Barcodes are ranked by total, largest first, ties sharing their mean rank; those at or
-    below ``lower`` are dropped, then the first ``exclude_from`` of the rest. The curve is
-    log10 rank against log10 total. A window ``window`` long (arc length in log10 units)
-    starts at each point of the curve that leaves room for it; for each, the chord joins
-    its two ends and its midpoint is the point halfway along it. The knee is the midpoint
-    of the window with the shortest chord among those whose midpoint lies above the chord;
-    the inflection the midpoint of the window whose chord falls most steeply. Windows past
+    Barcodes are ranked by total, largest first, ties sharing their mean rank. Each run of
+    equal totals is one point of the curve, at its mean rank; points at or below ``lower``
+    are dropped, and so are those whose mean rank is ``exclude_from`` or less (a tied run
+    straddling ``exclude_from`` stays when its mean rank is past it). The curve is log10
+    rank against log10 total. A window ``window`` long (arc length in log10 units) starts
+    at each point of the curve that leaves room for it; for each, the chord joins its two
+    ends and its midpoint is the point halfway along it. The knee is the midpoint of the
+    window with the shortest chord among those whose midpoint lies above the chord; the
+    inflection the midpoint of the window whose chord falls most steeply. Windows after
     the first "elbow" (midpoint below the chord, chord gradient under
     ``gradient_threshold``) are ignored, so a curve with two drops reports the first.
 
     Details the help page leaves open were matched to DropletUtils 1.34 by black-box runs
-    on 52 curves: windows are ignored once their midpoint is past the end of the first
-    elbow window; with no window above its chord the knee is the
-    inflection; and a curve shorter than one window gives its last (lowest) point for both."""
+    on 52 hand-made and 240 random curves (80 with a tied run at the top): the knee is
+    sought up to and including the first elbow window, the inflection in every window that
+    starts no later than that window's midpoint; with no window above its chord the knee
+    is the inflection; and a curve shorter than one window gives its last (lowest) point
+    for both. Not matched: when the first window lies on one straight segment (a long tied
+    run at the very top with ``exclude_from = 0``), whether R counts it as an elbow comes
+    down to rounding; 4 of 640 random runs differ there."""
     t = np.asarray(totals, dtype=np.float64).ravel()
-    order = np.argsort(-t, kind="stable")
-    t_sorted = t[order]
-    # mean rank of each run of equal totals
+    t_sorted = np.sort(t)[::-1]
     starts = np.flatnonzero(np.r_[True, t_sorted[1:] != t_sorted[:-1]])
     ends = np.r_[starts[1:], t.size]
-    rank_sorted = np.repeat((starts + 1 + ends) / 2.0, ends - starts)
-    keep = t_sorted > lower
-    t_kept, r_kept = t_sorted[keep][exclude_from:], rank_sorted[keep][exclude_from:]
-    if np.unique(t_kept).size < 2:
-        raise ValueError(f"{np.unique(t_kept).size} distinct totals above {lower:g} "
+    rank = (starts + 1 + ends) / 2.0  # mean rank of each run of equal totals
+    total = t_sorted[starts]
+    keep = (total > lower) & (rank > exclude_from)
+    r_kept, t_kept = rank[keep], total[keep]
+    if t_kept.size < 2:
+        raise ValueError(f"{t_kept.size} distinct totals above {lower:g} "
                          f"after the first {exclude_from}")
     x, y = np.log10(r_kept), np.log10(t_kept)
     step = np.hypot(np.diff(x), np.diff(y))
@@ -541,12 +546,13 @@ def barcode_ranks(
     gradient = (y1 - y0) / (x1 - x0)
     chord_y = y0 + gradient * (xm - x0)
     elbow = (ym < chord_y) & (gradient < gradient_threshold)
-    use = np.ones(start.size, dtype=bool)
+    use = knee_use = np.ones(start.size, dtype=bool)
     if elbow.any():
-        use = start <= start[int(np.argmax(elbow))] + window / 2
+        first_elbow = start[int(np.argmax(elbow))]
+        use, knee_use = start <= first_elbow + window / 2, start <= first_elbow
     steepest = np.flatnonzero(use)[int(np.argmin(gradient[use]))]
     inflection = float(10 ** ym[steepest])
-    bent = np.flatnonzero(use & (ym > chord_y))
+    bent = np.flatnonzero(knee_use & (ym > chord_y))
     if not bent.size:
         return {"knee": inflection, "inflection": inflection}
     chord = np.hypot(x1 - x0, y1 - y0)
