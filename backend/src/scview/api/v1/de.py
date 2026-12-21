@@ -1098,8 +1098,8 @@ async def differential_expression_compare(
         with activity_registry.computing(dataset_id, "pseudobulk_de"):
             resp = await _pseudobulk_compare(adata, body, mask_a, mask_b, dataset_id, adaptor, dm)
         resp.confounding = confounding
-        resp.technology_warnings = _one_sided(obs, body, mask_a, mask_b, resp.replicate_key, extra,
-                                              "pseudobulk", resp.covariates)
+        resp.technology_warnings = await asyncio.to_thread(  # reads obs columns: off the loop
+            _one_sided, obs, body, mask_a, mask_b, resp.replicate_key, extra, "pseudobulk", resp.covariates)
         resp.composition = composition
         resp.sex = sex
         return resp
@@ -1118,7 +1118,7 @@ async def differential_expression_compare(
         obs, {c for c in (body.split_by, body.within_column) if c}, mask_a, mask_b
     )
     guard = _replicate_guard(obs, mask_a, mask_b, key)
-    tech = _one_sided(obs, body, mask_a, mask_b, key, extra)
+    tech = await asyncio.to_thread(_one_sided, obs, body, mask_a, mask_b, key, extra)
     compared = {**_compared(body, n_a, n_b, key), **({"layer": body.layer} if body.layer else {})}
     result_id = _remember(dataset_id, res, compared, adaptor)
     return DEResponse(n_selected=n_a, n_rest=n_b, label=_compare_label(body), genes=res.genes,
@@ -1437,41 +1437,45 @@ async def differential_expression_trend(
         bends = [DEBendGene(gene=g.gene, bend=b[0], stat=b[1] if np.isfinite(b[1]) else None, pval=b[2],
                             pval_adj=b[3])
                  for g in genes if (b := res.bend.get(g.gene)) is not None]
-    sides = {lv: m for lv, m in zip(body.levels, masks)}
-    warnings: list[str] = []
-    rep = repeated_donors(obs, key, masks, body.donor_key, exclude=scoped, covariates=res.covariates,
-                          unit="level")
-    if rep and rep["message"]:
-        warnings.append(rep["message"])
-    person = obs[rep["donor_key"]] if rep else obs[key]
-    people = {lv: int(person[m].nunique()) for lv, m in sides.items()}
-    if not res.paired:
-        d = obs[key].astype(str).where(obs[key].notna())
-        levels_of = pd.Series(level_of[keep], index=d.index[keep]).groupby(d[keep].to_numpy()).nunique()
-        several = sorted(str(x) for x in levels_of[levels_of > 1].index)
-        if several:
-            shown = ", ".join(several[:6]) + (f" and {len(several) - 6} more" if len(several) > 6 else "")
-            warnings.append(
-                f"{len(several)} '{key}' value{'s are' if len(several) > 1 else ' is'} on more than one level "
-                f"but not on every one ({shown}): the design cannot block on them, so their samples are "
-                "treated as independent. Leave the extra samples out (one level per donor), or keep levels "
-                "every donor has.")
-    few = few_donors(people, f"'{rep['donor_key']}' values" if rep else "donors")
-    if few:
-        warnings.append(few.replace("on a side", "on a level"))
-    sizes = obs[key].where(keep).astype(str).where(obs[key].where(keep).notna()).value_counts()
-    small = few_cell_donors({str(k): int(v) for k, v in sizes.items() if v > 0}, "donor")
-    if small:
-        warnings.append(small)
-    batch_key = recorded_batch_key(adata)
-    extra = [batch_key] if batch_key and batch_key != body.split_by else []
-    hit = for_comparison(obs, body.split_by, keep, extra)
-    try:
-        tech = technology_warnings(obs, sides, skip=list(scoped), sample_key=key, extra=extra, what="trend",
-                                   covariates=res.covariates)
-    except Exception as e:  # noqa: BLE001 - a caution, never the reason DE fails
-        logger.warning("Technology check of a DE trend failed: %s", e)
-        tech = []
+    def _checks():  # every obs column read once more per check: off the loop (review of v1.05)
+        sides = {lv: m for lv, m in zip(body.levels, masks)}
+        warnings: list[str] = []
+        rep = repeated_donors(obs, key, masks, body.donor_key, exclude=scoped, covariates=res.covariates,
+                              unit="level")
+        if rep and rep["message"]:
+            warnings.append(rep["message"])
+        person = obs[rep["donor_key"]] if rep else obs[key]
+        people = {lv: int(person[m].nunique()) for lv, m in sides.items()}
+        if not res.paired:
+            d = obs[key].astype(str).where(obs[key].notna())
+            levels_of = pd.Series(level_of[keep], index=d.index[keep]).groupby(d[keep].to_numpy()).nunique()
+            several = sorted(str(x) for x in levels_of[levels_of > 1].index)
+            if several:
+                shown = ", ".join(several[:6]) + (f" and {len(several) - 6} more" if len(several) > 6 else "")
+                warnings.append(
+                    f"{len(several)} '{key}' value{'s are' if len(several) > 1 else ' is'} on more than one level "
+                    f"but not on every one ({shown}): the design cannot block on them, so their samples are "
+                    "treated as independent. Leave the extra samples out (one level per donor), or keep levels "
+                    "every donor has.")
+        few = few_donors(people, f"'{rep['donor_key']}' values" if rep else "donors")
+        if few:
+            warnings.append(few.replace("on a side", "on a level"))
+        sizes = obs[key].where(keep).astype(str).where(obs[key].where(keep).notna()).value_counts()
+        small = few_cell_donors({str(k): int(v) for k, v in sizes.items() if v > 0}, "donor")
+        if small:
+            warnings.append(small)
+        batch_key = recorded_batch_key(adata)
+        extra = [batch_key] if batch_key and batch_key != body.split_by else []
+        hit = for_comparison(obs, body.split_by, keep, extra)
+        try:
+            tech = technology_warnings(obs, sides, skip=list(scoped), sample_key=key, extra=extra, what="trend",
+                                       covariates=res.covariates)
+        except Exception as e:  # noqa: BLE001 - a caution, never the reason DE fails
+            logger.warning("Technology check of a DE trend failed: %s", e)
+            tech = []
+        return warnings, rep, people, hit, tech
+
+    warnings, rep, people, hit, tech = await asyncio.to_thread(_checks)
     scope = body.within_values() if body.within_column and body.within_value is not None else None
     comparison = {
         "mode": "trend", "column": body.split_by, "levels": list(body.levels), "scores": res.scores,
