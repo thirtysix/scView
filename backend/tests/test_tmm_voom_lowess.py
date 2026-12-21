@@ -32,6 +32,17 @@ def test_tmm_with_tied_log_ratios_matches_edger():
     np.testing.assert_allclose(eq.tmm_factors(C, lib), ref[0], rtol=1e-13)
 
 
+def test_tmm_reference_when_most_upper_quartiles_are_zero():
+    """3 of 5 samples sparse: the median upper quartile is 0, and edgeR then takes the sample with the
+    largest sum of sqrt(counts) as the reference, not the one nearest the mean upper quartile."""
+    C = np.loadtxt(FIX / "tmm_sparse.counts.tsv").T
+    ref = np.loadtxt(FIX / "tmm_sparse.factors.tsv")
+    np.testing.assert_allclose(voom.norm_factors(C, "TMM"), ref, rtol=1e-13)
+    # positive but under 1e-20 counts as zero too (black-box: 4.97e-21 switches, 4.97e-20 does not)
+    lib = C.sum(axis=1)
+    assert voom._tmm_reference(C, lib * 1e30) == voom._tmm_reference(C, lib)
+
+
 def test_tmm_pairs_with_nothing_to_compare_get_one():
     # samples 1 and 2 share no counted gene; edgeR gives the pair 1 (black-box)
     y = np.array([[5.0, 0, 0, 0], [0, 3, 4, 0], [1, 1, 1, 1]])
