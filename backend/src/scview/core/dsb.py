@@ -400,9 +400,8 @@ def qclass2(x):
     m = 3
     while True:
         h = (n - 1) * (np.arange(m) / (m - 1))
-        lo = np.floor(h + 4 * EM_EPS).astype(np.int64)
+        lo = np.floor(h).astype(np.int64)
         frac = h - lo
-        frac[np.abs(frac) < 4 * EM_EPS] = 0.0
         hi = np.minimum(lo + 1, n - 1)
         q = np.where(frac > 0, s[lo] + frac * (s[hi] - s[lo]), s[lo])
         breaks = np.unique(q)

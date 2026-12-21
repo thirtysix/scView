@@ -23,6 +23,7 @@ const STATUS_TEXT: Record<string, string> = {
   no_clusters: "Run clustering to estimate it",
   few_clusters: "Too few clusters in this sample",
   no_markers: "No marker genes to estimate from",
+  implausible: "Estimate over 50%: likely failed, set rho by hand",
 };
 
 /** What the rho cell says when there is no estimate. */
