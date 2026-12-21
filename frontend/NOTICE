@@ -199,13 +199,13 @@ Licence: Unlimited (the License field of the package's DESCRIPTION file).
 
 ================================================================================
 MOODS 1.9.4.1 (https://github.com/jhkorhonen/MOODS)
-backend/src/scview/core/atac_motifs.py (motif_threshold) follows MOODS'
-threshold_from_p and its window rule. MOODS is dual-licensed under GPL-3.0 and
-the Biopython License Agreement; scView takes it under the Biopython License
-Agreement, reproduced here.
+backend/src/scview/core/atac_motifs.py: motif_threshold is a port of MOODS'
+threshold_from_p, and the scan's lookahead filtration (prepare, _scan_strand)
+follows MOODS' method. MOODS is dual-licensed under GPL-3.0 and the Biopython
+License Agreement; scView takes it under the Biopython License Agreement,
+reproduced here.
 --------------------------------------------------------------------------------
-Copyright the MOODS authors (https://github.com/jhkorhonen/MOODS; the
-licence file names no copyright holder).
+Copyright (C) 2007-2015 Pasi Rastas, Janne H. Korhonen, Petri Martinmäki
 
                  Biopython License Agreement
 
@@ -574,6 +574,13 @@ the package (Mulè, Martins & Tsang 2022, Nat Commun 13:2099). Listed as
 credit; the package's licence is "CC0 | file LICENSE" (CRAN).
 --------------------------------------------------------------------------------
 Authors: Matthew Mulè, Andrew Martins, John Tsang (NIAID, NIH).
+
+================================================================================
+Colour palettes (frontend/src/lib/colors.ts)
+The categorical palettes use published colour sets: Okabe-Ito (Okabe M, Ito K
+2008, "Color Universal Design"), Paul Tol's muted and light schemes
+(https://personal.sron.nl/~pault/), and the Tableau 20 colours (Tableau
+Software). Credited here as their sources.
 
 ================================================================================
 Third-party software in the Docker images
