@@ -444,9 +444,11 @@ def _rank_window(v: np.ndarray, lo: float, hi: float) -> np.ndarray:
 def tmm_factors(counts: np.ndarray, lib: np.ndarray) -> np.ndarray:
     """TMM normalisation factors (Robinson & Oshlack 2010; edgeR calcNormFactors defaults: 30% of
     log ratios and 5% of abundances trimmed each side, precision weights, reference = the sample
-    whose upper-quartile count fraction is nearest the mean). Same numbers as
-    ``voom.norm_factors(counts, "TMM", lib)``, vectorised over samples."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    whose upper-quartile count fraction is nearest the mean). One implementation serves both
+    pipelines: this is ``voom.norm_factors(counts, "TMM", lib)``."""
+    from scview.core.voom import norm_factors
+
+    return norm_factors(np.asarray(counts, dtype=np.float64), "TMM", np.asarray(lib, dtype=np.float64))
 
 
 def nb_deviance(y: np.ndarray, mu: np.ndarray, phi) -> np.ndarray:
