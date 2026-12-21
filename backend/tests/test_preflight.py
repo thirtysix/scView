@@ -973,9 +973,79 @@ def test_celltypist_estimate_sees_scviews_own_clustering(monkeypatch, tmp_path):
     assert not pf.read_header(path).has_clusters
 
 
+def _ct_need_by(a, monkeypatch, features, groupby: str = "", steps=("cell_type_annotation",)) -> int:
+    monkeypatch.setattr(pf, "_celltypist_features", lambda model: features)
+    params = PipelineParams(annotation_method="celltypist", celltypist_model="Immune_All_Low.pkl",
+                            annotation_groupby=groupby)
+    est = pf.estimate_run(pf.header_from_adata(a), steps=list(steps), params=params)
+    return next(s for s in est.steps if s.step == "cell_type_annotation").transient_bytes
+
+
+def test_celltypist_estimate_votes_over_the_groupby_column_named(monkeypatch, tmp_path):
+    """QA-14 (2026-12-21): a 355k-cell dataset with author labels and no clustering; CellTypist
+    with majority voting over a named column ('celltypes') was estimated with its own
+    over-clustering too (+40 kB a cell, 47.1 GB), although it votes over that column."""
+    shared = frozenset(f"G{i}" for i in range(100))
+    need = _ct_need_by(_ct_adata(), monkeypatch, shared)  # votes over 'leiden'
+    a = _ct_adata(clustered=False)
+    a.obs["celltypes"] = pd.Categorical(["T", "B"] * 500)
+    assert _ct_need_by(a, monkeypatch, shared, groupby="celltypes") == need
+    # from the file's header (preflight of a dataset not open)
+    path = tmp_path / "a.h5ad"
+    a.write_h5ad(path)
+    h = pf.read_header(path)
+    params = PipelineParams(annotation_method="celltypist", annotation_groupby="celltypes")
+    est = pf.estimate_run(h, steps=["cell_type_annotation"], params=params)
+    assert est.steps[0].transient_bytes == need
+    # no groupby named: nothing to vote over, CellTypist clusters the cells itself
+    over = need + 1000 * pf.CT_OVERCLUSTER_PER_CELL
+    assert _ct_need_by(a, monkeypatch, shared) == over
+    # a groupby that names no column: the run falls back to the fallbacks (none here)
+    assert _ct_need_by(a, monkeypatch, shared, groupby="gone") == over
+
+
+def test_celltypist_estimate_follows_the_runs_groupby_rule(monkeypatch):
+    """The estimate and the run (pipeline._resolve_annotation_groupby) share one rule: a
+    'seurat_clusters' column alone is not voted over (the run clusters the cells itself), and
+    a clustering made earlier in the same run is."""
+    from scview.core.pipeline import _resolve_annotation_groupby
+
+    shared = frozenset(f"G{i}" for i in range(100))
+    need = _ct_need_by(_ct_adata(), monkeypatch, shared)
+    a = _ct_adata(clustered=False)
+    a.obs["seurat_clusters"] = pd.Categorical(["0", "1"] * 500)
+    assert _resolve_annotation_groupby(a, PipelineParams()) == ""
+    assert _ct_need_by(a, monkeypatch, shared) == need + 1000 * pf.CT_OVERCLUSTER_PER_CELL
+    assert _resolve_annotation_groupby(a, PipelineParams(annotation_groupby="seurat_clusters")) \
+        == "seurat_clusters"
+    assert _ct_need_by(a, monkeypatch, shared, groupby="seurat_clusters") == need
+    # a constant 'leiden' column is not voted over by the run; the estimate counts on it (the
+    # header does not read values), which errs on the low side only for this odd case
+    b = _ct_adata(clustered=False)
+    b.obs["leiden"] = pd.Categorical(["0"] * 1000)
+    assert _resolve_annotation_groupby(b, PipelineParams()) == ""
+    # clustering in the same run: CellTypist votes over it
+    c = _ct_adata(clustered=False)
+    est = pf.estimate_run(pf.header_from_adata(c), steps=["clustering", "cell_type_annotation"],
+                          params=PipelineParams(annotation_method="celltypist"))
+    assert next(s for s in est.steps if s.step == "cell_type_annotation").transient_bytes == need
+
+
+def test_annotation_groupby_rule():
+    rule = pf.annotation_groupby
+    cols = ["celltypes", "leiden", "scview_leiden_r0.5"]
+    assert rule(cols, "scview_leiden_r0.5", "celltypes") == "celltypes"
+    assert rule(cols, "scview_leiden_r0.5", "") == "scview_leiden_r0.5"
+    assert rule(cols, "", "") == "leiden"
+    assert rule(cols, "scview_leiden_r0.5", "gone") == "leiden"  # falls back, not to the active one
+    assert rule(cols, "", "", varies=lambda c: False) == ""
+    assert rule(["celltypes"], "", "") == ""
+
+
 def test_header_to_dict_leaves_the_gene_names_out():
     h = pf.header_from_adata(_ct_adata(n=10, m=5))
     assert list(h.gene_names) == [f"G{i}" for i in range(5)]
     d = h.to_dict()
     assert "gene_names" not in d and h.gene_names is not None
+    assert "obs_groupings" not in d and h.obs_groupings is not None
     json.dumps(d)
