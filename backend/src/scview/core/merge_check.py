@@ -230,8 +230,11 @@ def _plan(adata, reference: str | None, resolution: float | None, method: str | 
                 base = hs.recorded(adata, None)
                 rec = dataclasses.replace(base, reference=rs.column_name(method, resolution),
                                           method=method, resolution=resolution)
-                return Plan(rec.reference, False, np.asarray(labels.codes, dtype=np.int64),
-                            [str(c) for c in labels.categories], rec, list(rec.notes))
+                p = Plan(rec.reference, False, np.asarray(labels.codes, dtype=np.int64),
+                         [str(c) for c in labels.categories], rec, list(rec.notes))
+                if not for_save and needs_sample(adata):  # as a column's plan, below
+                    _sampled_plan(p)
+                return p
             reference = existing
         rec = hs.recorded(adata, reference)
     except (hs.SensitivityError, rs.SweepError) as exc:

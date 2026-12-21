@@ -145,3 +145,27 @@ def test_the_sampled_estimates_follow_the_measured_run(monkeypatch):
     assert 1.54 * 1.1 <= gb <= 1.54 * 1.4, gb  # above the measured peak, with room, not far above
     est = mc.plan_seconds(Big(), p)
     assert abs(est - 66.9) <= 0.2 * 66.9, est
+
+
+def test_a_sweep_resolution_of_a_dataset_over_the_cell_limit_is_sampled_too(monkeypatch):
+    # The resolution-sweep panel and MCP send {resolution}: that plan ran on every cell (review of v1.05).
+    a = _processed()
+    monkeypatch.setattr(hs, "MAX_CELLS", 500)
+    monkeypatch.setattr(mc, "SAMPLE_CELLS", 400)
+    p = mc.plan(a, resolution=0.7)
+    assert not p.exists and p.sample is not None and p.n_cells <= 400 and p.codes.size == a.n_obs
+    assert mc.plan(a, resolution=0.7, for_save=True).sample is None  # a save merges labels only
+
+
+async def test_a_sweep_resolution_of_a_large_dataset_is_checked_on_a_sample(client, dataset_manager, tmp_data_dir,
+                                                                            monkeypatch):
+    monkeypatch.setattr(mc, "SAMPLE_CELLS", 450)
+    register(tmp_data_dir, "mcs", _large_counts(_processed()))
+    info = (await client.get(f"{API}/datasets/mcs/clustering/merge-check", params={"resolution": 0.7})).json()
+    assert info["available"] is True and info["reference_exists"] is False
+    assert info["sample"] is not None and info["sample"]["n_cells"] <= 450
+    r = await client.post(f"{API}/datasets/mcs/clustering/merge-check", json={"resolution": 0.7})
+    assert r.status_code == 200, r.text
+    events = _events(r.text)
+    assert [e for e, _ in events][-2:] == ["result", "complete"], events[-1]
+    assert events[0][1]["sample"] == info["sample"] and events[-2][1]["sample"]["n_cells"] == info["sample"]["n_cells"]
