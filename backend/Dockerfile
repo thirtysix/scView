@@ -13,6 +13,7 @@ COPY pyproject.toml .
 RUN uv pip install --system -e ".[dev]"
 
 COPY src/ src/
+COPY LICENSE NOTICE /usr/share/doc/scview/
 
 # The container runs as root, so bytecode written into a bind-mounted src/ or
 # tests/ lands root-owned in the host checkout. Set here, not only in compose,
