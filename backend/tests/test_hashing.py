@@ -296,6 +296,14 @@ def test_hasheddrops_leaves_out_a_tag_with_no_ambient():
     assert call.thresholds["doublet_lfc2"] is None and not (call.cls == "Doublet").any()
 
 
+def test_hasheddrops_refuses_when_one_tag_is_left():
+    rng = np.random.default_rng(3)
+    x = np.column_stack([rng.poisson(60, 300), np.where(rng.random(300) < 0.98, 0, 40)]).astype(float)
+    assert hashing.ambient_profile(x)[1] == 0.0
+    with pytest.raises(hashing.HashingError, match="B has none"):
+        hashing.hashed_drops(x, ["A", "B"])
+
+
 def test_an_empty_background_group_is_refused_with_a_reason():
     x, tags = _tiny()
     x = np.column_stack([x, np.zeros(len(x))])  # a tag nobody used
