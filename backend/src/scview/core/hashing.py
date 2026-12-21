@@ -473,12 +473,16 @@ def nb_fit(values: np.ndarray) -> tuple[float, float]:
 
 def nb_quantile(size: float, mu: float, q: float = POSITIVE_QUANTILE) -> int:
     """R's ``qnbinom(q, size, mu = mu)``: the smallest count whose CDF reaches
-    ``q`` (with R's 64-epsilon fuzz); Poisson when ``size`` is infinite."""
+    ``q``; Poisson when ``size`` is infinite. A CDF within 8 eps (relative) below ``q``
+    counts as reaching it: on R 4.6.1, qnbinom/qpois still give count k for p about 8-9
+    eps above k's CDF and k + 1 from 16 eps (black-box runs; a 64-eps allowance
+    agreed with R on 293 of 468 such cases, 8 eps on 460, none at all on 389; scipy's
+    CDF itself is up to ~12 eps off R's, which accounts for the rest)."""
     from scipy import stats
 
     if mu <= 0:
         return 0
-    target = q * (1 - 64 * np.finfo(float).eps)
+    target = q * (1 - 8 * np.finfo(float).eps)
     dist = stats.poisson(mu) if math.isinf(size) else stats.nbinom(size, size / (size + mu))
     hi = max(16, int(dist.ppf(q)) + 2)
     while dist.cdf(hi) < target:

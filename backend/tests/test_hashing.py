@@ -112,6 +112,19 @@ def test_the_nb_fit_is_the_maximum_likelihood():
     assert hashing.nb_fit(np.zeros(10)) == (math.inf, 0.0)
 
 
+@pytest.mark.parametrize("size,mu,p,want", [
+    # p a hair above a step of the CDF: R 4.6.1's qnbinom gives the next count once p is
+    # about 9 eps (relative) above it, and the count itself within about 8 eps.
+    (20.205630313801116, 35.233185094524231, 0.99997149458044987, 87),  # 86's CDF + 32 eps
+    (0.44852072477994925, 0.68950415887139249, 0.8375936055129537, 2),  # 1's CDF + 32 eps
+    (2.181272025109755, 10.642193506223963, 0.77844347454282525, 16),  # 15's CDF + 32 eps
+    (20.205630313801116, 35.233185094524231, 0.99997149458044365, 86),  # 86's CDF + 4 eps
+    (2.181272025109755, 10.642193506223963, 0.77844347454282037, 15),  # 15's CDF + 4 eps
+])
+def test_the_quantile_tolerance_is_rs(size, mu, p, want):
+    assert hashing.nb_quantile(size, mu, p) == want
+
+
 def test_the_quantile_is_rs_qnbinom():
     ref = pd.read_csv(FIX / "qnbinom_reference.tsv", sep="\t")
     for r in ref.itertuples():
