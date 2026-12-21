@@ -328,6 +328,40 @@ def test_barcode_ranks_known_knee_and_too_few_points():
         sm.barcode_ranks(np.r_[np.full(60, 5000.0), np.full(500, 50.0)])  # 1 point above 100
 
 
+def _step_drop():
+    """log10 total against log10 rank, piecewise linear: a plateau, a drop, a short
+    shelf, a steeper drop within half a window of the first, then empties."""
+    r = np.arange(1, int(10 ** 4.6) + 1)
+    return np.floor(10 ** np.interp(np.log10(r), [0.0, 3.0, 3.1, 3.18, 3.26, 4.6], [4.3, 3.8, 3.2, 3.1, 2.2, 0.5]))
+
+
+# Expected: DropletUtils 1.34.0 (R 4.6.1) barcodeRanks on these totals, run as a black box
+# (research/v106/hashing/r/bb09_br.R, bb11b_br.R).
+@pytest.mark.parametrize("totals,kwargs,knee,inflection", [
+    # Windows count up to the one whose midpoint passes the end of the first elbow window:
+    # stopping at the elbow window gives 2,254 here, stopping at its end 405.
+    (_step_drop, {}, 6298.7632464360013, 768.3058275477714),
+    (_step_drop, {"window": 0.4}, 6301.9942400509099, 2624.7746994083809),
+    # Shorter than one window: the lowest point, for both.
+    (lambda: np.r_[np.linspace(5000, 3000, 55), np.full(100, 20.0)], {}, 3000.0, 3000.0),
+    (lambda: np.r_[np.linspace(9000, 8000, 50), 500, 300, np.full(10, 20.0)], {}, 300.0, 300.0),
+    # A straight two-point curve: no midpoint above its chord, so the knee is the inflection.
+    (lambda: np.r_[np.linspace(9000, 8000, 51), 500, np.full(10, 20.0)], {}, 2529.8935576607246, 2529.8935576607246),
+])
+def test_barcode_ranks_edges_match_dropletutils(totals, kwargs, knee, inflection):
+    got = sm.barcode_ranks(totals(), **kwargs)
+    assert got["knee"] == pytest.approx(knee, rel=1e-12)
+    assert got["inflection"] == pytest.approx(inflection, rel=1e-12)
+
+
+def test_barcode_ranks_needs_two_distinct_totals_left():
+    # R stops with "insufficient unique points" on each of these.
+    for totals in (np.r_[np.linspace(5000, 3000, 30), np.full(100, 20.0)],  # all 30 within exclude_from
+                   np.full(100, 50.0)):  # nothing above lower
+        with pytest.raises(ValueError):
+            sm.barcode_ranks(totals)
+
+
 # ---------------------------------------------------------------------------
 # Raw matrices
 # ---------------------------------------------------------------------------
