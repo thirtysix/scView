@@ -50,11 +50,15 @@ cell and needs no clustering at correction time.
 Validation against R SoupX 1.6.2 (rocker/r2u, 2026-10-24), same clusters on both sides, on
 the 10x raw + filtered matrices of pbmc_1k_v3, heart_1k_v3 and neuron_1k_v3
 (cf.10xgenomics.com/samples/cell-exp/3.0.0/<name>/<name>_{raw,filtered}_feature_bc_matrix.h5):
-the soup profile (to 1e-16), quickMarkers (all 1,060 / 4,553 / 1,741 genes, cluster and
-tf-idf to 5e-15), rho and its range (0.01 at the floor for all three: clean samples) and
-adjustCounts(clusters = FALSE) at rho 0.01 / 0.05 / 0.2 (to 5e-11) were identical; with 5%
-and 20% soup added to the pbmc_1k_v3 cells both gave 0.053 and 0.202. The simulations in
-``tests/test_ambient.py`` recover rho within 5% and match R to the 0.001 step.
+the soup profile (to 1e-16) and quickMarkers (all 1,060 / 4,553 / 1,741 genes, cluster and
+tf-idf to 5e-15) were identical. The rho estimate and the subtraction were written again
+in v1.06 from the paper, the help pages and black-box runs of R alone (2026-12-21): on
+10x pbmc_10k_protein_v3 (7,865 cells, 19 clusters) R and scView gave the same rho, range,
+marker count and estimate count (0.011, 0.01-0.024, 100, 1,332; with 5% and 20% soup
+added 0.063 and 0.211); on 30 random simulations the same rho and range in all 9 that R
+could estimate and "no markers" in the other 21; adjustCounts(clusters = FALSE) at rho
+0.15 to 5e-13. The simulations in ``tests/test_ambient.py`` recover rho within 5% and match
+R to the 0.001 step.
 """
 
 from __future__ import annotations
@@ -291,9 +295,33 @@ def soup_fractions(soup, var_names, var_ids=None):
 
 def _alloc_row(target, y, w):
     """How much of ``target`` each of the counts ``y`` gives up, in proportion to the
-    weights ``w`` and never more than ``y`` itself (water-filling: an entry that runs
-    out passes its remaining share to the others, SoupX's ``alloc``)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    weights ``w`` and never more than ``y`` itself; all of ``y`` when the target is larger.
+
+    This is the subtraction of Young & Behjati (2020): the soup's expected counts are
+    taken in proportion to the soup profile, and what a gene cannot give (it has fewer
+    counts than its share) is shared out again over the genes that still have counts.
+    Solved exactly as water-filling: every entry gives min(y, L x w) for the one level L
+    at which the total is ``target``. Entries are taken in order of the level y / w at
+    which each runs out; L lies between two of those levels."""
+    y = np.asarray(y, dtype=np.float64)
+    w = np.asarray(w, dtype=np.float64)
+    out = np.zeros(y.shape, dtype=np.float64)
+    can = np.flatnonzero((y > 0) & (w > 0))
+    if target <= 0 or can.size == 0:
+        return out
+    if target >= y[can].sum():
+        out[can] = y[can]
+        return out
+    runs_out = y[can] / w[can]
+    order = np.argsort(runs_out, kind="stable")
+    can, runs_out = can[order], runs_out[order]
+    spent = np.concatenate(([0.0], np.cumsum(y[can])[:-1]))  # by the entries before each
+    weight_left = np.cumsum(w[can][::-1])[::-1]  # of each entry and those after it
+    level = (target - spent) / weight_left  # L if the entries before each have run out
+    j = int(np.argmax(level <= runs_out))  # the first that does not run out at its own L
+    out[can[:j]] = y[can[:j]]
+    out[can[j:]] = level[j] * w[can[j:]]
+    return out
 
 
 def _round_row(v):
@@ -399,8 +427,17 @@ def quick_markers(counts, codes: np.ndarray, k: int, gene_names=None) -> pd.Data
 
 
 def _gamma_k_theta(mode: float, sd: float) -> tuple[float, float]:
-    """SoupX's gamma prior parameters from its mode and standard deviation."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """(shape k, scale theta) of the gamma prior on rho that SoupX builds from its mode
+    and standard deviation (``priorRho``, ``priorRhoStdDev``).
+
+    With v = (sd / mode)^2 the shape is k = 1 + (1 + sqrt(1 + 4 v)) / (2 v^2) and the
+    scale theta = mode / (k - 1), so the mode (k - 1) theta is the one asked for. A gamma
+    whose sd were exactly ``sd`` would divide by 2 v, not 2 v^2; the square was found by
+    black-box tests on R SoupX 1.6.2 (its averaged posterior curves agree with this prior
+    to 3e-15 and differ by 3-13% with the other), and it is kept so rho is SoupX's."""
+    v = (float(sd) / float(mode)) ** 2
+    k = 1.0 + (1.0 + math.sqrt(1.0 + 4.0 * v)) / (2.0 * v * v)
+    return k, float(mode) / (k - 1.0)
 
 
 @dataclass
@@ -426,8 +463,102 @@ class RhoFit:
 def estimate_rho(counts, codes: np.ndarray, frac: np.ndarray, gene_names=None) -> RhoFit:
     """SoupX ``autoEstCont`` on one sample: ``counts`` cells x genes (raw counts),
     ``codes`` each cell's cluster (-1: none; those cells are left out), ``frac`` the soup
-    share of each gene (``soup_fractions``)."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    share of each gene (``soup_fractions``).
+
+    Young & Behjati (2020) estimate rho from genes that mark one cluster: in a cluster
+    that does not make the gene, every count of it is soup, so observed / (soup share x
+    the cluster's UMIs) estimates rho. Steps, with the defaults of ``autoEstCont`` (help
+    page) and details settled by black-box runs of R SoupX 1.6.2 (research notes):
+
+    1. Markers: ``quick_markers`` genes with tf-idf above ``TFIDF_MIN`` whose soup share is
+       above the soup's ``SOUP_QUANTILE`` quantile (over all genes, R's default quantile;
+       strictly above, as R does although its help says "at or above": a soup whose top
+       genes all sit at the quantile gives no markers), the ``MAX_MARKERS`` most specific.
+    2. Clusters that may make a marker are dropped for it (``estimateNonExpressingCells``
+       with ``maximumContamination`` = the top of ``RHO_RANGE`` and FDR ``RHO_MAX_FDR``):
+       each cell's count is tested against Poisson(top x soup share x the cell's UMIs),
+       upper tail P(X >= count); BH over the cells, one marker at a time; a cluster with
+       any cell at q < FDR is dropped for that marker.
+    3. Each remaining (marker, cluster) pair gives the conjugate posterior of a Poisson
+       count with mean rho x expected under the gamma prior (``_gamma_k_theta``):
+       Gamma(k + observed, rate 1/theta + expected). The curves are averaged over the
+       pairs on rho = 0, 0.001, ..., 1.
+    4. rho is the curve's highest point inside ``RHO_RANGE``; the range reported is the
+       stretch inside ``RHO_RANGE`` where the curve is at least half that height.
+    """
+    from scipy.stats import gamma, poisson
+
+    codes = np.asarray(codes, dtype=np.int64)
+    keep = np.flatnonzero(codes >= 0)
+    labels, cl = np.unique(codes[keep], return_inverse=True)
+    k = labels.size
+    if k < 2:
+        return RhoFit(None, status="few_clusters",
+                      notes=["rho is estimated from genes one cluster expresses and the others "
+                             "don't: this needs at least two clusters."])
+    X = sp.csr_matrix(counts)[keep]
+    frac = np.asarray(frac, dtype=np.float64)
+    names = (np.asarray(gene_names, dtype=str) if gene_names is not None
+             else np.array([str(i) for i in range(X.shape[1])]))
+
+    # 1. markers: specific to one cluster and high in the soup
+    found = quick_markers(X, cl, k, names)
+    found = found[found["tfidf"] > TFIDF_MIN]
+    soup_floor = np.quantile(frac, SOUP_QUANTILE)
+    found = found[frac[found["gene"].to_numpy()] > soup_floor]
+    genes = found["gene"].to_numpy()[:MAX_MARKERS]
+    if genes.size == 0:
+        return RhoFit(None, status="no_markers",
+                      notes=["No gene is both specific to one cluster (tf-idf > "
+                             f"{TFIDF_MIN:g}) and high in the soup (top "
+                             f"{1 - SOUP_QUANTILE:.0%}): the sample may be too uniform "
+                             "(a cell line, sorted cells). Set rho by hand."])
+
+    # 2. per cell: could the marker's count be more than the top of the range of soup?
+    umi = np.asarray(X.sum(axis=1), dtype=np.float64).ravel()
+    sub = X[:, genes]
+    obs_cell = sub.toarray() if sp.issparse(sub) else np.asarray(sub)  # cells x markers
+    top = RHO_RANGE[1] * umi[:, None] * frac[genes][None, :]
+    p_cell = poisson.sf(obs_cell - 1.0, top)
+    made = bh(p_cell.T).T < RHO_MAX_FDR
+    one = _onehot(cl, k)
+    makes = np.asarray(one @ made.astype(np.float64)) > 0  # clusters x markers
+
+    # 3. the posterior of each pair left
+    observed = np.asarray(one @ obs_cell)
+    expected = np.asarray(one @ umi).ravel()[:, None] * frac[genes][None, :]
+    use = ~makes & (expected > 0)
+    n_est = int(use.sum())
+    used_genes = [str(names[g]) for g in genes]
+    if n_est == 0:
+        return RhoFit(None, status="no_markers", n_markers=int(genes.size), genes=used_genes,
+                      notes=["Every cluster may express each marker gene: no (gene, cluster) "
+                             "pair is left to estimate rho from. Set rho by hand."])
+    shape0, scale0 = _gamma_k_theta(PRIOR_RHO, PRIOR_RHO_SD)
+    grid = np.arange(int(round(1.0 / RHO_STEP)) + 1) * RHO_STEP
+    curve = np.zeros(grid.size)
+    for o, e in zip(observed[use], expected[use]):
+        curve += gamma.pdf(grid, shape0 + o, scale=1.0 / (1.0 / scale0 + e))
+    curve /= n_est
+
+    # 4. the mode inside the allowed range and the half-height stretch around it
+    inside = np.flatnonzero((grid >= RHO_RANGE[0] - 1e-12) & (grid <= RHO_RANGE[1] + 1e-12))
+    best = inside[np.argmax(curve[inside])]
+    tall = inside[curve[inside] >= curve[best] / 2.0]
+    rho = round(float(grid[best]), 3)
+    fit = RhoFit(rho, round(float(grid[tall.min()]), 3), round(float(grid[tall.max()]), 3),
+                 n_markers=int(genes.size), n_estimates=n_est, genes=used_genes)
+    if genes.size < FEW_MARKERS:
+        fit.notes.append(f"Only {genes.size} marker gene(s) passed: the estimate is rough.")
+    if n_est < FEW_MARKERS:
+        fit.notes.append(f"Only {n_est} (gene, cluster) estimate(s): the estimate is rough.")
+    if rho > RHO_IMPLAUSIBLE:
+        fit.notes.append(f"The estimate, {rho:.0%}, is implausibly high (SoupX refuses more than "
+                         f"{RHO_IMPLAUSIBLE:.0%} unless forced): the estimate most likely failed.")
+        fit.rho, fit.status = None, "implausible"
+    elif rho > RHO_HIGH:
+        fit.notes.append(f"High contamination: {rho:.0%} of each droplet's UMIs look ambient.")
+    return fit
 
 
 # ---------------------------------------------------------------------------
