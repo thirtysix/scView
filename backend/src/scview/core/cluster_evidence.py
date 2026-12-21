@@ -73,6 +73,7 @@ FLAG_WORDS = {
     "one_donor": "mostly one donor",
     "receptor_split": "split by immune receptor V genes",
     "receptor_clone": "clonal (immune receptor V genes lead)",
+    "one_gene": "set apart by one gene alone",
 }
 _DAMAGE = ("low_quality", "high_mito")
 
@@ -276,6 +277,11 @@ def makeup_line(row: cluster_qc.ClusterQC, cnv_high: bool = False) -> Line | Non
         parts.append(f"Receptor V genes lead its markers ({v}): "
                      + ("likely that donor's expanded clone." if "one_donor" in row.flags else
                         "many of its cells share a receptor, an expanded clone or clonal family."))
+    if "one_gene" in row.flags and row.one_gene and len(row.one_gene_detection) == 2:
+        inside, rest = row.one_gene_detection
+        parts.append(f"One gene sets it apart ({row.one_gene}: {cluster_qc.share_text(inside)} of its cells, "
+                     f"{cluster_qc.share_text(rest)} of the others; no other gene comes close): it may be cells "
+                     "of a neighbouring type split on that gene. Check it with the merge check before naming it.")
     return Line(kind="makeup", fired=True, text=" ".join(parts)) if parts else None
 
 

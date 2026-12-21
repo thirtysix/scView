@@ -147,6 +147,33 @@ def group_markers(
     return out
 
 
+def detection(adata, groupby: str, *, key: str | None = None
+              ) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Per group of ``groupby``: (ranked genes, fraction of the group expressing each, fraction of
+    the other cells), from the stored result's ``pts`` / ``pts_rest`` (counted from the
+    log-normalised matrix when not stored, as ``group_markers`` does). Every ranked gene, no
+    filter; a fraction that is not known is NaN. Empty when the column has no stored markers."""
+    key = key or resolve_markers_key(adata.uns, groupby)
+    if key is None or key not in adata.uns:
+        return {}
+    rgg = adata.uns[key]
+    try:
+        names = rgg["names"]
+        groups = [str(g) for g in names.dtype.names]
+    except (KeyError, TypeError, AttributeError):
+        return {}
+    pts, pts_rest = _stored(rgg, "pts"), _stored(rgg, "pts_rest")
+    if pts is None or pts_rest is None:
+        pts, pts_rest = _fractions(adata, groupby, groups) or (None, None)
+    out: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    for group in groups:
+        genes = np.asarray(names[group]).astype(str)
+        nan = np.full(genes.size, np.nan)
+        inside, rest = _lookup(pts, group, genes), _lookup(pts_rest, group, genes)
+        out[group] = (genes, nan if inside is None else inside, nan if rest is None else rest)
+    return out
+
+
 def ora_query_genes(
     adata, column: str, group: str, n: int, *, exclude_ribo_mito: bool = True,
     key: str | None = None,

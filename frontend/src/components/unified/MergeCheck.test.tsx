@@ -113,6 +113,22 @@ describe("MergeCheck", () => {
     expect(refresh).toHaveBeenCalledWith("ds");
   });
 
+  it("says when the check runs on a sample of the cells", async () => {
+    const sample = {
+      n_cells: 30000,
+      of: 354958,
+      per_cluster: 1250,
+      text: "Checked on a sample of 30,000 of the 354,958 cells: up to 1,250 from each cluster.",
+    };
+    api.getMergeCheckInfo.mockResolvedValue({ ...info, sample });
+    api.runMergeCheck.mockImplementation(async (_id, body, h) => h.onResult(result(body.max_genes, { sample })));
+    render(<MergeCheck datasetId="ds" rows={rows} method="leiden" selected={null} />);
+    expect(await screen.findByText(/sample of 30,000 of the 354,958 cells/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Check merges" }));
+    expect(await screen.findByText(/1 merge candidate/)).toBeInTheDocument();
+    expect(screen.getAllByText(/sample of 30,000 of the 354,958 cells/)).toHaveLength(1);
+  });
+
   it("re-reads the run at another threshold and checks a picked sweep resolution", async () => {
     api.runMergeCheck.mockImplementation(async (_id, body, h) => h.onResult(result(body.max_genes)));
     const { rerender } = render(<MergeCheck datasetId="ds" rows={rows} method="leiden" selected={null} />);

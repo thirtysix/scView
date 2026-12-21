@@ -340,6 +340,12 @@ class OnDiskMatrix(_CSRDataset):
             yield start, self[start:stop]
             start = stop
 
+    def row_values(self, rows: np.ndarray) -> int:
+        """Stored values of the rows at ``rows`` (positions), from the row pointer: nothing else read."""
+        with self._guard.lock:
+            self._fresh()
+            return self._row_values(np.asarray(rows, dtype=np.int64))
+
     def take_rows(self, rows: np.ndarray, max_values: int | None = None):
         """The rows at ``rows`` (sorted ascending positions) as one scipy CSR, read in as
         few guarded reads as hold ``max_values`` values each (default the read cap): a

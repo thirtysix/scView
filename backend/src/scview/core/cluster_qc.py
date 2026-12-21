@@ -226,6 +226,15 @@ FLAG_HELP = {
         "sign of an expanded clone (a reactive, memory or malignant clone). A real population, but one "
         "person's clone, not a cell type: check it in the other donors."
     ),
+    "one_gene": (
+        "One gene sets it apart: nearly all of its cells detect that gene and few other cells do, and no "
+        "other gene comes close. A cell type is told apart by many genes (plasma cells by JCHAIN, MZB1, "
+        "TXNDC5 and more); a cluster with a single gene of its own is more often cells of a neighbouring type "
+        "split on that gene (on nuclei data, long genes and lncRNAs such as DIRC3 or DLG2 split naive T cells "
+        "this way). Run the merge check on this clustering (Unified View > Resolutions > Should any clusters "
+        "merge?, or the MCP tool merge_check): if it cannot be told apart from its neighbours on held-out "
+        "counts, merge them before naming it."
+    ),
 }
 
 
@@ -260,6 +269,11 @@ class ClusterQC(BaseModel):
     sex_markers: list[str] = []  # sex-linked genes among its top SEX_TOP markers
     # receptor_split / receptor_clone: the immune receptor V, D, J genes among its top RECEPTOR_TOP markers
     receptor_markers: list[str] = []
+    # one_gene: the gene, the share of its cells and of the other cells detecting it, and the runner-up's
+    one_gene: str | None = None
+    one_gene_detection: list[float] = []
+    one_gene_next: str | None = None
+    one_gene_next_detection: list[float] = []
     # one_donor: the donor holding most of its cells, that share, and the donor's share of all cells
     top_donor: str | None = None
     top_donor_share: float | None = None
@@ -537,6 +551,7 @@ def cluster_qc(
     like_checked = len(order) >= MIN_GROUPS and _flag_doublet_like(adata, column, rows)
     if len(order) >= MIN_GROUPS:
         _flag_marker_makeup(adata, column, rows, small_cut)
+        _flag_one_gene(adata, column, rows)
     donor_column = _flag_one_donor(adata, column, rows)
     _flag_receptor(adata, column, rows)
 
@@ -728,6 +743,70 @@ def _flag_receptor(adata, column: str, rows: list[ClusterQC]) -> None:
             row.reasons.append(
                 f"Clonal: receptor V genes lead its markers ({shown}): many of its cells share a receptor, "
                 "an expanded clone or clonal family.")
+
+
+# one_gene: a cluster set apart by ONE gene. The gene with the largest gap between the share of the
+# cluster's cells detecting it and the share of the other cells (stored pts / pts_rest) is detected in at
+# least ONE_GENE_IN of its cells and at most ONE_GENE_OUT of the others, and the runner-up's gap is at
+# most ONE_GENE_NEXT of the leader's. QA round 14 (355k-cell DOGMA-seq PBMC, nuclei-like, seurat HVG
+# flavour, Leiden 0.5): 11 of 24 clusters were naive/memory T cells each led by one gene in 0.997-1.00 of
+# its cells and 0.013-0.068 of the rest (DIRC3, RNLS, ZC4H2, CRADD ...), runner-up / leader 0.18-0.36
+# (the T-cell genes every T cluster shares). Real types with a near-universal leader have many genes
+# close behind it. Over 563 groups of 9 datasets (author labels and Leiden 0.5 / 1.0 of paul15, Kang, Wilk
+# 2020 PBMC, Wilson 2022 kidney nuclei, Emont 2022 fat nuclei, Tabula Sapiens liver, Wu 2021 breast, 10x
+# PBMC 10k, QA-14) only those 11 fire; the 171 other groups with a leader in >= 0.9 of the group and
+# <= 0.1 of the rest sit at 0.675 and above (Emont Leiden Gm48099 0.675, B cells MS4A1 0.77, a 28-cell NK
+# group 0.83, plasma cells JCHAIN / MZB1 0.83-0.99, erythroid HBA1 / HBA2 0.99, ALAS2 0.90-0.93).
+# research/v105/clusterqc/notes.md section 3.
+ONE_GENE_IN = 0.9
+ONE_GENE_OUT = 0.1
+ONE_GENE_NEXT = 0.5
+
+
+def _flag_one_gene(adata, column: str, rows: list[ClusterQC]) -> None:
+    """``one_gene`` from the stored markers' detection shares (none without them). Never fails the
+    table."""
+    try:
+        found = marker_selection.detection(adata, column)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("cluster QC: no markers for the one-gene check: %s", exc)
+        return
+    hv = adata.var["highly_variable"] if "highly_variable" in adata.var.columns else None
+    for row in rows:
+        if row.group not in found:
+            continue
+        genes, inside, rest = found[row.group]
+        gap = inside - rest
+        known = np.flatnonzero(np.isfinite(gap))
+        if known.size < 2:
+            continue
+        lead, nxt = known[np.argsort(-gap[known], kind="stable")[:2]]
+        if inside[lead] < ONE_GENE_IN or rest[lead] > ONE_GENE_OUT or gap[nxt] > ONE_GENE_NEXT * gap[lead]:
+            continue
+        gene, second = str(genes[lead]), str(genes[nxt])
+        row.one_gene, row.one_gene_next = gene, second
+        row.one_gene_detection = [round(float(inside[lead]), 4), round(float(rest[lead]), 4)]
+        row.one_gene_next_detection = [round(float(inside[nxt]), 4), round(float(rest[nxt]), 4)]
+        used = ""
+        try:
+            if hv is not None and gene in hv.index and bool(hv.loc[gene]):
+                used = f" {gene} was one of the variable genes the clustering used."
+        except (TypeError, ValueError):  # a duplicated gene name: said without it
+            pass
+        row.flags.append("one_gene")
+        row.reasons.append(
+            f"One gene sets it apart: {gene} is detected in {share_text(inside[lead])} of its cells and "
+            f"{share_text(rest[lead])} of the other cells, and no other gene comes close (next: {second}, "
+            f"{share_text(inside[nxt])} vs {share_text(rest[nxt])}).{used} It may be cells of a neighbouring "
+            "type split on one gene: check it with the merge check (Unified View > Resolutions > Should any clusters "
+            "merge?, or merge_check) and merge it if its neighbours cannot be told apart from it.")
+
+
+def share_text(v: float) -> str:
+    """A share of cells as a percentage: one decimal under 10% and just under all (1.6%, 99.7%), whole
+    otherwise (52%, 100%)."""
+    v = float(v) * 100
+    return f"{v:.1f}%" if v < 9.95 or 99.0 <= v < 99.95 else f"{v:.0f}%"
 
 
 def _one_sample(adata, column: str) -> OneSampleNote | None:

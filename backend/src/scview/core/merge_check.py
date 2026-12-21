@@ -46,6 +46,14 @@ negative binomial fit with the cell's total count as offset, on a sample of
 genes and cells, smoothed against the gene's mean (Gaussian kernel) and read off
 for every gene (``estimate_overdispersion``).
 
+A dataset the check cannot re-process whole (large-dataset mode, whose matrices stay on
+disk, or more than ``hvg_sensitivity.MAX_CELLS`` cells in memory) is checked on a sample
+of its cells (``SAMPLE_CELLS``): every cluster keeps up to the same number of cells
+(``sample_rows``; a small cluster all of its own), read from the counts file in bounded
+reads (``OnDiskMatrix.take_rows``), and the check runs on that sample as on a dataset of
+its own. The tests read at most ``MAX_CELLS_PER_SIDE`` cells a side anyway; what the
+sample changes is the training half's graph, made of fewer cells per cluster.
+
 Caveats, also shown in the UI: the halves are independent only as far as the
 overdispersion is right (their Theorem 4: a wrong value either way correlates
 them); the clusters tested are the training half's, found on half the
@@ -69,6 +77,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -100,6 +109,10 @@ HOST_SHARE = 0.5  # a checked cluster belongs to the training group holding more
 PART_SHARE = 0.2  # a training cluster holding this share of a checked cluster is one of its parts
 MAX_PAIRS = 200
 MAX_GROUPS = 100
+# Cells a sampled check runs on (large-dataset mode, or over hvg_sensitivity.MAX_CELLS cells): about
+# 1.9 GB and 70 s on QA-14's PBMC nuclei (SAMPLE_* below).
+SAMPLE_CELLS = 30_000
+SAMPLE_SEED = 0
 RESOLUTION_TRIES = 6  # quick counts of the training graph's clusters to match the cluster count
 PROBE_ITERATIONS = 2  # Leiden passes for a quick count
 
@@ -128,6 +141,17 @@ MATCH_RESOLUTION_FACTOR = 1.4  # the resolution found against the checked one (1
 PAIRS_PER_GROUP = 1.5
 SECONDS_PER_PAIR = 0.022
 first_run_seconds = hs.first_run_seconds  # numba's compile still to come (core/numba_warm.py)
+# A sampled check (research/v105/clusterqc/notes.md sections 4-5), measured 2026-12-21 in a container with 2 CPUs and
+# 2 BLAS threads on QA-14's 354,958-cell large dataset (sample 29,984 cells, 22.6M stored values): reading the
+# sample's counts from the counts file 4.7 s (0.21 s a million values); the rest 62 s warm against 42 s from
+# ``estimate_seconds`` (fitted on up to 13,836 cells; Leiden on the 30,000-cell training graph and matching its
+# count take longer), so a sampled check's estimate is scaled by SAMPLE_TIME_FACTOR. Memory: the sample's counts as
+# read (float32 values, int64 indices in the counts file) beside recluster_need's 20 B a value: RssAnon rose
+# 1.47-1.54 GB there (warm, cold) and 1.58 GB on a 200k-cell synthetic large dataset, against 1.59 / 1.58 GB
+# without the read and 1.86 / 1.84 GB with it.
+SAMPLE_READ_SECONDS_PER_M_VALUES = 0.2
+SAMPLE_TIME_FACTOR = 1.45
+SAMPLE_READ_BYTES_PER_VALUE = 12
 
 
 class MergeCheckError(ValueError):
@@ -145,10 +169,32 @@ class Plan:
     rec: hs.Recorded
     notes: list[str] = field(default_factory=list)
     match_count: bool = True  # re-cluster the training half to the reference's number of clusters
+    # A sampled check (``needs_sample``): the sampled cells' positions (sorted), and what to say about it
+    sample: np.ndarray | None = None
+    sample_of: dict[str, Any] | None = None
+
+    @property
+    def n_cells(self) -> int:
+        """The cells the check runs on."""
+        return int(self.codes.size if self.sample is None else self.sample.size)
+
+
+def needs_sample(adata) -> bool:
+    """Whether the check runs on a sample of the cells: a large dataset (its matrices stay on
+    disk) or one with more cells than the training half's re-clustering takes in memory."""
+    from scview.core import large_layout
+
+    return large_layout.is_large(adata) or (not getattr(adata, "isbacked", False)
+                                             and int(adata.n_obs) > hs.MAX_CELLS)
 
 
 def check(adata) -> None:
-    hs.check(adata)
+    if needs_sample(adata):
+        if adata.n_vars < hs.MIN_GENES:
+            raise MergeCheckError(f"The check needs at least {hs.MIN_GENES} genes; this dataset has "
+                                  f"{adata.n_vars}.")
+    else:
+        hs.check(adata)
     if hs._counts(adata)[0] is None:
         raise MergeCheckError(
             "The merge check splits the raw counts, which this dataset does not keep "
@@ -193,7 +239,45 @@ def _plan(adata, reference: str | None, resolution: float | None, method: str | 
     codes, names = hs._reference_codes(adata, rec.reference)
     if len(names) > MAX_GROUPS:
         raise MergeCheckError(f"'{rec.reference}' has {len(names)} groups; the check takes at most {MAX_GROUPS}.")
-    return Plan(rec.reference, True, codes, names, rec, list(rec.notes))
+    p = Plan(rec.reference, True, codes, names, rec, list(rec.notes))
+    if not for_save and needs_sample(adata):
+        _sampled_plan(p)
+    return p
+
+
+def sample_rows(codes: np.ndarray, n: int | None = None, seed: int = SAMPLE_SEED) -> tuple[np.ndarray, int]:
+    """(sorted positions of up to ``n`` (``SAMPLE_CELLS``) labelled cells, the cap per cluster): every cluster keeps
+    up to the same number of cells, the largest cap that keeps the total within ``n`` (a cluster
+    smaller than the cap keeps all of its cells), drawn at random with ``seed``."""
+    n = SAMPLE_CELLS if n is None else int(n)
+    labelled = codes >= 0
+    sizes = np.bincount(codes[labelled])
+    if int(sizes.sum()) <= n:
+        return np.flatnonzero(labelled), int(sizes.max(initial=0))
+    ordered = np.sort(sizes[sizes > 0])
+    cap, left, groups = 0, n, ordered.size
+    for size in ordered:  # the smaller clusters keep all their cells; the rest share what is left
+        if size * groups > left:
+            cap = left // groups
+            break
+        left -= int(size)
+        groups -= 1
+    rng = np.random.default_rng(seed)
+    keep = []
+    for c in np.flatnonzero(sizes):
+        rows = np.flatnonzero(codes == c)
+        keep.append(rows if rows.size <= cap else rng.choice(rows, cap, replace=False))
+    return np.sort(np.concatenate(keep)), int(cap)
+
+
+def _sampled_plan(p: Plan) -> None:
+    rows, cap = sample_rows(p.codes)
+    p.sample = rows
+    n_all = int(p.codes.size)
+    p.sample_of = {"n_cells": int(rows.size), "of": n_all, "per_cluster": cap,
+                   "text": (f"Checked on a sample of {rows.size:,} of the {n_all:,} cells: up to {cap:,} from each "
+                            "cluster (all of a smaller one's). The dataset is too large to re-process whole, so "
+                            "the training half's graph is built from the sample.")}
 
 
 def _train_cluster_seconds(n_cells: int, rec: hs.Recorded, resolution: float) -> float:
@@ -224,6 +308,14 @@ def estimate_seconds(n_cells: int, rec: hs.Recorded, n_groups: int,
                      match_count: bool = True) -> float:
     pairs = min(MAX_PAIRS, PAIRS_PER_GROUP * n_groups)
     return round(train_seconds(n_cells, rec, match_count) + SECONDS_PER_PAIR * pairs, 1)
+
+
+def plan_seconds(adata, p: Plan) -> float:
+    """``estimate_seconds`` for the cells the plan checks, plus reading a sample's counts."""
+    out = estimate_seconds(p.n_cells, p.rec, len(p.names), p.match_count)
+    if p.sample is not None:
+        out = SAMPLE_TIME_FACTOR * out + SAMPLE_READ_SECONDS_PER_M_VALUES * _sample_values(adata, p) / 1e6
+    return round(out, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +711,7 @@ def summarise(p: Plan, s: _Stage, max_genes: int = MERGE_MAX_GENES) -> dict[str,
         "train_resolution": s.train_resolution,
         "match_count": p.match_count,
         "n_reference_clusters": int(np.unique(p.codes[p.codes >= 0]).size),
+        "sample": p.sample_of,
         "epsilon": EPSILON,
         "seed": SEED,
         "max_genes": int(max_genes),
@@ -645,8 +738,24 @@ _stages: OrderedDict[str, _Stage] = OrderedDict()
 _STAGE_CACHE = 4
 
 
+def _fingerprint(adata, p: Plan) -> str:
+    """``hvg_sensitivity.fingerprint``; for a sampled check, the same without the matrix's sum
+    (a large dataset's counts stay on disk), with the sampled cells."""
+    if p.sample is None:
+        return hs.fingerprint(adata, p.rec)
+    rec = p.rec
+    h = hashlib.sha1(hs._hash(adata.obs_names) + hs._hash(adata.var_names))
+    for key in (rec.hvg_batch_key, rec.batch_key):
+        if key:
+            h.update(hs._hash(adata.obs[key].to_numpy()))
+    h.update(repr((rec.method, rec.resolution, rec.target_sum, rec.n_comps, rec.n_neighbors, rec.batch_key,
+                   rec.hvg_batch_key, rec.leiden_iterations, rec.receptor_mode, tuple(adata.shape))).encode())
+    h.update(np.ascontiguousarray(p.sample).tobytes())
+    return h.hexdigest()
+
+
 def _stage_key(adata, p: Plan) -> str:
-    h = hashlib.sha1(hs.fingerprint(adata, p.rec).encode())
+    h = hashlib.sha1(_fingerprint(adata, p).encode())
     h.update(repr((p.reference, p.rec.method, p.rec.resolution, p.match_count, SEED, EPSILON)).encode())
     h.update(np.ascontiguousarray(p.codes).tobytes())
     h.update("\x00".join(p.names).encode())
@@ -659,7 +768,53 @@ def memory_need(adata, p: Plan) -> int:
     from an earlier run (nothing is computed again)."""
     if _stage_key(adata, p) in _stages:
         return 0
+    if p.sample is not None:
+        return sample_need(adata, p)
     return hs.recluster_need(adata, p.rec.n_top_genes)
+
+
+def _sample_values(adata, p: Plan) -> int:
+    """Stored values of the sampled cells' counts, without reading one: a large dataset's from
+    its counts file's row pointer; in memory from X's (the log of the same counts)."""
+    from scview.core import large_mode, working_copy
+
+    counts = large_mode.counts_of(adata)
+    if counts is not None:
+        return counts.row_values(p.sample)
+    keep = np.zeros(adata.n_obs, dtype=bool)
+    keep[p.sample] = True
+    return working_copy.rows_stored_values(adata.X, keep)
+
+
+def sample_need(adata, p: Plan) -> int:
+    """Estimated peak of a sampled check: ``hvg_sensitivity.recluster_need`` for the sample (its
+    counts held, the split's halves, the training half's re-clustering), the sample's counts as read
+    (``SAMPLE_READ_BYTES_PER_VALUE``) and what a large dataset holds open."""
+    from scview.core import large_mode
+
+    n_genes = int(adata.n_vars)
+    return int(_sample_values(adata, p) * (hs.RECLUSTER_BYTES_PER_VALUE + SAMPLE_READ_BYTES_PER_VALUE)
+               + p.n_cells * min(int(p.rec.n_top_genes), n_genes) * hs.RECLUSTER_BYTES_PER_CELL_GENE
+               + (large_mode.held_bytes(int(adata.n_obs)) if large_mode.is_large(adata) else 0))
+
+
+def sampled(adata, p: Plan) -> tuple[ad.AnnData, Plan]:
+    """The sampled cells as a dataset of their own (their counts in X, the obs columns the check
+    reads, every gene's var) and the plan for it. A large dataset's counts come from its counts file
+    in bounded reads; in memory the sample's rows are taken before anything is cut from ``.raw``."""
+    from scview.core import large_mode
+
+    rows = p.sample
+    keys = [k for k in (p.rec.hvg_batch_key, p.rec.batch_key, *p.rec.regress_out) if k]
+    obs = adata.obs.iloc[rows][list(dict.fromkeys(keys))].copy()
+    counts = large_mode.counts_of(adata)
+    if counts is not None:
+        X = counts.take_rows(rows)
+    else:
+        X, _ = hs._counts(adata[rows])
+        X = X.copy() if sp.issparse(X) or isinstance(X, np.ndarray) else np.asarray(X)
+    sub = ad.AnnData(X=X, obs=obs, var=adata.var.copy())
+    return sub, dataclasses.replace(p, codes=np.ascontiguousarray(p.codes[rows]), sample=None)
 
 
 # ---------------------------------------------------------------------------
@@ -679,19 +834,25 @@ def iter_merge_check(adata, p: Plan, stop: Callable[[], bool] | None = None,
     key = _stage_key(adata, p)
     cached = _stages.get(key)
     yield {
-        "n_cells": int(adata.n_obs),
+        "n_cells": p.n_cells,
+        "n_cells_dataset": int(adata.n_obs),
+        "sample": p.sample_of,
         "reference": p.reference,
         "reference_exists": p.exists,
         "recorded": rec.to_dict(),
-        "estimate_seconds": 0.0 if cached else estimate_seconds(adata.n_obs, rec, len(p.names),
-                                                                p.match_count),
+        "estimate_seconds": 0.0 if cached else plan_seconds(adata, p),
         "cached": cached is not None,
     }
+    sample_codes = p if p.sample is None else dataclasses.replace(p, codes=p.codes[p.sample], sample=None)
     if cached is not None:
         _stages.move_to_end(key)
-        yield summarise(p, cached, max_genes)
+        yield summarise(sample_codes, cached, max_genes)
         return
     t0 = time.perf_counter()
+    if p.sample is not None:
+        yield {"step": "sample", "label": f"Reading the counts of {p.n_cells:,} sampled cells"}
+        adata, p = sampled(adata, p)
+        hs._check_stop(stop)
     rng = np.random.default_rng(SEED)
     counts, _ = hs._counts(adata)
     yield {"step": "overdispersion", "label": "Estimating each gene's overdispersion"}
