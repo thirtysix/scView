@@ -419,9 +419,10 @@ def _em2(X, z1, equal):
     "E"), else one each ("V"). Returns (component means, rows x 2; log-likelihood per row;
     whether the fit worked per row).
 
-    Each round is the M-step (weighted proportions, means, variances: Fraley & Raftery
-    2002, JASA 97:611, section 2.2) then the E-step (new responsibilities and the
-    log-likelihood). A row stops when its log-likelihood moves by less than EM_TOL x
+    The mixture is equation (1) of Scrucca et al. (2016, R Journal 8:289) with G = 2 and
+    its two one-dimensional models, fitted by EM (Dempster, Laird & Rubin 1977): each
+    round is the M-step (weighted proportions, means, variances) then the E-step (new
+    responsibilities and the log-likelihood). A row stops when its log-likelihood moves by less than EM_TOL x
     (1 + |loglik|); it fails when a variance is at or below EM_EPS or not finite (mclust's
     fits failed on the same 36 of 400 random vectors). Like mclust's ``me`` the fit starts
     with an M-step. The means returned are those of one more M-step on the final
@@ -476,7 +477,7 @@ def lower_means(X):
     """Each row's mean of mixture component 1 (the lower start class), as
     ``Mclust(x, G = 2)$parameters$mean[1]`` gives it: models "E" and "V" are fitted from
     ``qclass2`` and the one with the larger BIC kept (2 loglik - p log n, p = 4 for "E",
-    5 for "V"; ?mclustBIC; a tie keeps "E"). Returns (means, fit ok); a row whose fits
+    5 for "V"; this form gave R's BIC on all 400 black-box vectors; a tie keeps "E"). Returns (means, fit ok); a row whose fits
     both fail (or a constant row) gets the mean of its lower start class (its value when
     constant). Rows are fitted in blocks of about DSB_BLOCK_VALUES values."""
     X = np.asarray(X, dtype=np.float64)
