@@ -480,10 +480,7 @@ def checked_metrics(metrics: dict | None) -> list[str]:
 
 def _interpolate_on_curve(target, cumdist, step, x, y):
     # R: findInterval(target, cumdist, left.open=TRUE) = #{cumdist < target}
-    idx = np.searchsorted(cumdist, target, side="left") - 1
-    idx = np.clip(idx, 0, len(x) - 2)
-    prop = (target - cumdist[idx]) / step[idx + 1]
-    return x[idx] + prop * (x[idx + 1] - x[idx]), y[idx] + prop * (y[idx + 1] - y[idx])
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def barcode_ranks(
@@ -498,49 +495,7 @@ def barcode_ranks(
     totals at or below ``lower`` and the first ``exclude_from`` ranks are left out, and a
     window of ``window`` log10 units is traced along the curve. Returns the UMI totals
     ``{"knee", "inflection"}``; raises ValueError with fewer than 2 usable points."""
-    t = np.asarray(totals, dtype=np.float64)
-    t = np.sort(t[np.isfinite(t)])[::-1]
-    if t.size == 0:
-        raise ValueError("no barcodes")
-    starts = np.r_[0, np.flatnonzero(np.diff(t)) + 1]
-    lengths = np.diff(np.r_[starts, t.size])
-    run_totals = t[starts]
-    run_rank = np.cumsum(lengths) - (lengths - 1) / 2.0  # mid-rank of each run of ties
-    keep = run_totals > lower
-    keep[run_rank <= exclude_from] = False
-    if int(keep.sum()) < 2:
-        raise ValueError("insufficient unique points for computing knee/inflection points")
-    y = np.log10(run_totals[keep])
-    x = np.log10(run_rank[keep])
-
-    step = np.r_[0.0, np.sqrt(np.diff(x) ** 2 + np.diff(y) ** 2)]
-    cumdist = np.cumsum(step)
-    rhs = cumdist + window
-    to_scan = rhs <= cumdist[-1]
-    if not to_scan.any():
-        knee = inflection = 10 ** y[-1]
-        return {"knee": float(knee), "inflection": float(inflection)}
-
-    left_x, left_y = x[to_scan], y[to_scan]
-    right_x, right_y = _interpolate_on_curve(rhs[to_scan], cumdist, step, x, y)
-    gap = np.sqrt((left_x - right_x) ** 2 + (left_y - right_y) ** 2)
-    gradient = (right_y - left_y) / (right_x - left_x)
-    intercept = right_y - gradient * right_x
-    mid_x, mid_y = _interpolate_on_curve(cumdist[to_scan] + window / 2, cumdist, step, x, y)
-    mid_above = mid_y > gradient * mid_x + intercept
-
-    elbows = np.flatnonzero(~mid_above & (gradient < gradient_threshold))
-    if elbows.size == 0:
-        infl_window = int(np.argmin(gradient))
-        maybe_knee = np.flatnonzero(mid_above)
-    else:
-        first = int(elbows[0])
-        maybe_knee = np.flatnonzero(mid_above[: first + 1])
-        # Windows that start past the midpoint of the first elbow window are skipped.
-        before = int(np.searchsorted(left_x, mid_x[first], side="right"))
-        infl_window = int(np.argmin(gradient[: max(before, 1)]))
-    knee_window = int(maybe_knee[np.argmin(gap[maybe_knee])]) if maybe_knee.size else infl_window
-    return {"knee": float(10 ** mid_y[knee_window]), "inflection": float(10 ** mid_y[infl_window])}
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 # ---------------------------------------------------------------------------

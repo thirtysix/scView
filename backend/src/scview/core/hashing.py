@@ -279,134 +279,31 @@ def clr_tags(counts) -> np.ndarray:
 
 def _randm(nrun: int) -> tuple[int, float]:
     """clara's built-in generator (period 65536)."""
-    nrun = (nrun * 5761 + 999) & 0o177777
-    return nrun, nrun / 65536.0
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _sq_dist(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Squared Euclidean distances (rows of ``a`` x rows of ``b``), summed over
     the features in order, as clara's C loops do (no pairwise summation)."""
-    acc = np.zeros((a.shape[0], b.shape[0]))
-    for j in range(a.shape[1]):
-        d = a[:, j][:, None] - b[:, j][None, :]
-        acc += d * d
-    return acc
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _seqsum(v: np.ndarray, axis: int = -1) -> np.ndarray:
     """Sums accumulated in order along ``axis`` (cumsum is sequential)."""
-    if v.shape[axis] == 0:
-        return np.zeros(np.delete(v.shape, axis))
-    return np.take(np.cumsum(v, axis=axis), -1, axis=axis)
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _bswap2(k: int, dys: np.ndarray, s: float) -> np.ndarray:
     """clara's BUILD + SWAP on one sample's distance matrix (``pam_like = FALSE``).
     Returns the medoid flags over the sample."""
-    n = dys.shape[0]
-    s = s * 1.1 + 1.0
-    nrepr = np.zeros(n, dtype=bool)
-    dysma = np.full(n, s)
-    for _ in range(k):
-        cmd = dysma[None, :] - dys
-        beter = _seqsum(np.where(cmd > 0.0, cmd, 0.0), axis=1)
-        nmax, ammax = -1, 0.0
-        for i in np.flatnonzero(~nrepr):  # ties: the last of the maxima (<=)
-            if ammax <= beter[i]:
-                ammax, nmax = beter[i], i
-        nrepr[nmax] = True
-        dysma = np.minimum(dysma, dys[nmax])
-    if k == 1:
-        return nrepr
-    while True:
-        reps = np.flatnonzero(nrepr)
-        d = dys[reps]  # reps x n
-        srt = np.sort(d, axis=0)
-        dysma = srt[0]
-        dysmb = srt[1] if len(reps) > 1 else np.full(n, s)
-        hs = np.flatnonzero(~nrepr)
-        dij = d[None, :, :]  # 1 x reps x n
-        dhj = dys[hs][:, None, :]  # hs x 1 x n
-        small = np.where(dysmb[None, None, :] > dij, dhj, dysmb[None, None, :])
-        term = np.where(dij == dysma, small - dysma,
-                        np.where(dhj < dysma, dhj - dysma, 0.0))
-        dz = _seqsum(term, axis=2)  # hs x reps, loops h then i
-        flat = int(np.argmin(dz))  # the first of the minima, as `dzsky > dz`
-        best = dz.flat[flat]
-        if not best < 0.0 or not best < 1.0:
-            return nrepr
-        h, i = divmod(flat, len(reps))
-        nrepr[hs[h]] = True
-        nrepr[reps[i]] = False
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def clara(x: np.ndarray, k: int, samples: int = CLARA_SAMPLES, sampsize: int | None = None) -> np.ndarray:
     """``cluster::clara(x, k, samples)`` with Euclidean distances, ``rngR =
     FALSE`` and ``pamLike = FALSE`` (HTODemux's call): the same sub-samples, the
     same medoids and the same cluster numbers 1..k as R. ``x`` has no NaN."""
-    x = np.ascontiguousarray(x, dtype=np.float64)
-    n = x.shape[0]
-    nsam = min(n, 40 + 2 * k) if sampsize is None else int(sampsize)
-    if not 1 <= k <= n - 1:
-        raise HashingError(f"Cannot make {k} groups from {n} cells.")
-    full, lrg = n == nsam, n < 2 * nsam
-    n_sam = n - nsam if lrg else nsam
-    nrun, kall, zba = 0, False, -1.0
-    nrx: list[int] = []  # best medoids so far (1-based), in cluster order
-
-    def draw() -> int:
-        nonlocal nrun
-        nrun, r = _randm(nrun)
-        return min(1 + int(n * r), n)
-
-    for jran in range(1, samples + 1):
-        if full:
-            nsel = list(range(1, n + 1))
-        else:
-            if kall and jran != 1 and not lrg:  # the best medoids join every later sample
-                nsel = sorted(nrx)
-            else:
-                while True:
-                    rk = draw()
-                    if not (kall and rk in nrx):
-                        break
-                nsel = [rk]
-            while len(nsel) < n_sam:
-                rk = draw()
-                if kall and lrg and rk in nrx:
-                    continue
-                pos = int(np.searchsorted(nsel, rk))
-                if pos < len(nsel) and nsel[pos] == rk:
-                    continue
-                nsel.insert(pos, rk)
-            if lrg:  # the draw was the half left out
-                chosen = set(nsel)
-                nsel = [j for j in range(1, n + 1) if j not in chosen][:nsam]
-        sample = x[np.asarray(nsel) - 1]
-        dys = np.sqrt(_sq_dist(sample, sample))
-        np.fill_diagonal(dys, 0.0)
-        s = float(dys[np.tril_indices(len(nsel), -1)].max()) if len(nsel) > 1 else 0.0
-        nrepr = _bswap2(k, dys, s)
-        nr = [nsel[j] for j in np.flatnonzero(nrepr)]
-        # selec(): every object to its nearest medoid (the first of equals).
-        sq = _sq_dist(x, x[np.asarray(nr) - 1])
-        jk = np.argmin(sq, axis=1)
-        for c, m in enumerate(nr):  # a medoid is in its own cluster, even beside a duplicate
-            sq[m - 1, c] = 0.0
-            jk[m - 1] = c
-        zb = float(_seqsum(np.sqrt(sq[np.arange(n), jk])))
-        first = list(dict.fromkeys(jk.tolist()))  # cluster order: first appearance
-        first += [c for c in range(len(nr)) if c not in first]
-        if not kall or zba > zb:
-            kall, zba = True, zb
-            nrx = [nr[c] for c in first]
-        if full:
-            break
-    # resul(): the whole data set to the best medoids (distances, first of equals).
-    d = np.sqrt(_sq_dist(x, x[np.asarray(nrx) - 1]))
-    out = np.argmin(d, axis=1) + 1
-    out[np.asarray(nrx) - 1] = np.arange(1, len(nrx) + 1)
-    return out
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def nb_fit(values: np.ndarray) -> tuple[float, float]:
@@ -527,94 +424,28 @@ def htodemux(counts: np.ndarray, tags: list[str], quantile: float = POSITIVE_QUA
 def _lower_mode(x: np.ndarray, p: float) -> np.ndarray:
     """DropletUtils' ``.get_lower_dist``: the lower of two k-means groups started
     from the ``p`` and ``1 - p`` quantiles (Lloyd's iterations here)."""
-    q1, q2 = np.quantile(x, [p, 1 - p])
-    if q1 == q2:
-        return x <= q2
-    c = np.array([q1, q2], dtype=np.float64)
-    lower = np.abs(x - c[0]) <= np.abs(x - c[1])
-    for _ in range(100):
-        if lower.any():
-            c[0] = x[lower].mean()
-        if (~lower).any():
-            c[1] = x[~lower].mean()
-        new = np.abs(x - c[0]) <= np.abs(x - c[1])
-        if (new == lower).all():
-            break
-        lower = new
-    return lower if c[0] <= c[1] else ~lower
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def ambient_profile(counts: np.ndarray, min_prop: float = MIN_PROP) -> np.ndarray:
     """``ambientProfileBimodal``: per tag, the mean count of its lower mode."""
-    counts = np.asarray(counts, dtype=np.float64)
-    out = np.zeros(counts.shape[1])
-    for j in range(counts.shape[1]):
-        cur = counts[:, j]
-        out[j] = cur[_lower_mode(np.log1p(cur), min_prop)].mean()
-    return out
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def _mad(v: np.ndarray, center: float) -> float:
-    return float(1.4826 * np.median(np.abs(v - center)))
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def hashed_drops_stats(counts: np.ndarray, ambient: np.ndarray | None = None) -> dict[str, Any]:
     """hashedDrops' per-cell statistics (``hashed_deltas``): the top and second
     tag after ambient removal, ``lfc`` (log2 top / second) and ``lfc2`` (log2
     second / ambient level; NaN with 2 tags or fewer)."""
-    counts = np.asarray(counts, dtype=np.float64)
-    n = counts.shape[0]
-    amb = ambient_profile(counts) if ambient is None else np.asarray(ambient, dtype=np.float64)
-    keep = np.flatnonzero(amb != 0)  # a tag with no ambient is left out, as in R
-    x, prop = counts[:, keep], amb[keep]
-    nr = len(keep)
-    if nr < 2:
-        raise HashingError("hashedDrops needs at least two tags with an ambient level.")
-    half, fallback = nr // 2, min(nr - 1, 2)
-    srt = np.sort(x / prop, axis=1)[:, ::-1]  # count / ambient ratios, descending
-    if half > fallback:
-        scaling = (srt[:, half - 1] + srt[:, half]) / 2 if nr % 2 == 0 else srt[:, half]
-    else:
-        scaling = srt[:, fallback]
-    pseudo = np.maximum(float(int(PSEUDO_COUNT)), scaling * (float(_seqsum(prop)) / nr))
-    corr = np.maximum(0.0, x - scaling[:, None] * prop[None, :]) + pseudo[:, None]
-    # std::greater on (value, index) pairs: descending, ties to the larger index.
-    order = np.lexsort((-np.broadcast_to(np.arange(nr), corr.shape), -corr), axis=1)
-    b, s2 = order[:, 0], order[:, 1]
-    rows = np.arange(n)
-    top, sec = corr[rows, b], corr[rows, s2]
-    return {"ambient": amb, "best": keep[b], "second": keep[s2], "lfc": np.log2(top / sec),
-            "lfc2": np.log2(sec / pseudo) if nr > 2 else np.full(n, np.nan)}
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def hashed_drops(counts: np.ndarray, tags: list[str], ambient: np.ndarray | None = None) -> Call:
     """DropletUtils' hashedDrops on ``counts`` (cells x tags), default settings."""
-    st = hashed_drops_stats(counts, ambient)
-    lfc, lfc2, amb = st["lfc"], st["lfc2"], st["ambient"]
-    n = lfc.size
-    if np.isfinite(lfc2).any():
-        med2 = float(np.median(lfc2))
-        upper = max(med2 + DOUBLET_NMADS * _mad(lfc2, med2), DOUBLET_MIN)
-        doublet = lfc2 > upper
-    else:  # 2 tags: no doublet calls (R sets them NA)
-        upper, doublet = None, np.zeros(n, dtype=bool)
-    single = lfc[~doublet]
-    if single.size:
-        med = float(np.median(single))
-        lower = max(med - CONFIDENT_NMADS * _mad(single, med), CONFIDENT_MIN)
-    else:
-        lower = CONFIDENT_MIN
-    confident = (lfc > lower) & ~doublet
-    cls = np.where(doublet, DOUBLET, np.where(confident, SINGLET, NEGATIVE)).astype(object)
-    per_tag = [{"tag": t, "ambient": round(float(amb[i]), 4),
-                "n_singlets": int(((cls == SINGLET) & (st["best"] == i)).sum())}
-               for i, t in enumerate(tags)]
-    thresholds = {"doublet_lfc2": None if upper is None else round(float(upper), 4),
-                  "confident_lfc": round(float(lower), 4)}
-    return Call(HASHEDDROPS, list(tags), st["best"], st["second"], lfc, cls, per_tag, thresholds,
-                {"min_prop": MIN_PROP, "pseudo_count": PSEUDO_COUNT, "doublet_nmads": DOUBLET_NMADS,
-                 "doublet_min": DOUBLET_MIN, "confident_nmads": CONFIDENT_NMADS,
-                 "confident_min": CONFIDENT_MIN, "ambient": "ambientProfileBimodal (Lloyd)"})
+    raise NotImplementedError("clean-room rewrite (v1.06)")
 
 
 def call_columns(call: Call) -> dict[str, Any]:
