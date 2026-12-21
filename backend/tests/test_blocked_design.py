@@ -47,6 +47,23 @@ def test_a_covariate_that_is_not_the_person_keeps_unpaired():
     assert r.design == "unpaired" and "blocked_on" not in r.pairing
 
 
+def test_the_default_says_how_to_block_on_the_donor():
+    obs = _late()
+    r = composition_test(obs, "Visit", "sample", "celltypes", conditions=LATE, trend="linear")
+    assert r.design == "unpaired"
+    note = [n for n in r.notes if n.startswith("Not paired")]
+    assert len(note) == 1
+    assert "each 'sample' value is on one level" in note[0]
+    assert "nest in 'donor_id', which spans the levels (12 of 12 'donor_id' values" in note[0]
+    assert "covariates: ['donor_id']" in note[0]
+    two = composition_test(obs, "Visit", "sample", "celltypes", conditions=["V4", "V5"])
+    assert any("spans the conditions" in n for n in two.notes)
+    # stats unchanged by default: the same as asking for unpaired
+    asked = composition_test(obs, "Visit", "sample", "celltypes", conditions=LATE, trend="linear",
+                             paired=False)
+    assert [g.stat for g in r.groups] == [g.stat for g in asked.groups]
+
+
 def test_no_note_when_the_sample_is_the_donor():
     obs = _late()
     r = composition_test(obs, "Visit", "donor_id", "celltypes", conditions=LATE)

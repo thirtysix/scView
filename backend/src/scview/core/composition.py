@@ -766,6 +766,16 @@ def composition_test(
     if design == "paired" and not complete:
         raise CompositionError(
             f"Pairing needs every '{sample_key}' value in every condition; some are missing.")
+    unit = "level" if trend else "condition"
+    if paired is None and rep and rep.get("within") and not rep.get("blocked") and all(
+            len(set(s_cond[s_donor == d])) == 1 for d in donors):
+        who = rep["donor_key"]
+        result.notes.append(
+            f"Not paired: each '{sample_key}' value is on one {unit}, and the default pairs only "
+            f"when every '{sample_key}' value is on every {unit}. The '{sample_key}' values nest in "
+            f"'{who}', which spans the {unit}s ({rep.get('n_within', 0)} of {rep['n_donors']} "
+            f"'{who}' values have samples on more than one): to block on it, add '{who}' as "
+            f"a covariate (covariates: ['{who}']).")
     if paired is None and not complete and any(
             len(set(s_cond[s_donor == d])) > 1 for d in donors):
         n_full = sum(1 for d in donors if set(s_cond[s_donor == d]) == set(chosen))
