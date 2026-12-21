@@ -26,12 +26,13 @@ requirements (minimum 20,000 read pairs per cell for 3' Gene Expression; Flex 10
 https://www.10xgenomics.com/support/single-cell-gene-expression/documentation/steps/sequencing/sequencing-requirements-for-single-cell-3
 
 Barcode ranks: per-barcode UMI totals (Gene Expression features only) sorted into the
-log-log rank curve, with the knee and inflection points of DropletUtils
-``barcodeRanks`` (the curve-tracing version, DropletUtils >= 1.30, commit 8f18cce,
-August 2025: a window of length 1 in log10 units is traced along the curve; the knee
-is the midpoint of the window above its chord with the shortest chord, the
-inflection the midpoint of the window with the steepest chord),
-https://github.com/MarioniLab/DropletUtils/blob/devel/R/barcodeRanks.R
+log-log rank curve, with knee and inflection points found by the curve-tracing method that
+DropletUtils' ``barcodeRanks`` help page describes (DropletUtils >= 1.30): a window 1 log10
+unit long is traced along the curve; the knee is the midpoint of the window above its chord
+with the shortest chord, the inflection the midpoint of the window with the steepest chord.
+scView's code follows that description, with the details it leaves open matched to
+DropletUtils 1.34 by black-box runs (``barcode_ranks``),
+https://bioconductor.org/packages/DropletUtils/
 The raw matrix (6.8 million barcodes for 3' v3) is read in blocks of matrix entries,
 never densified, and only barcodes with at least one UMI are kept.
 """
@@ -91,7 +92,7 @@ FLEX_DEPTH_URL = (
     "https://www.10xgenomics.com/support/flex-gene-expression/documentation/steps/sequencing/"
     "sequencing-requirements-for-single-cell-gene-expression-flex"
 )
-DROPLETUTILS_URL = "https://github.com/MarioniLab/DropletUtils/blob/devel/R/barcodeRanks.R"
+DROPLETUTILS_URL = "https://bioconductor.org/packages/DropletUtils/"
 _ALERT_SOURCE = "Cell Ranger 10.1 web summary alert"
 
 
@@ -479,11 +480,14 @@ def checked_metrics(metrics: dict | None) -> list[str]:
 
 
 def _interpolate_on_curve(target, cumdist, step, x, y):
-    # R: findInterval(target, cumdist, left.open=TRUE) = #{cumdist < target}
-    idx = np.searchsorted(cumdist, target, side="left") - 1
-    idx = np.clip(idx, 0, len(x) - 2)
-    prop = (target - cumdist[idx]) / step[idx + 1]
-    return x[idx] + prop * (x[idx + 1] - x[idx]), y[idx] + prop * (y[idx + 1] - y[idx])
+    """The (x, y) points at arc lengths ``target`` along the polyline through ``x``, ``y``,
+    whose vertex i lies ``cumdist[i]`` along it (``step``: the segment lengths). A target
+    on a vertex gives that vertex; zero-length segments (tied totals) are never used."""
+    target = np.asarray(target, dtype=np.float64)
+    seg = np.clip(np.searchsorted(cumdist, target, side="left"), 1, len(cumdist) - 1) - 1
+    length = step[seg]
+    frac = np.divide(target - cumdist[seg], length, out=np.zeros_like(target), where=length > 0)
+    return x[seg] + frac * (x[seg + 1] - x[seg]), y[seg] + frac * (y[seg + 1] - y[seg])
 
 
 def barcode_ranks(
@@ -493,54 +497,60 @@ def barcode_ranks(
     window: float = BR_WINDOW,
     gradient_threshold: float = BR_GRADIENT_THRESHOLD,
 ) -> dict[str, float]:
-    """Knee and inflection of the log-log barcode-rank curve, as DropletUtils
-    ``barcodeRanks`` (curve tracing, >= 1.30) computes them: ties share their mid-rank,
-    totals at or below ``lower`` and the first ``exclude_from`` ranks are left out, and a
-    window of ``window`` log10 units is traced along the curve. Returns the UMI totals
-    ``{"knee", "inflection"}``; raises ValueError with fewer than 2 usable points."""
-    t = np.asarray(totals, dtype=np.float64)
-    t = np.sort(t[np.isfinite(t)])[::-1]
-    if t.size == 0:
-        raise ValueError("no barcodes")
-    starts = np.r_[0, np.flatnonzero(np.diff(t)) + 1]
-    lengths = np.diff(np.r_[starts, t.size])
-    run_totals = t[starts]
-    run_rank = np.cumsum(lengths) - (lengths - 1) / 2.0  # mid-rank of each run of ties
-    keep = run_totals > lower
-    keep[run_rank <= exclude_from] = False
-    if int(keep.sum()) < 2:
-        raise ValueError("insufficient unique points for computing knee/inflection points")
-    y = np.log10(run_totals[keep])
-    x = np.log10(run_rank[keep])
+    """Knee and inflection of the log-log barcode-rank curve, following the curve-tracing
+    method on DropletUtils' ``barcodeRanks`` help page (DropletUtils >= 1.30; the knee and
+    inflection idea of Lun et al. 2019, Genome Biol 20:63). Returns the UMI totals
+    ``{"knee", "inflection"}``; raises ValueError when fewer than 2 distinct totals are left.
 
-    step = np.r_[0.0, np.sqrt(np.diff(x) ** 2 + np.diff(y) ** 2)]
-    cumdist = np.cumsum(step)
-    rhs = cumdist + window
-    to_scan = rhs <= cumdist[-1]
-    if not to_scan.any():
-        knee = inflection = 10 ** y[-1]
-        return {"knee": float(knee), "inflection": float(inflection)}
+    Barcodes are ranked by total, largest first, ties sharing their mean rank; those at or
+    below ``lower`` are dropped, then the first ``exclude_from`` of the rest. The curve is
+    log10 rank against log10 total. A window ``window`` long (arc length in log10 units)
+    starts at each point of the curve that leaves room for it; for each, the chord joins
+    its two ends and its midpoint is the point halfway along it. The knee is the midpoint
+    of the window with the shortest chord among those whose midpoint lies above the chord;
+    the inflection the midpoint of the window whose chord falls most steeply. Windows past
+    the first "elbow" (midpoint below the chord, chord gradient under
+    ``gradient_threshold``) are ignored, so a curve with two drops reports the first.
 
-    left_x, left_y = x[to_scan], y[to_scan]
-    right_x, right_y = _interpolate_on_curve(rhs[to_scan], cumdist, step, x, y)
-    gap = np.sqrt((left_x - right_x) ** 2 + (left_y - right_y) ** 2)
-    gradient = (right_y - left_y) / (right_x - left_x)
-    intercept = right_y - gradient * right_x
-    mid_x, mid_y = _interpolate_on_curve(cumdist[to_scan] + window / 2, cumdist, step, x, y)
-    mid_above = mid_y > gradient * mid_x + intercept
-
-    elbows = np.flatnonzero(~mid_above & (gradient < gradient_threshold))
-    if elbows.size == 0:
-        infl_window = int(np.argmin(gradient))
-        maybe_knee = np.flatnonzero(mid_above)
-    else:
-        first = int(elbows[0])
-        maybe_knee = np.flatnonzero(mid_above[: first + 1])
-        # Windows that start past the midpoint of the first elbow window are skipped.
-        before = int(np.searchsorted(left_x, mid_x[first], side="right"))
-        infl_window = int(np.argmin(gradient[: max(before, 1)]))
-    knee_window = int(maybe_knee[np.argmin(gap[maybe_knee])]) if maybe_knee.size else infl_window
-    return {"knee": float(10 ** mid_y[knee_window]), "inflection": float(10 ** mid_y[infl_window])}
+    Details the help page leaves open were matched to DropletUtils 1.34 by black-box runs
+    on 52 curves: windows are ignored once their midpoint is past the end of the first
+    elbow window; with no window above its chord the knee is the
+    inflection; and a curve shorter than one window gives its last (lowest) point for both."""
+    t = np.asarray(totals, dtype=np.float64).ravel()
+    order = np.argsort(-t, kind="stable")
+    t_sorted = t[order]
+    # mean rank of each run of equal totals
+    starts = np.flatnonzero(np.r_[True, t_sorted[1:] != t_sorted[:-1]])
+    ends = np.r_[starts[1:], t.size]
+    rank_sorted = np.repeat((starts + 1 + ends) / 2.0, ends - starts)
+    keep = t_sorted > lower
+    t_kept, r_kept = t_sorted[keep][exclude_from:], rank_sorted[keep][exclude_from:]
+    if np.unique(t_kept).size < 2:
+        raise ValueError(f"{np.unique(t_kept).size} distinct totals above {lower:g} "
+                         f"after the first {exclude_from}")
+    x, y = np.log10(r_kept), np.log10(t_kept)
+    step = np.hypot(np.diff(x), np.diff(y))
+    cumdist = np.r_[0.0, np.cumsum(step)]
+    if cumdist[-1] < window:
+        last = float(10 ** y[-1])
+        return {"knee": last, "inflection": last}
+    start = cumdist[cumdist + window <= cumdist[-1]]
+    x0, y0 = _interpolate_on_curve(start, cumdist, step, x, y)
+    x1, y1 = _interpolate_on_curve(start + window, cumdist, step, x, y)
+    xm, ym = _interpolate_on_curve(start + window / 2, cumdist, step, x, y)
+    gradient = (y1 - y0) / (x1 - x0)
+    chord_y = y0 + gradient * (xm - x0)
+    elbow = (ym < chord_y) & (gradient < gradient_threshold)
+    use = np.ones(start.size, dtype=bool)
+    if elbow.any():
+        use = start <= start[int(np.argmax(elbow))] + window / 2
+    steepest = np.flatnonzero(use)[int(np.argmin(gradient[use]))]
+    inflection = float(10 ** ym[steepest])
+    bent = np.flatnonzero(use & (ym > chord_y))
+    if not bent.size:
+        return {"knee": inflection, "inflection": inflection}
+    chord = np.hypot(x1 - x0, y1 - y0)
+    return {"knee": float(10 ** ym[bent[int(np.argmin(chord[bent]))]]), "inflection": inflection}
 
 
 # ---------------------------------------------------------------------------

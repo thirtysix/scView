@@ -923,7 +923,7 @@ def read_hashtags(path, cells, features, sources):
 
 def _hashing_helper() -> str:
     """scView's own demultiplexing code (core/hashing.py: the HTODemux and
-    hashedDrops ports), copied into the script so the replay computes exactly
+    hashedDrops implementations), copied into the script so the replay computes exactly
     what scView did, without importing scView."""
     import inspect
 
@@ -4351,7 +4351,7 @@ def _hashing_demux(p: dict, ctx: _Ctx) -> Snippet:
     else:
         run = ["call = hashed_drops(counts, tags)  # = DropletUtils 1.24 hashedDrops, defaults"]
     code = [
-        "# Cell hashing: each cell's tag from its hashtag counts (scView's port, copied above).",
+        "# Cell hashing: each cell's tag from its hashtag counts (scView's code, copied above).",
         f"tags = {_lit(list(tags))}",
         f"counts = read_hashtags(INPUT, adata.obs_names, {_lit(feats)}, {_lit(srcs)})",
         *run,
