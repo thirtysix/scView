@@ -270,7 +270,8 @@ async def merge_check(
     """Merge check: neighbouring clusters tested against each other on held-out counts (count
     splitting), so a pair the ordinary markers separate only because the same counts made the
     clusters shows up as a merge candidate. Changes nothing unless merge_pairs is given. A job:
-    returns job_id unless it ends within 20 s. Refused in large-dataset mode (the reason says)."""
+    returns job_id unless it ends within 20 s. On a large-dataset-mode dataset or one over 100,000 cells it
+    runs on a sample of up to 30,000 cells, up to the same number from each cluster (`sample` says)."""
     settings = _body(reference=reference, resolution=resolution, method=method)
     if merge_pairs is not None:
         if not merge_pairs or any(len(p) != 2 for p in merge_pairs):
@@ -291,7 +292,7 @@ async def merge_check(
     job = jobs.new("merge_check", dataset_id, f"{_ds(dataset_id)}/clustering/merge-check",
                    {**settings, "match_count": match_count, **_body(max_genes=max_genes)},
                    progress_line=_step_line, finish=finish)
-    return await _start(job, limit, pick(info, "reference", "n_clusters", "estimate_seconds"))
+    return await _start(job, limit, pick(info, "reference", "n_clusters", "estimate_seconds", "sample"))
 
 
 # --- variable-gene check ----------------------------------------------------------------------------

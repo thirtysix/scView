@@ -593,10 +593,9 @@ async def merge_check_info(
             p = mc.plan(adata, reference, resolution, method)
         except mc.MergeCheckError as exc:
             return {"available": False, "reason": str(exc), **base}
-        return {"available": True, "reason": None, **base, "reference": p.reference,
+        return {"available": True, "reason": None, **base, **_merge_limits(p.n_cells), "reference": p.reference,
                 "reference_exists": p.exists, "n_clusters": len(p.names), "recorded": p.rec.to_dict(),
-                "estimate_seconds": mc.estimate_seconds(adata.n_obs, p.rec, len(p.names),
-                                                        p.match_count)}
+                "sample": p.sample_of, "estimate_seconds": mc.plan_seconds(adata, p)}
 
     # A sweep resolution is clustered to plan it: off the loop.
     return await asyncio.to_thread(_info)
