@@ -178,10 +178,22 @@ class EBayes:
 
 
 def ebayes(fit: LmFit, coef: int, robust: bool = False) -> EBayes:
-    """Moderated t-test of one coefficient: each gene's residual variance is
-    squeezed toward a prior fitted to them all (limma eBayes, ``robust`` as its
-    argument), and the t-test takes the prior's degrees of freedom too."""
-    raise NotImplementedError("clean-room rewrite (v1.06)")
+    """Moderated t-test of coefficient ``coef`` (Smyth 2004): each gene's residual variance is
+    replaced by its posterior given a scaled inverse chi-square prior fitted to all genes
+    (core/composition.py ``squeeze``; ``robust`` as limma eBayes' argument, Phipson et al. 2016),
+    and the t statistic is referred to a t distribution on the residual df plus the prior df, at
+    most the residual df of all genes together (eBayes' ``df.total``, per its help page)."""
+    from scview.core.composition import squeeze
+
+    df = fit.df_residual
+    if df < 1:
+        raise VoomError("No residual degrees of freedom: the moderated t-test needs replicates.")
+    s0, common, each, post = squeeze(fit.s2, df, robust)
+    df_total = np.minimum(df + each, df * len(fit.s2))
+    b = fit.coef[coef]
+    t = b / (fit.stdev_unscaled[coef] * np.sqrt(post))
+    p = 2.0 * stats.t.sf(np.abs(t), df_total)
+    return EBayes(logfc=b, t=t, p=p, s2_post=post, s2_prior=s0, df_prior=common, df_total=df_total)
 
 
 # ---------------------------------------------------------------------------
