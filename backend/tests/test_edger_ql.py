@@ -1,10 +1,12 @@
-"""edgeR v4 quasi-likelihood (core/edger_ql.py) against R edgeR 4.6.3 / limma 3.64.3.
+"""edgeR v4 quasi-likelihood (core/edger_ql.py) against R edgeR 5.0.0 / limma 4.0.1.
 
 The reference numbers in ``fixtures/edger_ql/`` come from ``fixtures/edger_ql/edger_ql.R``
 (glmQLFit legacy=FALSE + glmQLFTest on simulated counts): two groups 4 v 4 with genes silent in
 one group, very low counts 3 v 3, a paired design (4 donors x 2 conditions) and a group +
 continuous covariate design testing the covariate; robust=TRUE fits of three of them and of a
-case with hypervariable and nearly constant genes (edgeR 4.10.0 / limma 3.68.1).
+case with hypervariable and nearly constant genes; a Milo-like case (neighbourhood counts, 117 of
+400 with no cell of one condition, plain and robust). Regenerated with edgeR 5.0.0 / limma 4.0.1, whose
+robust prior takes each gene's outlier chance from the robust fit (limma 3.68 used the plain one).
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from scview.core import edger_ql as eq
 from scview.core import voom
 
 FIX = Path(__file__).parent / "fixtures" / "edger_ql"
-CASES = ("two_group", "low", "paired", "covariate", "outliers")
+CASES = ("two_group", "low", "paired", "covariate", "outliers", "milo_like")
 
 
 def _case(name: str):
@@ -79,7 +81,7 @@ def test_two_group_close_to_r():
     np.testing.assert_allclose(res.F, genes["F"], rtol=2e-3, atol=1e-6)
 
 
-ROBUST = ("two_group_robust", "paired_robust", "covariate_robust", "outliers_robust")
+ROBUST = ("two_group_robust", "paired_robust", "covariate_robust", "outliers_robust", "milo_like_robust")
 
 
 @pytest.mark.parametrize("name", ROBUST)
@@ -89,7 +91,10 @@ def test_robust_matches_r(name):
     C, X, genes, fit = _case(name)
     res = eq.glm_ql(C, X, int(fit["coef"]) - 1, robust=True)
     assert np.shape(res.df_prior) == (C.shape[1],)
-    np.testing.assert_allclose(res.df_prior, genes["df_prior"], rtol=5e-3)
+    # 6e-3, was 5e-3: limma 4.0.1 takes the outlier chance from the robust fit, which makes an outlier's
+    # df more sensitive to its s2. Measured: two_group_robust gene 126 at 5.45e-3 from an s2 7.8e-4 off
+    # R's (the adjusted deviance); fed R's own s2 the prior matches to 1e-10 (test below).
+    np.testing.assert_allclose(res.df_prior, genes["df_prior"], rtol=6e-3)
     np.testing.assert_allclose(res.s2_prior, genes["s2_prior"], rtol=2e-3)
     np.testing.assert_allclose(res.s2_post, genes["s2_post"], rtol=5e-3)
     top = genes["df_prior"].max()
@@ -99,6 +104,17 @@ def test_robust_matches_r(name):
     assert np.median(d) < 1e-4
     assert np.max(d) < 0.02
     assert np.mean((res.padj < 0.05) == (genes["FDR"] < 0.05)) > 0.99
+
+
+@pytest.mark.parametrize("name", ["two_group_robust", "outliers_robust", "milo_like_robust"])
+def test_robust_prior_on_r_inputs(name):
+    """Fed edgeR 5.0.0's own adjusted deviances and df (one-way designs), the robust prior is limma
+    4.0.1's to round-off: any wider gap in test_robust_matches_r comes from the deviances."""
+    _C, _X, genes, _fit = _case(name)
+    s2 = genes["deviance_adj"] / genes["df_residual_adj"]
+    scale, _df2, each = eq.fit_f_dist_robust_unequal_df(s2, genes["df_residual_adj"], genes["AveLogCPM"])
+    np.testing.assert_allclose(scale, genes["s2_prior"], rtol=1e-9)
+    np.testing.assert_allclose(each, genes["df_prior"], rtol=1e-9)
 
 
 def test_robust_changes_the_outlier_case():

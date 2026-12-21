@@ -1,10 +1,12 @@
-# Reference numbers for tests/test_edger_ql.py: R edgeR 4.6.3 / limma 3.64.3 (Bioconductor 3.21) on
+# Reference numbers for tests/test_edger_ql.py: R 4.6.1, edgeR 5.0.0 / limma 4.0.1 (rocker/r2u), on
 # small simulated pseudobulk-like data. Run from this directory:
 #   Rscript edger_ql.R
 # Writes <case>.counts.tsv (genes x samples), <case>.design.tsv, <case>.genes.tsv (per gene),
 # <case>.fit.tsv (per fit). Only edgeR's outputs are used; no edgeR code is copied anywhere.
-# The robust cases other than two_group_robust (paired_robust, covariate_robust, outliers*) were added
-# with edgeR 4.10.0 / limma 3.68.1; rerunning rewrites the older .fit/.genes files with ~1e-10 changes.
+# History: first written with edgeR 4.6.3 / limma 3.64.3, robust cases added with edgeR 4.10.0 /
+# limma 3.68.1. Regenerated 2026-12-21 with edgeR 5.0.0 / limma 4.0.1: the counts are identical, the
+# plain fits move by <= 1.4e-5 relative, and the robust fits change because limma 4.0.1 computes
+# each value's outlier chance under the robust fit (fitFDistUnequalDF1 changelog).
 suppressPackageStartupMessages({ library(edgeR); library(limma) })
 set.seed(20261104)
 nb <- function(mu, phi) matrix(rnbinom(length(mu), mu = mu, size = 1 / phi), nrow(mu))
@@ -12,7 +14,7 @@ nb <- function(mu, phi) matrix(rnbinom(length(mu), mu = mu, size = 1 / phi), nro
 write_case <- function(name, C, X, coef, robust = FALSE, data = TRUE) {
   keep <- rowSums(C) > 0
   C <- C[keep, , drop = FALSE]; dimnames(C) <- NULL
-  y <- calcNormFactors(DGEList(C))
+  y <- normLibSizes(DGEList(C))
   fit <- glmQLFit(y, X, robust = robust)
   res <- glmQLFTest(fit, coef = coef)
   tt <- topTags(res, n = Inf, sort.by = "none")$table
@@ -93,3 +95,21 @@ set.seed(20261123)
 ff <- rbind(fitf(1, 300, 20, 8, 0), fitf(2, 200, 60, 6, 5), fitf(3, 60, 10, 0, 0))
 write.table(format(ff, digits = 15), "fitf_robust.tsv", sep = "\t", row.names = FALSE, quote = FALSE)
 cat(R.version.string, "edgeR", as.character(packageVersion("edgeR")), "limma", as.character(packageVersion("limma")), "\n")
+
+# Milo-like neighbourhood counts, 4 v 4 samples: cells per neighbourhood ~ 15-300, most
+# neighbourhoods hold one condition's cells only (a state present in one condition), a few are
+# hypervariable across samples; library size = cells counted per sample. robust TRUE (miloR) and FALSE.
+set.seed(20261221)
+G <- 400; n <- 8; g <- rep(0:1, each = 4)
+mu0 <- exp(runif(G, log(15), log(300))) / 4
+kind <- sample(c("a", "b", "mixed"), G, replace = TRUE, prob = c(0.3, 0.3, 0.4))
+lfc <- ifelse(kind == "mixed", rnorm(G, 0, 0.5), 0)
+M <- outer(mu0, exp(rnorm(n, 0, 0.2))) * exp(outer(lfc, g))
+M[kind == "a", g == 1] <- M[kind == "a", g == 1] * 0.01
+M[kind == "b", g == 0] <- M[kind == "b", g == 0] * 0.01
+phi <- 0.05 * exp(rnorm(G, 0, 0.4)); hv <- runif(G) < 0.05; phi[hv] <- phi[hv] * 12
+C <- matrix(rnbinom(length(M), mu = M, size = 1 / rep(phi, n)), G)
+C <- C[rowSums(C) > 0, , drop = FALSE]
+write_case("milo_like", C, model.matrix(~factor(g)), 2)
+write_case("milo_like_robust", C, model.matrix(~factor(g)), 2, robust = TRUE, data = FALSE)
+cat("milo_like: ", nrow(C), "neighbourhoods,", sum(rowSums(C[, g == 0]) == 0 | rowSums(C[, g == 1]) == 0), "with no cell of one condition\n")

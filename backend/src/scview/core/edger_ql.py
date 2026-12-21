@@ -28,7 +28,8 @@ The steps, in edgeR v4's order:
 Provenance: written from the papers (Chen, Chen, Lun, Baldoni & Smyth, NAR 2025 gkaf018; Lund
 et al 2012; Chen, Lun & Smyth 2016; Robinson & Oshlack 2010; McCarthy et al 2012; Smyth 2004;
 Phipson et al 2016; Cleveland 1979/1981 for lowess), the Bioconductor help pages (argument
-documentation) and black-box comparison with R edgeR 4.6.3 / limma 3.64.3: their outputs, and
+documentation) and black-box comparison with R edgeR 4.6.3 / limma 3.64.3, since v1.06 edgeR 5.0.0 /
+limma 4.0.1 (its robust prior takes each outlier chance from the robust fit): their outputs, and
 the arguments and results of their internal calls, observed by instrumenting the call site.
 A licence audit in December 2026 found that earlier versions of the unequal-df prior
 (``fit_f_dist_unequal_df``, ``fit_f_dist_robust_unequal_df``), ``tmm_factors`` and the lowess
@@ -702,7 +703,7 @@ def average_ql_dispersion(y, mu, X, psi, ave_log_cpm_, groups=None, iterations: 
 # ---------------------------------------------------------------------------
 # Empirical Bayes with unequal df (limma's fitFDistUnequalDF1, written from its help page, Smyth 2004,
 # Phipson et al 2016 and Chen et al 2025; every detail the help page leaves open was settled by running
-# limma 3.68.5 / 4.0.1 as a black box, research/v106/limma/notes.md)
+# limma 4.0.1 as a black box, with 3.68.5 alongside where they differ, research/v106/limma/notes.md)
 # ---------------------------------------------------------------------------
 
 # d0 is searched as u = d0 / (d0 + 2) on this interval (d0 from 2 to 9998) by Brent's method with this
@@ -800,15 +801,17 @@ def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.n
                                  ) -> tuple[np.ndarray, float, np.ndarray]:
     """(scale per value, df2, df2 per value) as ``fit_f_dist_unequal_df`` but robust to outlying values
     (limma's fitFDistUnequalDF1 robust=TRUE: its help page says outliers are down-weighted through
-    the prior weights; Phipson et al 2016 for the outlier df). Steps, each matched to limma 3.68.5 by
-    black-box runs (limma 4.0.1 changed step 3; the test fixtures follow 3.68):
+    the prior weights; Phipson et al 2016 for the outlier df). Steps, each matched to limma 4.0.1 by
+    black-box runs:
 
     1. the plain fit; under it each value's two-sided tail p, Benjamini-Hochberg across all values;
        nothing below ``_ROBUST_Q`` returns the plain fit with one df2 for all;
     2. the fit again with prior weight q for each value with q < ``_ROBUST_Q`` and 1 for the rest;
-    3. per value, the chance of not being an outlier (``_non_outlier_chance``) from the plain fit's
-       right-tail p, and its own df2: chance df2 + (1 - chance) d_out, where d_out starts at
-       df2 log(0.5) / log(p) for the value with the smallest p and is refined once at that d_out.
+    3. per value, the chance of not being an outlier (``_non_outlier_chance``) from its right-tail p
+       under the robust fit of step 2, and its own df2: chance df2 + (1 - chance) d_out, where d_out
+       starts at df2 log(0.5) / log(p) for the value with the smallest p and is refined once at that
+       d_out. limma 3.68 took these p values from the plain fit of step 1; limma 4.0.1 (its changelog)
+       and scView take them from the robust fit, which lowers the outliers' df2.
 
     In all three steps a value with df1 below ``_EB_MIN_DF`` counts as df1 = 1 and takes part
     (black-box), unlike the plain fit, which leaves it out."""
@@ -833,8 +836,14 @@ def fit_f_dist_robust_unequal_df(x: np.ndarray, df1: np.ndarray, covariate: np.n
     with np.errstate(invalid="ignore"):
         usable = np.isfinite(x) & (x >= 0) & np.isfinite(dd)
     scale, df2 = _unequal_fit(x, dd, usable, weights, covariate, span)
+    # limma 4.0.1: the outlier chance and d_out come from the robust fit, not the plain one (changelog)
+    ratio = x / scale
+    log_right = f_log_sf(ratio, dd, df2)
+    right = np.exp(log_right)
     chance = _non_outlier_chance(ratio, right, log_right)
     top = int(np.argmin(log_right))
+    if right[top] == 0.0:  # limma 4.0.1: a p that underflows gives d_out = 0 (black-box, e29)
+        return scale, df2, chance * df2
     d_out = df2 * math.log(0.5) / float(log_right[top])
     d_out *= math.log(0.5) / float(f_log_sf(ratio[top], dd[top], d_out))
     return scale, df2, chance * df2 + (1.0 - chance) * d_out

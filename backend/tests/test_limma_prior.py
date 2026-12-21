@@ -149,9 +149,10 @@ def test_robust_prior_with_an_underflowing_outlier():
     assert each[0] == pytest.approx(0.002970169846162646, rel=1e-7)
 
 
-@pytest.mark.parametrize("big, scale1, df2, shrunk1", [
-    (1e5, 0.96041692814709956, 8.6010739712814548, 0.10337133213381626),
-    (1e100, 0.96041695364138391, 8.6010761709136911, 0.0059290027922389715),
+@pytest.mark.parametrize("big, scale1, df2, shrunk1", [  # limma 4.0.1 (e26, e29)
+    (1e5, 0.96041692814709956, 8.6010739712814548, 0.099115274954253915),
+    (1e75, 0.96041695364138391, 8.6010761709136911, 0.0077907529190675761),
+    (1e100, 0.96041695364138391, 8.6010761709136911, 0.0),  # its p underflows: d_out = 0
 ])
 def test_robust_unequal_df_with_an_extreme_outlier(big, scale1, df2, shrunk1):
     j = np.arange(1, 201)
@@ -169,3 +170,22 @@ def test_f_log_sf_continues_past_underflow():
     assert np.isfinite(deep).all() and deep[1] < deep[0] < -1000
     # far tail of F(4, 6.6) falls as x^(-3.3): the step from 1e200 to 1e300 is 3.3 * 100 * ln 10
     assert deep[0] - deep[1] == pytest.approx(3.3 * 100 * np.log(10), rel=1e-9)
+
+
+@pytest.mark.parametrize("span, df2, scale, shrunk", [  # limma 4.0.1, e31 (3.68 dropped the span here)
+    (0.2, 15.79895597720134, [1.3677727806925648, 1.7131613105249379, 2.2317744845715293],
+     [15.79895597720134, 0.2458867154044099, 0.24588567078670914, 0.24588567078670914]),
+    (0.7, 15.119720230158268, [1.1588595125090349, 1.726251343138832, 2.2023095895836753],
+     [15.119720230158268, 0.25265421430103324, 0.2526521867588874, 0.2526523939762419]),
+])
+def test_robust_unequal_df_keeps_a_custom_span(span, df2, scale, shrunk):
+    j = np.arange(1, 301)
+    d = 1 + 7 * ((j * 0.618) % 1)
+    cv = np.sin(j / 7) * 2
+    x = np.exp(0.4 * cv) * stats.f.ppf(((j * 0.377) % 1) * 0.98 + 0.01, d, 12)
+    x[[4, 49, 149]] *= [60, 40, 80]
+    x[[6, 76]] /= 200
+    s, d2, each = eq.fit_f_dist_robust_unequal_df(x, d, cv, span=span)
+    assert d2 == pytest.approx(df2, rel=1e-9)
+    np.testing.assert_allclose(s[[0, 4, 99]], scale, rtol=1e-9)
+    np.testing.assert_allclose(each[[0, 4, 49, 149]], shrunk, rtol=1e-8)
