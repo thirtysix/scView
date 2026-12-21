@@ -137,3 +137,23 @@ def test_vaccine_as_a_covariate_quiets_it():
     assert not any("'Vaccine' and the levels" in w for w in r.warnings)
     with pytest.raises(CompositionError, match="varies within a sample"):
         composition_test(obs, "Visit", "sample", "celltypes", conditions=LEVELS, covariates=["library"])
+
+
+async def test_de_trend_route_says_vaccine_once():
+    """The same check in a pseudobulk trend (api/v1/de.py ``/de/trend``), blocked on the donor."""
+    import anndata as ad
+    import scipy.sparse as sp
+
+    from scview.api.v1.de import DETrendRequest, differential_expression_trend
+    from tests.test_de_trend_api import _DM
+
+    obs = _obs(cells=30)
+    rng = np.random.default_rng(3)
+    a = ad.AnnData(X=sp.csr_matrix(rng.poisson(3.0, (len(obs), 30)).astype(np.float32)), obs=obs)
+    a.var_names = [f"G{i}" for i in range(30)]
+    req = DETrendRequest(split_by="Visit", levels=LEVELS, replicate_key="sample", covariates=["donor_id"])
+    r = await differential_expression_trend("x", req, _DM(a))
+    hit = [w for w in r.technology_warnings if "and the levels coincide" in w]
+    assert len(hit) == 1 and hit[0].startswith("'Vaccine' and the levels coincide")
+    assert "a gene's trend along the levels" in hit[0] and "Add 'library'" not in hit[0]
+    assert r.trend["blocked_on"] == "donor_id"
