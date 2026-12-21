@@ -335,10 +335,18 @@ def _step_drop():
     return np.floor(10 ** np.interp(np.log10(r), [0.0, 3.0, 3.1, 3.18, 3.26, 4.6], [4.3, 3.8, 3.2, 3.1, 2.2, 0.5]))
 
 
+def _knots(n, kx, ky, tie=0):
+    """n barcode totals, piecewise linear in log10 rank / log10 total through the knots;
+    the first ``tie`` barcodes share the top total."""
+    t = np.floor(10 ** np.interp(np.log10(np.arange(1, n + 1)), kx, ky))
+    t[:tie] = t[0]
+    return t
+
+
 # Expected: DropletUtils 1.34.0 (R 4.6.1) barcodeRanks on these totals, run as a black box
 # (black-box runs of DropletUtils 1.34 on these inputs).
 @pytest.mark.parametrize("totals,kwargs,knee,inflection", [
-    # Windows count up to the one whose midpoint passes the end of the first elbow window:
+    # The inflection is sought in windows starting up to the first elbow window's midpoint:
     # stopping at the elbow window gives 2,254 here, stopping at its end 405.
     (_step_drop, {}, 6298.7632464360013, 768.3058275477714),
     (_step_drop, {"window": 0.4}, 6301.9942400509099, 2624.7746994083809),
@@ -347,6 +355,26 @@ def _step_drop():
     (lambda: np.r_[np.linspace(9000, 8000, 50), 500, 300, np.full(10, 20.0)], {}, 300.0, 300.0),
     # A straight two-point curve: no midpoint above its chord, so the knee is the inflection.
     (lambda: np.r_[np.linspace(9000, 8000, 51), 500, np.full(10, 20.0)], {}, 2529.8935576607246, 2529.8935576607246),
+    # The knee only up to the first elbow window itself (windows to its midpoint give 261.08).
+    (lambda: _knots(5447, [0.0, 0.9057231890982254, 0.9969112360157664, 3.736157375273132],
+                    [4.351053151414893, 3.9416396902598354, 3.9084817229509237, 0.003798899916446885]),
+     {}, 306.1892177355337, 289.80426270930161),
+    (lambda: _knots(15287, [0.0, 0.5757934050011989, 0.6425793661625825, 1.3324942230979162,
+                            2.5927281210428474, 3.27575544523027, 4.1843222655771575],
+                    [4.6652187757664505, 4.425041087319106, 4.420614133252226, 4.017798052320868,
+                     2.5094630844543957, 2.236106278340317, 2.137164707838954]),
+     {}, 1496.3264586141677, 867.34860685745991),
+    # A tied run at the top total is one point at its mean rank, kept when that rank is past
+    # exclude_from (76 tied: rank 38.5, dropped at 50; 54 tied: rank 27.5).
+    (lambda: _knots(7901, [0.0, 2.02486223730048, 3.0328387983310403, 3.425187346479687, 3.89768206179642],
+                    [4.574225737888329, 3.8412297642193196, 2.851418255461903, 2.7904879064262875,
+                     0.28944078634845916], tie=76), {}, 487.65975544973662, 315.55325753891861),
+    (lambda: _knots(13629, [0.0, 0.61021700288451, 0.7149964021993734, 3.4779865720535525, 4.134463991534289],
+                    [3.62863168731656, 3.335526075451053, 3.2874431112075446, 1.8837758985662711,
+                     1.7941479972615313], tie=54), {}, 347.09113032418458, 184.37976431378721),
+    (lambda: _knots(13629, [0.0, 0.61021700288451, 0.7149964021993734, 3.4779865720535525, 4.134463991534289],
+                    [3.62863168731656, 3.335526075451053, 3.2874431112075446, 1.8837758985662711,
+                     1.7941479972615313], tie=54), {"exclude_from": 55}, 337.76327993546658, 184.37976431378721),
 ])
 def test_barcode_ranks_edges_match_dropletutils(totals, kwargs, knee, inflection):
     got = sm.barcode_ranks(totals(), **kwargs)
