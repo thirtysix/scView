@@ -43,7 +43,6 @@ from __future__ import annotations
 
 import threading
 import warnings
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -52,7 +51,7 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy import stats
 
-from scview.core import ccc, paired_design, results_store
+from scview.core import ccc, paired_design, result_facts, results_store
 from scview.core.donor_expression import detect_sample_key
 
 FOLD = 1.5  # LR means this far apart: a gain, loss or change
@@ -62,6 +61,7 @@ MIN_DONORS = 2  # per condition, for any test
 SHARE_FOLD = 2.0  # a group's share of the cells this far apart: composition note
 KEEP = 4
 KIND = "ccc_compare"  # in the results store
+TAG = "result:communication_compare"  # the co-pilot's tag
 
 CALLS = ("gained", "lost", "changed", "unchanged")
 
@@ -455,7 +455,6 @@ def estimate_seconds(n_a: int, n_b: int, n_groups: int, n_perms: int = ccc.N_PER
 _results: dict[str, CompareResult] = {}
 _order: list[str] = []
 _lock = threading.Lock()
-_last: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def keep(result: CompareResult) -> None:
@@ -467,6 +466,8 @@ def keep(result: CompareResult) -> None:
 
 
 def recall(dataset_id: str, result_id: str) -> CompareResult | None:
+    if results_store.was_deleted(result_id):
+        return None
     with _lock:
         r = _results.get(result_id)
     if r is None:
@@ -475,14 +476,22 @@ def recall(dataset_id: str, result_id: str) -> CompareResult | None:
 
 
 def remember(adaptor, result: CompareResult) -> None:
-    try:
-        with _lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
-    results_store.keep(adaptor, KIND, result, result_id=result.id,
-                       key=f"{result.groupby}|{result.condition}|{result.a}|{result.b}",
-                       label=f"Ligand-receptor change: {result.condition} {result.b} vs {result.a}")
+    """Store a comparison, and keep the last one for the co-pilot as long as the loaded dataset is."""
+    label = _label(f"Ligand-receptor change: {result.condition} {result.b} vs {result.a}", result.groupby)
+    future = results_store.keep(adaptor, KIND, result, result_id=result.id,
+                                key=f"{result.groupby}|{result.condition}|{result.a}|{result.b}", label=label)
+    result_facts.remember_last(adaptor, KIND, result, result.id if future is not None else None, label)
+
+
+def _label(change: str, groupby: str) -> str:
+    return f"{change}, between '{groupby}' groups"
+
+
+def _title(entry: dict) -> str:
+    """A stored comparison's label; before v1.08 it lacked the grouping column, which its key
+    starts with."""
+    label, groupby = entry.get("label") or "", str(entry.get("key") or "").partition("|")[0]
+    return label if not groupby or label.endswith(" groups") else _label(label, groupby)
 
 
 def export_table(r: CompareResult) -> pd.DataFrame:
@@ -490,14 +499,9 @@ def export_table(r: CompareResult) -> pd.DataFrame:
     return r.table.drop(columns=[c for c in r.table.columns if c.startswith("_")])
 
 
-def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last comparison's biggest gains and losses and the
-    sender-receiver pairs whose interaction count moved most."""
-    r = results_store.remembered(_last, _lock, adaptor, KIND)
-    if r is None or r.groupby not in obs.columns or r.condition not in obs.columns:
-        return [], None
-    if not set(r.groups) <= set(obs[r.groupby].dropna().astype(str)):
-        return [], None
+def _describe(r: CompareResult) -> result_facts.Described:
+    """One comparison for the co-pilot: its biggest gains and losses and the sender-receiver
+    pair whose interaction count moved most."""
     tab = r.table
     n = {c: int((tab["call"] == c).sum()) for c in CALLS}
     rep = r.replicates
@@ -506,8 +510,7 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
     detail = (f"Ligand-receptor communication {r.b} vs {r.a} ({r.condition}) between {len(r.groups)} "
               f"'{r.groupby}' groups: {n['gained']} gained, {n['lost']} lost, {n['changed']} changed, "
               f"{n['unchanged']} unchanged interactions; {test}")
-    lines = ["\n## Cell-cell communication compared between conditions (last comparison)",
-             f"- {detail} [result:communication_compare]."]
+    lines = []
     moved = tab[tab["call"] != "unchanged"].drop_duplicates(["ligand_complex", "receptor_complex"]).head(8)
     for row in moved.itertuples():
         p = (f", adj. p {row.p_adj:.2g}" if np.isfinite(row.p_adj) else "")
@@ -523,5 +526,16 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
     if flagged:
         lines.append(f"- Composition caveat: {', '.join(flagged)} changed share of the cells "
                      f"{SHARE_FOLD:g}-fold or more between {r.a} and {r.b}.")
-    lines.append("- Expression-based predictions of signalling, not measured interactions.")
-    return lines, detail
+    return result_facts.Described(
+        detail=detail, lines=lines, terms=(r.groupby, r.condition, r.a, r.b),
+        columns=(r.groupby, r.condition), groups=(r.groupby, frozenset(r.groups)))
+
+
+def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: every stored comparison (core/result_facts.py: an index line each, the
+    numbers of the newest and those the question names, stale ones listed only)."""
+    return result_facts.block(
+        "Cell-cell communication compared between conditions",
+        result_facts.collect(adaptor, KIND, TAG, _describe, obs, title=_title), query, view_context,
+        ["- Expression-based predictions of signalling, not measured interactions."], fill=False)

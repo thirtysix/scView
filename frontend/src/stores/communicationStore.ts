@@ -38,6 +38,8 @@ interface CommunicationState extends CommunicationSettings {
   update: (patch: Partial<CommunicationSettings>) => void;
   setResult: (datasetId: string, result: CommunicationResult | null) => void;
   setCompareResult: (datasetId: string, result: CompareResult | null) => void;
+  /** Drop a result the user deleted from the stored results */
+  forgetResult: (resultId: string) => void;
   reset: () => void;
 }
 
@@ -48,5 +50,10 @@ export const useCommunicationStore = create<CommunicationState>((set) => ({
   update: (patch) => set(patch),
   setResult: (datasetId, result) => set({ result: result ? { datasetId, result } : null }),
   setCompareResult: (datasetId, result) => set({ compareResult: result ? { datasetId, result } : null }),
+  forgetResult: (resultId) =>
+    set((s) => ({
+      result: s.result?.result.result_id === resultId ? null : s.result,
+      compareResult: s.compareResult?.result.result_id === resultId ? null : s.compareResult,
+    })),
   reset: () => set({ ...COMMUNICATION_DEFAULTS, result: null, compareResult: null }),
 }));

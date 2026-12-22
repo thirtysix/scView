@@ -948,11 +948,7 @@ def record(adata, result: dict[str, Any]) -> None:
 
 
 def remember(adaptor, result: dict[str, Any]) -> None:
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # a test double
-        pass
+    results_store.hold(_last, _last_lock, adaptor, result, result["result_id"])
     results_store.keep(adaptor, KIND, result, key=result["column"], result_id=result["result_id"],
                        label=f"GWAS trait links by {result['column']} ({RELEASE})")
 

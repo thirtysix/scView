@@ -367,3 +367,70 @@ async def test_cluster_evidence_past_the_wait_is_a_job(client, dataset_manager, 
     r = await _call("cluster_evidence", {"dataset_id": did, "clusters": ["nope"]})
     bad = await _finish(r["job_id"])
     assert bad["status"] == "error" and "No group 'nope'" in bad["error"]
+
+
+# --- v1.08: opening a large dataset --------------------------------------------------------------
+
+async def test_get_dataset_past_the_wait_is_a_job_and_asking_again_joins_it(client, dataset_manager, monkeypatch):
+    """A cold open in memory takes about 11 s per GB of file (v1.07: 17-18 s at 1.41 GB)."""
+    did = _register(dataset_manager, "lopen")
+    quick, done = await quick_then_job(monkeypatch, "get_dataset", {"dataset_id": did})
+    drop = ("storage",)  # holds the memory free at the moment
+    assert {k: v for k, v in done.items() if k not in drop} == {k: v for k, v in quick.items() if k not in drop}
+
+    real = dataset_manager.get_or_load_dataset
+    gate, opens = asyncio.Event(), []
+
+    async def slow(dataset_id):
+        opens.append(dataset_id)
+        await asyncio.wait_for(gate.wait(), 30)
+        return await real(dataset_id)
+
+    await dataset_manager.close_dataset(did)
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
+    monkeypatch.setattr(dataset_manager, "get_or_load_dataset", slow)
+    first = await _call("get_dataset", {"dataset_id": did})
+    again = await _call("get_dataset", {"dataset_id": did})
+    assert first["status"] == "running" and again["job_id"] == first["job_id"]
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 20.0)
+    waiting = asyncio.ensure_future(_call("get_dataset", {"dataset_id": did}))
+    await asyncio.sleep(0.05)
+    assert opens == [did]  # three calls, one open
+    gate.set()
+    assert (await waiting)["id"] == did  # the same open, answered in time
+    kept = await _call("job_status", {"job_id": first["job_id"]})  # the first caller has the id
+    assert kept["status"] == "complete" and kept["result"]["id"] == did
+
+
+async def test_get_dataset_after_an_edit_does_not_join_a_read_begun_before(client, dataset_manager, monkeypatch):
+    did = _register(dataset_manager, "ledit")
+    await _call("get_dataset", {"dataset_id": did})  # open
+    reached, gate = _held_get(monkeypatch, f"/{did}")
+    before = asyncio.ensure_future(_call("get_dataset", {"dataset_id": did}))
+    await asyncio.wait_for(reached.wait(), 10)
+    monkeypatch.setattr(jobs, "QUICK_SECONDS", 0.0)
+    after = await _call("get_dataset", {"dataset_id": did})
+    running = {j.id for j in jobs.running("get_dataset")}
+    assert after["job_id"] in running and len(running) == 2
+    gate.set()
+    assert (await before)["id"] == did
+    assert (await _finish(after["job_id"]))["status"] == "complete"
+
+
+async def test_quick_get_dataset_pushes_no_result_out(client, dataset_manager, monkeypatch):
+    did = _register(dataset_manager, "lkeep")
+    monkeypatch.setattr(jobs, "_jobs", type(jobs._jobs)())
+    for i in range(jobs.KEEP):
+        jobs._jobs[f"done{i}"] = jobs.Job(id=f"done{i}", kind="de", dataset_id=did, path="", body={},
+                                          progress_line=lambda _e, _d: None, finish=lambda j: {}, status="complete")
+    await _call("get_dataset", {"dataset_id": did})
+    assert len(jobs._jobs) == jobs.KEEP and "done0" in jobs._jobs
+
+
+async def test_get_dataset_answered_in_time_leaves_no_job(client, dataset_manager, monkeypatch):
+    did = _register(dataset_manager, "lnojob")
+    monkeypatch.setattr(jobs, "_jobs", type(jobs._jobs)())  # other tests' jobs may be due to go
+    before = set(jobs._jobs)
+    await _call("get_dataset", {"dataset_id": did})
+    await _call("get_dataset", {"dataset_id": "missing"}, error=True)
+    assert set(jobs._jobs) == before

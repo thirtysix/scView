@@ -359,8 +359,9 @@ class MiloResult:
                 "label": self.labels,
                 "label_fraction": _floats(self.label_fraction),
                 "log_fc": _floats(self.log_fc),
-                "pval": _floats(self.pval),
-                "spatial_fdr": _floats(self.spatial_fdr),
+                # in full: rounded, every p below 5e-7 read 0
+                "pval": _floats(self.pval, None),
+                "spatial_fdr": _floats(self.spatial_fdr, None),
                 "counts": {k: v.astype(int).tolist() for k, v in self.counts.items()},
                 "top_sample": self.top_sample,
                 "top_sample_share": _floats(self.top_sample_share, 4),
@@ -376,11 +377,11 @@ class MiloResult:
         }
 
 
-def _floats(a: np.ndarray | None, digits: int = 6) -> list | None:
+def _floats(a: np.ndarray | None, digits: int | None = 6) -> list | None:
     if a is None:
         return None
     arr = np.asarray(a, dtype=np.float64)
-    r = np.round(arr, digits)
+    r = arr if digits is None else np.round(arr, digits)
     if arr.ndim == 1:
         return [float(v) if np.isfinite(v) else None for v in r]
     return [[float(v) if np.isfinite(v) else None for v in row] for row in r]
@@ -879,13 +880,10 @@ def remember(adaptor, result: MiloResult) -> str | None:
     long as the loaded dataset is, and store it; returns the stored result's id. The key names
     the comparison (both conditions) and the settings, so a run of another pair of conditions
     does not supersede this one (QA-7: UC vs HC marked CD vs HC superseded)."""
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return None
-    how = run_settings(result)
     result_id = uuid.uuid4().hex
+    if not results_store.hold(_last, _last_lock, adaptor, result, result_id):
+        return None  # a test double
+    how = run_settings(result)
     ref, test = result.conditions
     label = f"Milo neighbourhoods: {test} vs {ref} ({how})"
     future = results_store.keep(
@@ -908,7 +906,19 @@ def run_settings(result: MiloResult) -> str:
 
 
 def last_result(adaptor) -> MiloResult | None:
-    r = results_store.remembered(_last, _last_lock, adaptor, "milo")
+    return _on_these_cells(adaptor, results_store.remembered(_last, _last_lock, adaptor, "milo"))
+
+
+def result_by_id(adaptor, result_id: str) -> MiloResult | None:
+    """One run by its stored id (the last one before its write lands too); None once deleted."""
+    r = last_result(adaptor)
+    if r is not None and results_store.copy_id(adaptor, r) == result_id:
+        return r
+    return _on_these_cells(adaptor, results_store.recall(
+        results_store.dataset_id_of(adaptor) or "", result_id, "milo"))
+
+
+def _on_these_cells(adaptor, r: MiloResult | None) -> MiloResult | None:
     if r is None:
         return None
     obs = adaptor.adata.obs if hasattr(adaptor, "adata") else None

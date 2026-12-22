@@ -288,6 +288,28 @@ async def test_chromvar_runs_in_a_child_keeps_by_barcode_and_reads_back(client, 
     assert {"motif_id", "motif", "variability", "p", "padj"} <= set(table.columns) and len(table) >= 1
 
 
+async def test_a_deleted_chromvar_run_leaves_the_tab_for_good(client, dataset_manager, annotated, inputs):
+    did, *_ = _register_multiome(dataset_manager)
+    await _scan(client, did)
+    url = f"{API}/datasets/{did}/atac/motifs"
+    await client.post(f"{url}/chromvar", json={})
+    results_store.flush()
+    rid = (await client.get(f"{url}/chromvar")).json()["run_id"]
+    assert (await client.delete(f"{API}/datasets/{did}/results/{rid}")).status_code == 200
+    for restarted in (False, True):
+        if restarted:
+            results_store._deleted.clear()
+        assert (await client.get(url)).json()["chromvar"] is None
+        assert (await client.get(f"{url}/chromvar")).json() is None
+        for path, params in (("groups", {"column": "group"}), ("motif", {"motif_id": "MA0001.1"}), ("csv", {})):
+            assert (await client.get(f"{url}/chromvar/{path}", params=params)).status_code == 404
+    folder = cv._folder(dataset_manager.data_dir, did)
+    assert (folder / cv.BY_MOTIF).is_file() and (folder / cv.SUMMARY).is_file()  # nothing more is removed
+    await client.post(f"{url}/chromvar", json={})
+    results_store.flush()
+    assert (await client.get(url)).json()["chromvar"]["run_id"] != rid
+
+
 async def test_chromvar_stale_after_the_cells_change(client, dataset_manager, annotated, inputs):
     did, _p, _t, a = _register_multiome(dataset_manager)
     await _scan(client, did)
@@ -401,8 +423,14 @@ async def test_a_scan_with_the_old_background_sign_is_not_used_and_its_results_a
             for rid in (enriched["id"], summary["run_id"]):
                 assert old[rid]["stale"] is True and "wrong sign" in old[rid]["stale_reason"]
             assert not old[da["id"]].get("stale")  # the differential peaks did not use the scan
-        assert am.latest(adaptor) is None and am.grounding_lines(adaptor) == ([], "")
+        assert am.latest(adaptor) is None
         assert cv.grounding_lines(dataset_manager.data_dir, did, adaptor.cells_fingerprint()) == ([], "")
+        # the co-pilot is told both exist, are stale and must be re-run, without their numbers
+        for lines, cites in (am.grounding_lines(adaptor), cv.stale_lines(adaptor, dataset_manager.data_dir, did)):
+            (ref, _, evidence, stale), = cites
+            assert stale and "wrong sign" in evidence and "must be re-run" in "\n".join(lines)
+            assert ref in (f"{am.TAG}:{enriched['id'][:8]}", f"{cv.TAG}:{summary['run_id'][:8]}")
+            assert "query peaks" not in "\n".join(lines) and "sd of z" not in "\n".join(lines)
         assert (await client.get(f"{url}/enrichment/{enriched['id']}")).status_code == 200  # still opens by its id
     assert [e for e, _ in await _scan(client, did)][0] == "start"
     state = (await client.get(url)).json()
@@ -430,9 +458,9 @@ async def test_grounding_lines_name_the_group_motif_and_tf(client, dataset_manag
     await client.post(f"{API}/datasets/{did}/atac/motifs/enrichment", json={"da_id": da["id"], "p_max": 0.5, "min_pct": 0.0, "background": 200})
     results_store.flush()
     adaptor = dataset_manager._datasets[did]
-    lines, detail = am.grounding_lines(adaptor)
+    lines, ((ref, detail, _, _),) = am.grounding_lines(adaptor)
     assert "GC-matched" in detail and lines[0].startswith("\n## Motifs in differential peaks")
-    assert any("Motifs in peaks, A" in x for x in lines) and "[result:atacmotifs]" in lines[1]
+    assert any("Motifs in peaks, A" in x for x in lines) and f"[{ref}]" in lines[1] and ref.startswith("result:atacmotifs:")
     assert "not binding" in lines[-1]
 
 

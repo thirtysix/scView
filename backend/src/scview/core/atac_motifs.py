@@ -968,18 +968,22 @@ KEEP_RESULTS = 4
 
 
 def remember(adaptor, dataset_id: str, res: MotifEnrichment) -> None:
-    from scview.core import results_store
+    from scview.core import result_facts, results_store
 
     _LAST[f"{dataset_id}:{res.result_id}"] = res
     while len(_LAST) > KEEP_RESULTS:
         _LAST.pop(next(iter(_LAST)))
-    results_store.keep(adaptor, RESULT_KIND, res, result_id=res.result_id, key=res.column, params=dict(res.params),
-                       label=f"Motifs in differential peaks by {res.column} ({len(res.groups)} groups)")
+    label = f"Motifs in differential peaks by {res.column} ({len(res.groups)} groups)"
+    future = results_store.keep(adaptor, RESULT_KIND, res, result_id=res.result_id, key=res.column, params=dict(res.params),
+                                label=label)
+    result_facts.remember_last(adaptor, RESULT_KIND, res, res.result_id if future is not None else None, label)
 
 
 def recall(dataset_id: str, result_id: str) -> MotifEnrichment | None:
     from scview.core import results_store
 
+    if results_store.was_deleted(result_id):
+        return None
     hit = _LAST.get(f"{dataset_id}:{result_id}")
     if hit is not None:
         return hit
@@ -1096,27 +1100,35 @@ def _row_text(r: dict) -> str:
     return f"{r['motif']} ({r['motif_id']}) fold {r['fold_enrichment']:.2f}, FDR {r['pval_adj']:.2g}{tf}{gc}"
 
 
-def grounding_lines(adaptor) -> tuple[list[str], str]:
-    """The last enrichment on these cells as facts: the top motifs per group, FDR < 5%."""
-    res = latest(adaptor)
-    if res is None or res.table is None or not len(res.table):
-        return [], ""
+def _describe(res: MotifEnrichment):
+    """One enrichment for the co-pilot: the top motifs per group, FDR < 5%."""
+    from scview.core.result_facts import Described
+
     p = res.params
     which = "FDR" if p.get("p_column") == "pval_adj" else "p"
     detail = (f"JASPAR 2024 motifs in differential peaks by '{res.column}' ({res.genome}; {which} < {p.get('p_max')}, open in over "
-              f"{100 * float(p.get('min_pct', 0)):.0f}% of the group, up in it; {p.get('background')} GC-matched background peaks)")
-    lines = ["\n## Motifs in differential peaks (Signac FindMotifs; candidates, not proven binding)", f"- {detail}; hypergeometric, BH per group [{TAG}]."]
-    t = res.table
+              f"{100 * float(p.get('min_pct', 0)):.0f}% of the group, up in it; {p.get('background')} GC-matched background peaks); "
+              "hypergeometric, BH per group")
+    lines = []
+    t = res.table if res.table is not None and len(res.table) else None
     for g in res.groups[:14]:
-        rows = t[(t["group"] == g) & (t["pval_adj"] < 0.05) & (t["fold_enrichment"] > 1)].head(4)
         n = res.summary.get(g, {}).get("n_query", 0)
-        if not len(rows):
-            lines.append(f"- Motifs in peaks, {g} ({n} query peaks): none with FDR < 5% [{TAG}]")
-            continue
-        lines.append(f"- Motifs in peaks, {g} ({n} query peaks): " + "; ".join(_row_text(r) for r in rows.to_dict("records")) + f" [{TAG}]")
-    lines.append("- Caveat: a motif hit is not binding; paralogues share motifs, so check the TF's own RNA; GC-rich motifs enrich easily "
-                 "even after matching. Say 'candidate'.")
-    return lines, detail
+        rows = [] if t is None else t[(t["group"] == g) & (t["pval_adj"] < 0.05) & (t["fold_enrichment"] > 1)].head(4).to_dict("records")
+        lines.append(f"- Motifs in peaks, {g} ({n} query peaks): " + ("; ".join(_row_text(r) for r in rows) or "none with FDR < 5%"))
+    return Described(detail=detail, lines=lines, terms=(res.column,), columns=(res.column,),
+                     groups=(res.column, frozenset(map(str, res.groups))))
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None):
+    """For the co-pilot: every stored enrichment (core/result_facts.py: an index line each, the numbers of the
+    newest and those the question names; stale ones, also those of a scan before 1.7, listed only)."""
+    from scview.core import result_facts
+
+    return result_facts.block(
+        "Motifs in differential peaks (Signac FindMotifs; candidates, not proven binding)",
+        result_facts.collect(adaptor, RESULT_KIND, TAG, _describe, adaptor.adata.obs), query, view_context,
+        ["- Caveat: a motif hit is not binding; paralogues share motifs, so check the TF's own RNA; GC-rich motifs enrich easily "
+         "even after matching. Say 'candidate'."], fill=False)
 
 
 def named_motif_lines(adaptor, query: str, max_motifs: int = 2, max_groups: int = 4) -> list[tuple[str, str]]:

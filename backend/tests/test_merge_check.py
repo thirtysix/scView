@@ -313,11 +313,11 @@ def test_grounding_names_the_candidates():
          "thresholds": {"merge_max_genes": 10, "padj": 0.05}}
     mc.remember(ad_, r)
     obs = pd.DataFrame({"cl": ["1", "2"]})
-    lines, detail = mc.grounding_lines(ad_, obs)
-    assert "1 merge candidates" in detail
+    lines, ((ref, detail, _, stale),) = mc.grounding_lines(ad_, obs)
+    assert "1 merge candidates" in detail and ref == mc.TAG and not stale
     assert any("merge candidate: 1 + 2: 3 genes" in line for line in lines)
     assert any("kept apart: 1 vs 5" in line for line in lines)
-    assert mc.grounding_lines(ad_, pd.DataFrame({"other": [1]})) == ([], None)  # column gone
+    assert mc.grounding_lines(ad_, pd.DataFrame({"other": [1]})) == ([], [])  # column gone
 
 
 # --- endpoints ------------------------------------------------------------------------------
@@ -339,9 +339,9 @@ async def test_endpoints_check_stream_and_save(client, dataset_manager):
     from scview.core.assistant import build_grounding_context
 
     context, sources = build_grounding_context(await dataset_manager.get_or_load_dataset(did), {"groups"})
-    assert "Merge check (last run; count splitting" in context
+    assert "Merge check (count splitting" in context
     assert f"merge candidate: {pair['a']} + {pair['b']}" in context
-    assert any(s.ref == "result:merge_check" for s in sources)
+    assert any(s.ref.startswith("result:merge_check:") for s in sources)
     r = await client.post(f"{API}/datasets/{did}/clustering/merge-check", json={"max_genes": 1})
     events = _events(r.text)
     assert events[0][1]["cached"] is True and [e for e, _ in events] == ["start", "result", "complete"]

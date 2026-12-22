@@ -32,6 +32,7 @@ import io
 import json
 import logging
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -622,20 +623,28 @@ def remember(adata, label: str, result: dict[str, Any], cache: ObjectCache = RES
     dataset object, for the co-pilot (and in the results store, given the adaptor)."""
     summary = {k: result[k] for k in ("score", "n_proteins", "n_links", "expected_links", "p_value",
                                       "n_draws", "hubs", "n_communities", "n_unmapped")}
-    prev = [s for s in (cache.get(adata, "ppi") or []) if s["label"] != label]
+    prev = _kept(adata, cache, adaptor) if cache.get(adata, "ppi") else []
+    prev = [s for s in prev if s["label"] != label]
     last = ([{"label": label, **summary}] + prev)[:KEEP_LAST]
+    result_id = uuid.uuid4().hex
+    results_store.note_copy(adaptor, last, result_id)  # before it can be read
     cache.put(adata, last, key="ppi")
     if adaptor is not None:
-        results_store.keep(adaptor, "ppi", last, label=f"Protein interactions: last {len(last)} queries")
+        results_store.keep(adaptor, "ppi", last, result_id=result_id, label=f"Protein interactions: last {len(last)} queries")
+
+
+def _kept(adata, cache: ObjectCache, adaptor) -> list[dict]:
+    """The last few summaries: in memory, else (also once they were deleted) from the store."""
+    last = cache.get(adata, "ppi") or []
+    if adaptor is not None and (not last or results_store.is_deleted_copy(adaptor, last)):
+        last = results_store.latest(adaptor, "ppi") or []
+        cache.put(adata, last, key="ppi")
+    return last
 
 
 def grounding_lines(adata, cache: ObjectCache = RESULTS, adaptor=None) -> tuple[list[str], str]:
     """The last PPI queries on this dataset as facts; nothing before one is run."""
-    last = cache.get(adata, "ppi") or []
-    if not last and adaptor is not None:
-        last = results_store.latest(adaptor, "ppi") or []
-        if last:
-            cache.put(adata, last, key="ppi")
+    last = _kept(adata, cache, adaptor)
     if not last:
         return [], ""
     lines = ["\n## Protein interactions (STRING)"]

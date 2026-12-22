@@ -29,8 +29,10 @@ as all of the kind's, so the claims ledger checks either; ``claims.check_answer`
 supports a number by a stale one.
 
 ``collect`` is the whole path for a kind whose results are read from the results store
-(ligand-receptor, Milo, neighbourhood DE, DE audit): the module says how to describe one
-result (``Described``) and calls ``remember_last`` when a run ends.
+(ligand-receptor and its comparison, Milo, neighbourhood DE, DE audit, cell-level DE, merge
+check, count split, TF motifs, motifs in peaks, off-target): the module says how to describe
+one result (``Described``) and calls ``remember_last`` when a run ends. ``line_block`` lays
+out a kind whose results are one line each (off-target).
 """
 
 from __future__ import annotations
@@ -68,6 +70,15 @@ class Fact:
     result_id: str | None = None
     preferred: bool = False  # the kind's own first choice (composition: the newest tested run)
     stale: str | None = None  # why it no longer describes the data; its numbers are then never given
+    # A column and its groups' own lines: given instead of ``lines`` while one is highlighted.
+    by_group: tuple[str, dict[str, list[str]]] | None = None
+    columns: tuple[str, ...] = ()  # the obs columns it reads: "leiden 3" names cluster 3
+
+    def body(self, view_context: dict | None = None) -> list[str]:
+        hl = (view_context or {}).get("highlighted")
+        if self.by_group and isinstance(hl, dict) and hl.get("column") == self.by_group[0]:
+            return self.by_group[1].get(str(hl.get("value")), self.lines)
+        return self.lines
 
 
 def tag(base: str, result_id: str | None) -> str:
@@ -129,10 +140,33 @@ def _names(term: str, text: str) -> bool:
         for w in words)
 
 
+def _names_short(term: str, columns: tuple[str, ...], text: str) -> bool:
+    """Whether ``text`` names a one-character group ("3", "B"): only after "cluster", "group" or
+    its column's name, alone or in a list ("clusters 1, 3 and 5", "group A vs B"). In its own
+    case, so "is this cluster a doublet" does not name group "A"."""
+    heads = "|".join(["clusters?", "groups?", *(re.escape(_norm(c).strip()) for c in columns)])
+    unit = r"(?!\s+(?:donors?|samples?|cells?|genes?|replicates?|patients?|conditions?|markers?)\b)"
+    return re.search(rf"(?<![a-z0-9])(?i:{heads})\s*[=:#]?\s*[\"']?"
+                     rf"(?:{re.escape(term)}|\w{{1,3}}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s*[&/+]\s*|\s+(?:and|or|vs\.?|versus)\s+)"
+                     rf"\w{{1,3}})*?(?:\s*,\s*(?:and\s+|or\s+)?|\s*[&/+]\s*|\s+(?:and|or|vs\.?|versus)\s+){re.escape(term)}{unit})"
+                     r"(?![A-Za-z0-9]|\.\d)", re.sub(r"[\s_\-]+", " ", text)) is not None
+
+
 def score(fact: Fact, text: str) -> int:
     """How many of the fact's terms ``text`` names."""
     t = f" {_norm(text)} "
-    return sum(1 for term in {_norm(x).strip() for x in fact.terms if x} if len(term) >= 2 and _names(term, t))
+    n = sum(1 for term in {_norm(x).strip() for x in fact.terms if x} if len(term) >= 2 and _names(term, t))
+    return n + sum(1 for term in {x.strip() for x in fact.terms if x}
+                   if len(term) == 1 and _names_short(term, fact.columns, text or ""))
+
+
+def _highlights(fact: Fact, view_context: dict | None) -> bool:
+    """Whether the highlighted group is a one-character term of the fact (of its column, when
+    the fact names its columns)."""
+    hl = (view_context or {}).get("highlighted")
+    if not isinstance(hl, dict) or len(value := str(hl.get("value") or "")) != 1:
+        return False
+    return value in fact.terms and (not fact.columns or hl.get("column") in fact.columns)
 
 
 def _view_text(view_context: dict | None) -> str:
@@ -163,7 +197,7 @@ def choose(facts: list[Fact], query: str = "", view_context: dict | None = None,
     view = _view_text(view_context)
     ranked = []
     for i, f in enumerate(facts):
-        s = score(f, query) * 2 + score(f, view)
+        s = score(f, query) * 2 + score(f, view) + _highlights(f, view_context)
         if screen and f.result_id and f.result_id == screen:
             s += SCREEN_BONUS
         ranked.append((-s, i))
@@ -215,7 +249,7 @@ def block(heading: str, facts: list[Fact], query: str = "", view_context: dict |
         return ([f"\n## {heading}: no current result, only stale ones", *old_lines] if old_lines else []), old_cites
     if len(facts) == 1:
         f = facts[0]
-        lines = [f"\n## {heading}", f"- {f.detail} [{f.ref}].", *f.lines, *notes]
+        lines = [f"\n## {heading}", f"- {f.detail} [{f.ref}].", *f.body(view_context), *notes]
         return [*lines, *old_lines], [(f.ref, f.detail, "\n".join(lines[1:]), False), *old_cites]
     listed = facts[:MAX_LISTED]
     full = set(choose(listed, query, view_context, fill=fill))
@@ -234,13 +268,34 @@ def block(heading: str, facts: list[Fact], query: str = "", view_context: dict |
     out: list[Cite] = []
     for i, f in enumerate(listed):
         if i in full:
-            body = [f"### [{f.ref}] {f.title}", f"- {f.detail} [{f.ref}].", *f.lines]
+            body = [f"### [{f.ref}] {f.title}", f"- {f.detail} [{f.ref}].", *f.body(view_context)]
             lines.extend(body)
             out.append((f.ref, f.detail, "\n".join(body[1:]), False))
         else:
             out.append((f.ref, f.title, f"{f.title} ({_when(f.when)}); its numbers are not in the context",
                         False))
     return [*lines, *old_lines], [*out, *old_cites]
+
+
+def line_block(heading: str, facts: list[Fact], query: str = "", view_context: dict | None = None,
+               notes: list[str] | None = None, *, limit: int = 5) -> tuple[list[str], list[Cite]]:
+    """``block`` for a kind whose results are one line each: the numbers stand in the index
+    line itself, for the ``limit`` results ``choose`` picks; the others are listed only."""
+    old_lines, old_cites = _stale_lines([f for f in facts if f.stale])
+    facts = [f for f in facts if not f.stale]
+    if not facts:
+        return ([f"\n## {heading}: no current result, only stale ones", *old_lines] if old_lines else []), old_cites
+    listed = facts[:MAX_LISTED]
+    full = set(choose(listed, query, view_context, limit=limit))
+    lines, cites = [f"\n## {heading}"], []
+    for i, f in enumerate(listed):
+        text = f.detail if i in full else f"{f.title}: listed only, its numbers are not in this context"
+        lines.append(f"- {text} [{f.ref}]")
+        cites.append((f.ref, f.detail if i in full else f.title, lines[-1], False))
+    if len(facts) > len(listed):
+        lines.append(f"- {len(facts) - len(listed)} older results of this kind are not listed "
+                     f"(at most {MAX_LISTED} are).")
+    return [*lines, *(notes or []), *old_lines], [*cites, *old_cites]
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +313,7 @@ class Described:
     columns: tuple[str | None, ...] = ()  # obs columns it reads
     groups: tuple[str, frozenset[str]] | None = None  # a column and the groups it must still have
     n_cells: int | None = None  # the dataset's cells when it ran
+    by_group: tuple[str, dict[str, list[str]]] | None = None  # see ``Fact``
 
     def fits(self, obs: pd.DataFrame | None) -> bool:
         if obs is None:
@@ -315,11 +371,17 @@ def _describe(result_id: str | None, value: Any, describe: Callable[[Any], Descr
 
 
 def collect(adaptor: Any, kind: str, base: str, describe: Callable[[Any], Described],
-            obs: pd.DataFrame | None, *, by_label: bool = False) -> list[Fact]:
+            obs: pd.DataFrame | None, *, by_label: bool = False,
+            only: Callable[[dict[str, Any]], bool] | None = None, need_fingerprint: bool = False,
+            title: Callable[[dict[str, Any]], str] | None = None) -> list[Fact]:
     """Every stored result of ``kind``, newest first, as facts tagged ``base``: the current
     ones described, the stale ones (also one whose columns, groups or cells are gone) by
     their label. Superseded ones are left out; ``by_label``: unless their label is not one
-    of the newer results' (a kind whose key does not name the whole comparison)."""
+    of the newer results' (a kind whose key does not name the whole comparison). ``only``:
+    the entries that are this fact's (cell-level DE shares its kind with pseudobulk DE).
+    ``need_fingerprint``: a result stored without the data's fingerprint, whose staleness
+    nobody can tell, is listed like a stale one. ``title``: an entry's title, when its stored
+    label alone does not say what was compared."""
     try:
         with _lock:
             last = (_last.get(adaptor) or {}).get(kind)
@@ -329,30 +391,41 @@ def collect(adaptor: Any, kind: str, base: str, describe: Callable[[Any], Descri
     entries, offer = read_entries(adaptor, kind, last.result_id if last else None, by_label=by_label)
     if not offer:
         last = None
+    if only is not None:
+        entries = [e for e in entries if only(e)]
+    if title is not None:
+        entries = [{**e, "label": title(e)} for e in entries]
     out: list[Fact] = []
     labels: set[str] = set()
-    pending = None  # the last run's label while its store entry is not there
+    name = "label" if by_label else "key"
+    pending = None  # what the last run compared (``name``), while its store entry is not there
     n_current = 0
 
     def fact(d: Described, label: str, rid: str | None, when: float | None) -> Fact:
         return Fact(ref=tag(base, rid), title=label, detail=d.detail, lines=d.lines, terms=d.terms,
-                    when=when, result_id=rid)
+                    when=when, result_id=rid, by_group=d.by_group,
+                    columns=tuple(c for c in d.columns if c))
 
     if last is not None and all(e["id"] != last.result_id for e in entries):  # not written yet, or never
         d = _describe(last.result_id, last.value, describe)
         if d.fits(obs):
             out.append(fact(d, last.label, last.result_id, None))
-            pending = last.label
-            labels.add(pending)
+            handed = results_store.unlisted(did, last.result_id) if did and last.result_id else None
+            pending = last.label if by_label else (handed or {}).get("key")
+            labels.add(last.label)
             n_current += 1
     for e in entries:
         label = e.get("label") or ""
         superseded = e.get("status") == "superseded" and (label in labels or not by_label)
-        if superseded or label == pending or (e.get("stale") and e["rerun"]):
+        if superseded or (pending is not None and e.get(name) == pending) or (e.get("stale") and e["rerun"]):
             continue  # the same comparison was run again since
         labels.add(label)
         if e.get("stale"):
             out.append(stale_fact(base, e))
+            continue
+        if need_fingerprint and not e.get("fingerprint"):
+            if not e["rerun"]:
+                out.append(stale_fact(base, e, "it was stored without a record of the data it was computed on"))
             continue
         if n_current >= MAX_LISTED:  # counted by ``block``, never listed: not read
             out.append(Fact(ref=tag(base, e["id"]), title=label, detail=label, when=e.get("created_at"),

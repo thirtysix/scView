@@ -17,6 +17,7 @@ import {
   type StoredResultsList,
 } from "@/api/results";
 import { formatBytes } from "@/lib/formatting";
+import { useCommunicationStore } from "@/stores/communicationStore";
 import { useObsRevisionStore } from "@/stores/obsRevisionStore";
 import { errorMessage } from "@/lib/errorMessage";
 
@@ -46,6 +47,8 @@ export function ResultsList({ datasetId }: { datasetId: string }) {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [compare, setCompare] = useState<{ id: string; data: ResultComparison | null } | null>(null);
   const bump = useObsRevisionStore((s) => s.bump);
+  // The one tab whose last result outlives it; the others read theirs again when they open.
+  const forgetResult = useCommunicationStore((s) => s.forgetResult);
 
   const load = useCallback(() => {
     listResults(datasetId)
@@ -252,7 +255,7 @@ export function ResultsList({ datasetId }: { datasetId: string }) {
                           className="rounded bg-red-600 px-1.5 py-0.5 text-white hover:bg-red-700"
                           onClick={() => {
                             setConfirmDelete(null);
-                            void act(r, "delete", () => deleteResult(datasetId, r.id));
+                            void act(r, "delete", () => deleteResult(datasetId, r.id), () => forgetResult(r.id));
                           }}
                           onBlur={() => setConfirmDelete(null)}
                           autoFocus

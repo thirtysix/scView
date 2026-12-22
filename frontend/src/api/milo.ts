@@ -154,10 +154,15 @@ export async function runMilo(
   return result;
 }
 
-/** Cells (row indices) in the given neighbourhoods of the dataset's last run. */
-export function miloCells(datasetId: string, nhoods: number[]): Promise<{ cells: number[]; n_cells: number }> {
+/** Cells (row indices) in the given neighbourhoods of the run on screen (`resultId`; without one,
+ *  the dataset's last run). Rejects once that run was deleted. */
+export function miloCells(
+  datasetId: string,
+  nhoods: number[],
+  resultId?: string | null,
+): Promise<{ cells: number[]; n_cells: number }> {
   return apiFetch(`/datasets/${datasetId}/milo/cells`, {
     method: "POST",
-    body: JSON.stringify({ nhoods }),
+    body: JSON.stringify({ nhoods, result_id: resultId ?? null }),
   });
 }

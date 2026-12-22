@@ -1634,6 +1634,8 @@ def da_label(res: DaResult) -> str:
 def recall_da(dataset_id: str, result_id: str) -> DaResult | None:
     from scview.core import results_store
 
+    if results_store.was_deleted(result_id):
+        return None
     hit = _DA_LAST.get(result_id)
     if hit is not None:
         return hit

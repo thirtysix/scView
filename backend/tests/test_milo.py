@@ -342,6 +342,15 @@ def test_result_payload():
     json.dumps(d)  # JSON-safe (no NaN)
 
 
+def test_payload_gives_small_p_values_in_full():
+    """Rounded to 6 decimals, 463 of 786 neighbourhoods read p = 0 (v1.07 live check)."""
+    r = _run(synthetic())
+    r.pval[:3], r.spatial_fdr[:3] = [1.234e-12, 3.21e-200, np.nan], [4.567e-11, 6.54e-198, np.nan]
+    n = json.loads(json.dumps(r.to_dict()))["nhoods"]
+    assert n["pval"][:3] == [1.234e-12, 3.21e-200, None]
+    assert n["spatial_fdr"][:3] == [4.567e-11, 6.54e-198, None]
+
+
 # --- endpoints and co-pilot -------------------------------------------------------
 
 

@@ -565,12 +565,9 @@ _last_lock = threading.Lock()
 
 
 def remember(adaptor, result: AuditResult) -> None:
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
     result_id = uuid.uuid4().hex
+    if not results_store.hold(_last, _last_lock, adaptor, result, result_id):
+        return  # a test double
     label = f"DE audit: {result.label}"
     future = results_store.keep(adaptor, KIND, result, result_id=result_id, key=result.label, label=label,
                                 params={"donor_key": result.donor_key, "method": result.method,

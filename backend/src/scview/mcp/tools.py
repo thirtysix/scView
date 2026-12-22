@@ -159,7 +159,15 @@ async def get_dataset(dataset_id: DatasetId) -> str:
     held (in memory, backed: read from the file, or large-dataset mode) and what that allows:
     the memory a whole-matrix tool needs to read a backed dataset in, and what large-dataset
     mode turns off (for good, once a run converts the dataset). not_read names the large uns
-    entries of the file that scView has no use for and does not read, with their sizes."""
+    entries of the file that scView has no use for and does not read, with their sizes.
+    The first call opens the dataset: past 20 s (a large compressed file) it answers with a
+    job_id, and job_status gives the same reply."""
+    return await jobs.quick_or_job("get_dataset", dataset_id, lambda: _dataset_reply(dataset_id), 10**9,
+                                   join=dataset_id not in api.dataset_manager().cached_ids())
+
+
+async def _dataset_reply(dataset_id: str) -> str:
+    """get_dataset's reply (its JSON text)."""
     d = await _get(_ds(dataset_id))
     cols, values = [], {}
     for c in d.get("obs_columns") or []:

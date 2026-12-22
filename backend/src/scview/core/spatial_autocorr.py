@@ -703,11 +703,7 @@ def result_key(r: Result) -> str:
 
 def remember(adaptor, r: Result) -> None:
     """Keep the run for GET and the co-pilot, in memory and in the results store."""
-    try:
-        with _lock:
-            _last[adaptor] = r
-    except TypeError:  # a test double
-        pass
+    results_store.hold(_last, _lock, adaptor, r, r.id)
     section = section_of(r)
     where = f" in section {section}" if section != ALL_SECTIONS else (
         f", {len(r.libraries)} sections" if len(r.libraries) > 1 else "")

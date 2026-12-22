@@ -9,7 +9,13 @@ const base =
 // Kinds whose every stored result the co-pilot cites by id (backend core/result_facts.py).
 const STORED_KINDS = new Set([
   "pseudobulk", "composition", "cytokines", "communication", "milo", "milode", "deaudit", "mixscape",
+  "cellde", "communication_compare", "merge_check", "count_split", "tfmotifs", "atacmotifs", "chromvar", "offtarget",
 ]);
+// Kinds whose tag does not read as words on a chip.
+const KIND_LABELS: Record<string, string> = {
+  cellde: "DE", communication_compare: "communication change", merge_check: "merge check", count_split: "count split",
+  tfmotifs: "TF motifs", atacmotifs: "motifs in peaks", chromvar: "chromVAR", offtarget: "off-target",
+};
 
 function shortLabel(tag: string): string {
   const parts = tag.split(":");
@@ -21,7 +27,7 @@ function shortLabel(tag: string): string {
     return parts.length > 3 ? `QC ${parts.slice(3).join(":")}` : "cluster QC";
   // result:<kind>:<id>: one of several stored results of a kind (core/result_facts.py)
   if (kind === "result" && STORED_KINDS.has(parts[1] ?? "") && /^[0-9a-f]{8}$/.test(parts[2] ?? ""))
-    return parts[1] ?? "result";
+    return KIND_LABELS[parts[1] ?? ""] ?? parts[1] ?? "result";
   if (kind === "result") return parts.slice(2).join(":") || parts[1] || "result";
   if (kind === "qc") return parts[1] ?? "QC"; // a QC-report fact, e.g. qc:mito
   if (kind === "doc") return "docs";

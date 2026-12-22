@@ -6,6 +6,33 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-22
+
+### Changed
+- MCP `get_dataset`: when opening the dataset takes longer than 20 s (a large compressed file), it answers with a job id
+  and `job_status` gives the same reply. The same call made meanwhile waits for that job.
+- The co-pilot knows every stored ligand-receptor comparison, merge check, count-split check, TF motif run, motif
+  enrichment and off-target lookup, not only the newest, and every stored cell-level DE run (Wilcoxon, t-test, logistic
+  regression), not only the one on screen. Each is cited by its own tag.
+
+### Fixed
+- Milo: p values and spatial FDR come in full in the API and the CSV. They were rounded to 6 decimals, so every value
+  below 0.0000005 read 0. Which neighbourhoods are significant does not change.
+- Deleting a stored result removes it everywhere at once. Milo neighbourhood selection, the Mixscape tab, enrichment and
+  overlap of a DE result, ligand-receptor and ATAC downloads and the cluster report could keep using the deleted run
+  until the dataset was reloaded. They now use the newest remaining run, or say that none was run.
+- Selecting a Milo neighbourhood always uses the run on screen, not the dataset's latest run.
+- A chromVAR run deleted from Results is gone from the Accessibility tab and the co-pilot too, and stays gone after a
+  restart.
+- Out-of-date motif enrichment and chromVAR runs, including those from a scan before 1.7, are named by the co-pilot as
+  stale, with the reason; it did not mention them before.
+- A count-split group kept as a DE result is marked stale when the data change.
+- The co-pilot describes a logistic-regression DE by its top coefficients and says it has no p values; it said "0 genes
+  up and 0 down".
+- Ligand-receptor comparisons name the grouping they were run on, so two of the same conditions can be told apart.
+- The co-pilot recognises a one-digit cluster named in a question ("cluster 3") when it chooses which stored results to
+  give numbers for.
+
 ## [1.7.0] - 2026-12-22
 
 ### Changed

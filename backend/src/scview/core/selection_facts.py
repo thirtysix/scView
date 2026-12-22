@@ -459,7 +459,7 @@ def stored_de(dataset_id: str | None, sel_hash: str) -> dict | None:
         c = r.comparison or {}
         if c.get("mode") == "selection" and c.get("cells") == sel_hash and not results_store.was_deleted(rid):
             n_sig = None
-            if r.pvals_adj is not None:
+            if r.pvals_adj is not None and np.isfinite(r.pvals_adj).any():  # a logistic regression has none
                 n_sig = int(np.sum(np.nan_to_num(r.pvals_adj, nan=1.0) < 0.05))
             return {"id": rid, "label": r.label, "n_sig": n_sig, "n_tested": len(r.genes)}
     return None

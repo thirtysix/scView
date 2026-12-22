@@ -43,6 +43,12 @@ describe("CitationChip", () => {
     expect(onClick).toHaveBeenCalledWith("result:pseudobulk:0151349c");
     render(<CitationChip tag="result:communication:0151349c" onClick={onClick} />);
     expect(screen.getByRole("button", { name: "communication" })).toBeInTheDocument();
+    render(<CitationChip tag="result:cellde:0151349c" onClick={onClick} />);
+    expect(screen.getByRole("button", { name: "DE" })).toBeInTheDocument();
+    render(<CitationChip tag="result:merge_check:0151349c" onClick={onClick} />);
+    expect(screen.getByRole("button", { name: "merge check" })).toBeInTheDocument();
+    render(<CitationChip tag="result:atacmotifs:SPI1" onClick={onClick} />);
+    expect(screen.getByRole("button", { name: "SPI1" })).toBeInTheDocument(); // a named TF's fact
     render(<CitationChip tag="result:markers:0151349c" onClick={onClick} />);
     expect(screen.getByRole("button", { name: "0151349c" })).toBeInTheDocument(); // a group name
   });
