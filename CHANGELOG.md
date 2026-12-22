@@ -6,6 +6,14 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- MCP `get_dataset`: when opening the dataset takes longer than 20 s (a large compressed file), it answers with a job id
+  and `job_status` gives the same reply. The same call made meanwhile waits for that job.
+
+### Fixed
+- Milo: p values and spatial FDR come in full in the API and the CSV. They were rounded to 6 decimals, so every value
+  below 0.0000005 read 0. Which neighbourhoods are significant does not change.
+
 ## [1.7.0] - 2026-12-22
 
 ### Changed
