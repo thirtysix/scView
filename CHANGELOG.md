@@ -23,6 +23,11 @@ All notable changes to scView are documented here. The format is based on
 - Out-of-date motif enrichment and chromVAR runs, including those from a scan before 1.7, are named by the co-pilot as
   stale, with the reason; it did not mention them before.
 - A count-split group kept as a DE result is marked stale when the data change.
+- The co-pilot describes a logistic-regression DE by its top coefficients and says it has no p values; it said "0 genes
+  up and 0 down".
+- Ligand-receptor comparisons name the grouping they were run on, so two of the same conditions can be told apart.
+- The co-pilot recognises a one-digit cluster named in a question ("cluster 3") when it chooses which stored results to
+  give numbers for.
 
 ## [1.7.0] - 2026-12-22
 
