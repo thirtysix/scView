@@ -359,8 +359,9 @@ class MiloResult:
                 "label": self.labels,
                 "label_fraction": _floats(self.label_fraction),
                 "log_fc": _floats(self.log_fc),
-                "pval": _floats(self.pval),
-                "spatial_fdr": _floats(self.spatial_fdr),
+                # in full: rounded, every p below 5e-7 read 0
+                "pval": _floats(self.pval, None),
+                "spatial_fdr": _floats(self.spatial_fdr, None),
                 "counts": {k: v.astype(int).tolist() for k, v in self.counts.items()},
                 "top_sample": self.top_sample,
                 "top_sample_share": _floats(self.top_sample_share, 4),
@@ -376,11 +377,11 @@ class MiloResult:
         }
 
 
-def _floats(a: np.ndarray | None, digits: int = 6) -> list | None:
+def _floats(a: np.ndarray | None, digits: int | None = 6) -> list | None:
     if a is None:
         return None
     arr = np.asarray(a, dtype=np.float64)
-    r = np.round(arr, digits)
+    r = arr if digits is None else np.round(arr, digits)
     if arr.ndim == 1:
         return [float(v) if np.isfinite(v) else None for v in r]
     return [[float(v) if np.isfinite(v) else None for v in row] for row in r]

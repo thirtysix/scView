@@ -889,7 +889,8 @@ and `variable_gene_check` (jobs over their streams); `rename_category` (rename o
 server under `MCP_IMPORT_DIRS`, sent to `POST /deconvolution/upload`, or the last file again),
 `deconvolution_check` (a job over `POST /deconvolution/validate`) and `get_deconvolution`.
 `get_dataset` says how the matrices are held (`storage`: in memory, backed or large mode, with the
-read-in a backed dataset needs and what large mode turns off); `close_dataset` drops a dataset
+read-in a backed dataset needs and what large mode turns off); its first call opens the dataset and
+answers as a job past 20 s (the same call meanwhile gives the same job); `close_dataset` drops a dataset
 from memory (`POST /datasets/{id}/close`; it stays in the library). Regulation and checks (v1.01):
 `tf_pathway_activity` (`GET /activity/{network}` per group, or one source per cell with `save`),
 `tf_pathway_activity_de` (`POST /activity/{network}/de`), `cytokine_response` (`POST
