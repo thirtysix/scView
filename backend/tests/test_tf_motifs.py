@@ -520,9 +520,9 @@ async def test_api_not_prepared_then_run_and_get(client, dataset_manager, test_s
     assert got.status_code == 200 and got.json()["result_id"] == body["result_id"]
 
     # The co-pilot fact: the highlighted group's candidates, said as candidates
-    lines, detail = tm.grounding_lines(adaptor, {"column": "cluster", "value": "A"})
+    lines, _ = tm.grounding_lines(adaptor, view_context={"highlighted": {"column": "cluster", "value": "A"}})
     text = "\n".join(lines)
-    assert "candidates" in text and "TFA (MA0001.1)" in text and f"[{tm.TAG}]" in text
+    assert "candidates" in text and "TFA (MA0001.1)" in text and f"[{tm.TAG}:{body['result_id'][:8]}]" in text
     assert "candidates, B" not in text
     assert resolve_tag("tfmotifs", [tm.TAG, "result:activity"]) == [tm.TAG]
     assert resolve_tag("result:tfmotifs", [tm.TAG]) == [tm.TAG]

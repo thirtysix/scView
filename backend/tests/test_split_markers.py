@@ -169,10 +169,10 @@ def test_grounding_names_groups_that_keep_few_markers():
          "groups": [{**g, "group": "1", "n_kept": 38, "n_ordinary": 50},
                     {**g, "group": "5", "n_kept": 2, "n_ordinary": 40, "lost": ["RPL3", "FOS"]}]}
     sm.remember(ad_, r)
-    lines, detail = sm.grounding_lines(ad_, pd.DataFrame({"cl": ["1"]}))
+    lines, ((_, detail, _, _),) = sm.grounding_lines(ad_, pd.DataFrame({"cl": ["1"]}))
     assert "1/2 groups keep >= 10 markers" in detail
     assert any("5: keeps 2 of 40 markers; lost e.g. RPL3, FOS" in line for line in lines)
-    assert sm.grounding_lines(ad_, pd.DataFrame({"other": [1]})) == ([], None)
+    assert sm.grounding_lines(ad_, pd.DataFrame({"other": [1]})) == ([], [])
 
 
 def test_estimate_is_the_merge_checks_training_run_and_the_tests():
@@ -206,7 +206,7 @@ async def test_endpoints_info_stream_keep_and_copilot(client, dataset_manager):
 
     context, sources = build_grounding_context(await dataset_manager.get_or_load_dataset(did), {"markers"})
     assert "Count-split marker check" in context
-    assert any(s.ref == "result:count_split" for s in sources)
+    assert any(s.ref.startswith("result:count_split:") for s in sources)
     r = await client.post(f"{API}/datasets/{did}/markers/count-split/keep", json={"group": group})
     assert r.status_code == 200, r.text
     listed = (await client.get(f"{API}/datasets/{did}/de/results")).json()["results"]

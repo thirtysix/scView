@@ -573,11 +573,18 @@ def record(adata, summary: dict[str, Any], resources: dict | None = None) -> Non
                                                                "n_peaks_nonstandard")}, resources=resources)
 
 
-def grounding_lines(data_dir: str | Path, dataset_id: str, fingerprint: str | None) -> tuple[list[str], str]:
-    """The saved run on these cells as facts: the most variable motifs (nothing when stale)."""
+def grounding_lines(data_dir: str | Path, dataset_id: str, fingerprint: str | None, adaptor=None) -> tuple[list[str], str]:
+    """The saved run on these cells as facts: the most variable motifs (nothing when stale). With the ``adaptor``
+    nothing either when the results list calls the run stale, or the user deleted it there."""
     summary = read_summary(data_dir, dataset_id)
     if summary is None or stale_reason(summary, fingerprint) is not None:
         return [], ""
+    if adaptor is not None:
+        from scview.core import results_store
+
+        rid = str(summary["run_id"])
+        if results_store.was_deleted(rid) or results_store.entry_stale(dataset_id, rid, adaptor):
+            return [], ""
     top = ranking(summary, 8)
     detail = f"chromVAR on {summary['n_cells']:,} cells, {summary['n_peaks_used']:,} peaks, {summary['iterations']} background sets"
     lines = ["\n## Motif activity per cell (chromVAR)", f"- {detail}; most variable motifs by sd of z: "
@@ -585,6 +592,27 @@ def grounding_lines(data_dir: str | Path, dataset_id: str, fingerprint: str | No
              "- Caveat: a chromVAR score is relative to matched peaks across these cells, not binding or an amount of TF; "
              "paralogues share motifs and their scores move together."]
     return lines, detail
+
+
+def stale_lines(adaptor, data_dir: str | Path, dataset_id: str):
+    """For the co-pilot: the chromVAR run that no longer describes the data, listed without numbers. A dataset
+    holds one run (the next replaces its files), so the current one keeps the bare tag. Stale by the run's own
+    check (``stale_reason``) or by the results list's."""
+    from scview.core import result_facts, results_store
+
+    summary = read_summary(data_dir, dataset_id)
+    old = []
+    if summary is None:  # its files are gone, its ranking is still among the results
+        old = [result_facts.stale_fact(TAG, e) for e in result_facts.read_entries(adaptor, RESULT_KIND)[0]
+               if e.get("stale") and not e["rerun"]]
+    elif not results_store.was_deleted(rid := str(summary["run_id"])):
+        reason = (stale_reason(summary, adaptor.cells_fingerprint())
+                  or results_store.entry_stale(dataset_id, rid, adaptor))
+        if reason:
+            old = [result_facts.stale_fact(TAG, {
+                "id": rid, "label": f"chromVAR motif variability ({summary['n_cells']:,} cells)",
+                "created_at": (_folder(data_dir, dataset_id) / SUMMARY).stat().st_mtime}, reason)]
+    return result_facts.block("Motif activity per cell (chromVAR)", old)
 
 
 if __name__ == "__main__":

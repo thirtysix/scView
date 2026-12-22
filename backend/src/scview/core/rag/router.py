@@ -161,8 +161,15 @@ _RESULT_FACET_HINTS = {
         "time course", "time point", "timepoint", "visit", "peak at", "share of", "shares",
         # a result computed before the data changed is listed as stale (v1.07)
         "stale", "out of date", "outdated", "still valid", "still current",
+        # every stored cell-level DE run, merge check and TF motif run (v1.08)
+        "wilcoxon", "t-test", " t test", "logistic regression", "cell-level", "cell level", " de genes",
+        "merge check", "merge candidate", "merge cluster", "merge these cluster", "clusters be merged",
+        "held-out", "held out", "upstream tf", "tf candidate",
     ),
-    "markers": ("gene program", "programs", "nmf"),
+    "markers": ("gene program", "programs", "nmf",
+                # the count-split and off-target checks of the markers (v1.08)
+                "count split", "count-split", "held-out", "held out", "off-target", "off target",
+                "human protein atlas", "hpa", "other tissues", "broadly expressed"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",
            "control probe", "tss enrichment", "nucleosome", "fragment qc", "fragment length", "atac qc",
            "fragments per cell", "transcripts", "transcript dots", "outlines", "cell boundaries",

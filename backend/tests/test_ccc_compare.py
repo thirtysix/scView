@@ -235,7 +235,7 @@ async def test_compare_streams_result_csv_donors_and_copilot(client, dataset_man
     adaptor = await dataset_manager.get_or_load_dataset(did)
     context, sources = build_grounding_context(adaptor, {"groups"})
     assert "compared between conditions" in context and "gained: Mono -> T: LUP -> TREC" in context
-    assert any(s.ref == "result:communication_compare" for s in sources)
+    assert any(s.ref.startswith("result:communication_compare:") for s in sources)
 
 
 def test_request_fields_say_which_side_is_the_baseline():

@@ -647,7 +647,8 @@ _FAMILY_PREFIX = {
     "composition": "result:composition", "milo": "result:milo", "qc": "result:qc:",
     "milode": "result:milode",
     "enrichment": "result:enrichment", "communication": "result:communication",
-    "merge_check": "result:merge_check",
+    "merge": "result:merge_check",  # a tag's first word: "merge_check" splits to "merge"
+    "cellde": "result:cellde",  # cell-level DE (core/de_results.py)
     "count_split": "result:count_split", "count": "result:count_split",
     "marker": "result:marker_panel", "panel": "result:marker_panel",
     "pca": "result:pca", "qcstates": "result:qcstates",
@@ -755,7 +756,7 @@ def resolve_tag(tag: str, refs: list[str]) -> list[str]:
                                   "mito", "qcstates", "embedding", "reliability", "planner",
                                   "seqqc", "hashing", "vdj", "offtarget", "hpa",
                                   "cytokines", "cytokine", "cytosig",
-                                  "activity", "deaudit", "audit",
+                                  "activity", "deaudit", "audit", "merge", "count", "cellde",
                                   "clonotypes", "clonotype", "ppi", "cnv", "ontology",
                                   "selection", "sel", "screen", "labels", "tissue", "spatial", "moran",
                                   "tfmotifs", "tfmotif", "motifs", "motif", "atacmotifs", "atacmotif", "chromvar",
