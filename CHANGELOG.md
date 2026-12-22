@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-22
+
 ### Changed
 - MCP `get_dataset`: when opening the dataset takes longer than 20 s (a large compressed file), it answers with a job id
   and `job_status` gives the same reply. The same call made meanwhile waits for that job.
