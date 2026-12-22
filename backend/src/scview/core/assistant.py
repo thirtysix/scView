@@ -706,6 +706,19 @@ def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource], query:
     _add_results(lines, sources, got)
 
 
+def _add_cell_de(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                 view_context: dict | None = None) -> None:
+    """Every cell-level DE run (core/de_results.py: Wilcoxon, t-test, logistic regression)."""
+    from scview.core import de_results
+
+    try:
+        got = de_results.grounding_lines(adaptor, adaptor.adata.obs, query, view_context)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("assistant: cell-level DE fact failed: %s", exc)
+        return
+    _add_results(lines, sources, got)
+
+
 def _add_de_audit(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
                   view_context: dict | None = None) -> None:
     """Every DE audit (core/de_audit.py): donor shuffles and pseudobulk vs cell level."""
@@ -1063,6 +1076,7 @@ def build_grounding_context(
         _add_cytokines(adaptor, lines, sources, query, view_context)
         _add_activity(adaptor, lines, sources)
         _add_pseudobulk(adaptor, lines, sources, query, view_context)
+        _add_cell_de(adaptor, lines, sources, query, view_context)
         _add_de_audit(adaptor, lines, sources, query, view_context)
         _add_dsb(adaptor, lines, sources)
 
