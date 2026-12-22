@@ -511,26 +511,28 @@ def _add_atac_links(adaptor, lines: list[str], sources: list[ChatSource]) -> Non
         sources.append(ChatSource(kind="result", ref=atac_links.TAG, detail="Peak-gene links", evidence="\n".join(l_lines)))
 
 
-def _add_atac_motifs(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """Motifs in ATAC peaks: the last enrichment (core/atac_motifs.py) and chromVAR run
-    (core/atac_chromvar.py) on these cells; nothing before they have run."""
+def _add_atac_motifs(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                     view_context: dict | None = None) -> None:
+    """Motifs in ATAC peaks: every enrichment (core/atac_motifs.py) and the chromVAR run
+    (core/atac_chromvar.py) on these cells, a stale one listed only; nothing before they have run."""
     from scview.config import get_settings
     from scview.core import atac_chromvar, atac_motifs, results_store
 
     try:
-        m_lines, m_detail = atac_motifs.grounding_lines(adaptor)
+        _add_results(lines, sources, atac_motifs.grounding_lines(adaptor, query, view_context))
         dataset_id = results_store.dataset_id_of(adaptor)
-        c_lines, c_detail = (atac_chromvar.grounding_lines(get_settings().DATA_DIR, dataset_id, adaptor.cells_fingerprint())
-                             if dataset_id else ([], ""))
+        if not dataset_id:
+            return
+        data_dir = get_settings().DATA_DIR
+        c_lines, c_detail = atac_chromvar.grounding_lines(data_dir, dataset_id, adaptor.cells_fingerprint(), adaptor)
+        old = atac_chromvar.stale_lines(adaptor, data_dir, dataset_id)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: ATAC motifs failed: %s", exc)
         return
-    if m_lines:
-        lines.extend(m_lines)
-        sources.append(ChatSource(kind="result", ref=atac_motifs.TAG, detail=m_detail, evidence="\n".join(m_lines[1:])))
     if c_lines:
         lines.extend(c_lines)
         sources.append(ChatSource(kind="result", ref=atac_chromvar.TAG, detail=c_detail, evidence="\n".join(c_lines[1:])))
+    _add_results(lines, sources, old)
 
 
 def _add_named_atac(adaptor, query: str, blocks: list[str], sources: list[ChatSource]) -> None:
@@ -565,20 +567,18 @@ def _add_cnv(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
                                   evidence="\n".join(cnv_lines[1:])))
 
 
-def _add_count_split(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """The last count-split marker check (core/split_markers.py): which groups keep
+def _add_count_split(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                     view_context: dict | None = None) -> None:
+    """The count-split marker checks (core/split_markers.py): which groups keep
     their markers on held-out counts."""
     from scview.core import split_markers
 
     try:
-        cs_lines, cs_detail = split_markers.grounding_lines(adaptor, adaptor.adata.obs)
+        got = split_markers.grounding_lines(adaptor, adaptor.adata.obs, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: count-split grounding failed: %s", exc)
         return
-    if cs_detail:
-        lines.extend(cs_lines)
-        sources.append(ChatSource(kind="result", ref="result:count_split", detail=cs_detail,
-                                  evidence="\n".join(cs_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_marker_panel(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -596,19 +596,17 @@ def _add_marker_panel(adaptor, lines: list[str], sources: list[ChatSource]) -> N
                                   evidence="\n".join(mp_lines)))
 
 
-def _add_offtarget(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
+def _add_offtarget(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                   view_context: dict | None = None) -> None:
     """Groups whose markers were looked up in the Human Protein Atlas (core/offtarget.py)."""
     from scview.core import offtarget
 
     try:
-        ot_lines, ot_detail = offtarget.grounding_lines(adaptor, adaptor.adata.obs)
+        got = offtarget.grounding_lines(adaptor, adaptor.adata.obs, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: off-target fact failed: %s", exc)
         return
-    if ot_detail:
-        lines.extend(ot_lines)
-        sources.append(ChatSource(kind="result", ref=offtarget.TAG, detail=ot_detail,
-                                  evidence="\n".join(ot_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_ppi(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -704,6 +702,19 @@ def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource], query:
         got = pseudobulk.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: pseudobulk fact failed: %s", exc)
+        return
+    _add_results(lines, sources, got)
+
+
+def _add_cell_de(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                 view_context: dict | None = None) -> None:
+    """Every cell-level DE run (core/de_results.py: Wilcoxon, t-test, logistic regression)."""
+    from scview.core import de_results
+
+    try:
+        got = de_results.grounding_lines(adaptor, adaptor.adata.obs, query, view_context)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("assistant: cell-level DE fact failed: %s", exc)
         return
     _add_results(lines, sources, got)
 
@@ -1043,11 +1054,7 @@ def build_grounding_context(
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: communication grounding failed: %s", exc)
         try:
-            cmp_lines, cmp_detail = ccc_compare.grounding_lines(adaptor, adata.obs)
-            lines.extend(cmp_lines)
-            if cmp_detail:
-                sources.append(ChatSource(kind="result", ref="result:communication_compare",
-                                          detail=cmp_detail, evidence="\n".join(cmp_lines[1:])))
+            _add_results(lines, sources, ccc_compare.grounding_lines(adaptor, adata.obs, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: communication comparison grounding failed: %s", exc)
         try:
@@ -1058,13 +1065,9 @@ def build_grounding_context(
             _add_results(lines, sources, milode.grounding_lines(adaptor, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: milode grounding failed: %s", exc)
-        # The last merge check: which neighbouring clusters held-out counts can't tell apart.
+        # Merge checks: which neighbouring clusters held-out counts can't tell apart.
         try:
-            merge_lines, merge_detail = merge_check.grounding_lines(adaptor, adata.obs)
-            lines.extend(merge_lines)
-            if merge_detail:
-                sources.append(ChatSource(kind="result", ref="result:merge_check", detail=merge_detail,
-                                          evidence="\n".join(merge_lines[1:])))
+            _add_results(lines, sources, merge_check.grounding_lines(adaptor, adata.obs, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: merge-check grounding failed: %s", exc)
         _add_study_planner(adaptor, lines, sources)
@@ -1073,6 +1076,7 @@ def build_grounding_context(
         _add_cytokines(adaptor, lines, sources, query, view_context)
         _add_activity(adaptor, lines, sources)
         _add_pseudobulk(adaptor, lines, sources, query, view_context)
+        _add_cell_de(adaptor, lines, sources, query, view_context)
         _add_de_audit(adaptor, lines, sources, query, view_context)
         _add_dsb(adaptor, lines, sources)
 
@@ -1159,7 +1163,7 @@ def build_grounding_context(
         _add_wnn(adaptor, lines, sources)
         _add_atac(adaptor, lines, sources)
         _add_atac_links(adaptor, lines, sources)
-        _add_atac_motifs(adaptor, lines, sources)
+        _add_atac_motifs(adaptor, lines, sources, query, view_context)
         _add_spatial_genes(adaptor, lines, sources)
         _add_spatial_domains(adaptor, lines, sources)
         _add_cooccurrence(adaptor, lines, sources)
@@ -1168,9 +1172,9 @@ def build_grounding_context(
         _add_spot_deconvolution(adaptor, lines, sources)
         _add_velocity(adaptor, lines, sources)
         _add_cnv(adaptor, lines, sources)
-        _add_count_split(adaptor, lines, sources)
+        _add_count_split(adaptor, lines, sources, query, view_context)
         _add_marker_panel(adaptor, lines, sources)
-        _add_offtarget(adaptor, lines, sources)
+        _add_offtarget(adaptor, lines, sources, query, view_context)
         _add_ppi(adaptor, lines, sources)
 
     # 4b. Top markers per group, for each column that has computed markers
@@ -1780,20 +1784,21 @@ def _add_label_term(adaptor, view_context: dict | None, blocks: list[str], sourc
                                   detail=detail, evidence=lines[-1]))
 
 
-def _add_tf_motifs(adaptor, view_context: dict | None, blocks: list[str], sources: list[ChatSource]) -> None:
-    """The last upstream TF candidates run (core/tf_motifs.py), for the highlighted group
+def _add_tf_motifs(adaptor, query: str, view_context: dict | None, blocks: list[str],
+                   sources: list[ChatSource]) -> None:
+    """The upstream TF candidates runs (core/tf_motifs.py), for the highlighted group
     when it is one of the run's."""
     from scview.core import tf_motifs
 
     try:
-        lines, detail = tf_motifs.grounding_lines(adaptor, (view_context or {}).get("highlighted"))
+        got = tf_motifs.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: TF motif grounding failed: %s", exc)
         return
+    lines: list[str] = []
+    _add_results(lines, sources, got)
     if lines:
         blocks.append("\n".join(lines))
-        sources.append(ChatSource(kind="result", ref=tf_motifs.TAG, detail=detail or "",
-                                  evidence="\n".join(lines[1:])))
 
 
 def _add_gwas_traits(adaptor, view_context: dict | None, blocks: list[str], sources: list[ChatSource]) -> None:
@@ -1836,7 +1841,7 @@ def _assemble(
         sources.extend(data_sources)
         _add_named_atac(adaptor, query, blocks, sources)
         _add_label_term(adaptor, view_context, blocks, sources)
-        _add_tf_motifs(adaptor, view_context, blocks, sources)
+        _add_tf_motifs(adaptor, query, view_context, blocks, sources)
         _add_gwas_traits(adaptor, view_context, blocks, sources)
         _add_screen_facts(adaptor, view_context, blocks, sources)
     if app_context:

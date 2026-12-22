@@ -314,9 +314,9 @@ async def test_endpoints_and_the_copilot_fact(client, dataset_manager, tmp_data_
     assert st["tables"]["tissue"]["version"] == ot.HPA_VERSION
 
     context, sources = build_grounding_context(await dataset_manager.get_or_load_dataset(did), {"markers"})
-    fact = next(s for s in sources if s.ref == ot.TAG)
+    fact = next(s for s in sources if s.ref.startswith(ot.TAG))
     assert "off-target (HPA): type B markers:" in fact.evidence and "broadly expressed (e.g. ACTB" in fact.evidence
-    assert f"[{ot.TAG}]" in context
+    assert f"[{fact.ref}]" in context
 
 
 def test_the_tag_resolves_for_claims():

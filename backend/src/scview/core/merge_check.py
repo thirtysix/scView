@@ -69,9 +69,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import logging
-import threading
 import time
-import weakref
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -83,7 +82,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from scview.core import hvg_sensitivity as hs
-from scview.core import leiden, provenance, results_store
+from scview.core import leiden, provenance, result_facts, results_store
 from scview.core import resolution_sweep as rs
 from scview.core.obs_writes import forget_column_results
 
@@ -1002,29 +1001,24 @@ def save(adata, p: Plan, pairs: list[list[str]] | None) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Co-pilot grounding: the last check run on each loaded dataset
+# Co-pilot grounding: the checks run on each loaded dataset
 # ---------------------------------------------------------------------------
 
-_last: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_last_lock = threading.Lock()
+KIND = "merge_check"  # in the results store
+TAG = "result:merge_check"  # the co-pilot's tag
 
 
 def remember(adaptor, result: dict[str, Any]) -> None:
-    """Keep the last result for the co-pilot, as long as the loaded dataset is."""
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
-    results_store.keep(adaptor, "merge_check", result, key=str(result.get("reference", "")),
-                       label=f"Merge check of '{result.get('reference')}'")
+    """Store a check, and keep the last one for the co-pilot as long as the loaded dataset is."""
+    result_id = uuid.uuid4().hex
+    label = f"Merge check of '{result.get('reference')}'"
+    future = results_store.keep(adaptor, KIND, result, key=str(result.get("reference", "")), label=label,
+                                result_id=result_id)
+    result_facts.remember_last(adaptor, KIND, result, result_id if future is not None else None, label)
 
 
-def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last merge check's summary and its candidate pairs."""
-    r = results_store.remembered(_last, _last_lock, adaptor, "merge_check")
-    if r is None or (r.get("reference_exists") and r["reference"] not in obs.columns):
-        return [], None
+def _describe(r: dict[str, Any]) -> result_facts.Described:
+    """One check for the co-pilot: its summary and its candidate pairs."""
     t = r["thresholds"]
     cands = [x for x in r["pairs"] if x["candidate"]]
     held = [x for x in r["pairs"] if x["evidence"] == "held_out"]
@@ -1033,8 +1027,7 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
               f"{r['train']['ari']:.2f} with '{r['reference']}'); {len(held)} neighbouring pairs tested on the "
               f"held-out half; {len(cands)} merge candidates (fewer than {t['merge_max_genes']} distinguishing "
               "genes)")
-    lines = ["\n## Merge check (last run; count splitting, held-out Wilcoxon)",
-             f"- {detail} [result:merge_check]."]
+    lines = []
     for x in cands[:8]:
         genes = f"{x['n_genes']} gene{'' if x['n_genes'] == 1 else 's'}"
         lines.append(f"- merge candidate: {x['a']} + {x['b']}: {genes} at adj. p < {t['padj']} "
@@ -1043,6 +1036,16 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
     for x in apart:
         lines.append(f"- kept apart: {x['a']} vs {x['b']}: {x['n_genes']} distinguishing genes "
                      f"(e.g. {', '.join((x['up'] + x['down'])[:4])})")
-    lines.append("- Caveat: few held-out genes supports a merge but does not prove one cell type; one split, "
-                 "and the tested clusters are the training half's, standing for these.")
-    return lines, detail
+    return result_facts.Described(detail=detail, lines=lines, terms=(r["reference"],),
+                                  columns=(r["reference"],) if r.get("reference_exists") else ())
+
+
+def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: the merge check of each clustering (core/result_facts.py: an index line
+    each, the numbers of the newest and those the question names, stale ones listed only)."""
+    return result_facts.block(
+        "Merge check (count splitting, held-out Wilcoxon)",
+        result_facts.collect(adaptor, KIND, TAG, _describe, obs), query, view_context,
+        ["- Caveat: few held-out genes supports a merge but does not prove one cell type; one split, "
+         "and the tested clusters are the training half's, standing for these."], fill=False)

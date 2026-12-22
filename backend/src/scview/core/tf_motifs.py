@@ -1112,15 +1112,17 @@ def _cache():
 
 
 def remember(adaptor, result: dict) -> None:
-    from scview.core import results_store
+    from scview.core import result_facts, results_store
 
     try:
         with _last_lock:
             _cache()[adaptor] = result
     except TypeError:  # a test double
         pass
-    results_store.keep(adaptor, KIND, result, key=result["column"], result_id=result["result_id"],
-                       label=f"Upstream TF candidates (promoter motifs): '{result['column']}'")
+    label = f"Upstream TF candidates (promoter motifs): '{result['column']}'"
+    future = results_store.keep(adaptor, KIND, result, key=result["column"], result_id=result["result_id"],
+                                label=label)
+    result_facts.remember_last(adaptor, KIND, result, result["result_id"] if future is not None else None, label)
 
 
 def last(adaptor) -> dict | None:
@@ -1137,27 +1139,36 @@ def _row_text(r: dict) -> str:
     return f"{r['motif']} ({r['motif_id']}) {r['k']}/{r['n']} markers, padj {r['padj']:.2g}{gc}"
 
 
-def grounding_lines(adaptor, highlighted: dict | None = None) -> tuple[list[str], str | None]:
-    """The last run's candidate TFs: for the highlighted group when it is in the run, else
-    up to 3 per group (padj < 0.05)."""
-    r = last(adaptor)
-    if not r:
-        return [], None
-    detail = (f"JASPAR 2024 motifs in 1 kb promoters ({r['assembly']}), markers of each "
-              f"'{r['column']}' group vs {r['N']:,} measured genes with a promoter")
-    lines = ["\n## Upstream TF candidates from promoter motifs (candidates, not proven regulators)",
-             f"- {detail}; hypergeometric, BH per group [{TAG}]."]
-    hl = highlighted if isinstance(highlighted, dict) else {}
-    wanted = [g for g in r["groups"] if hl.get("column") == r["column"] and g["group"] == str(hl.get("value"))]
-    for g in (wanted or r["groups"][:12]):
-        sig = [x for x in g["rows"] if x["padj"] < 0.05][: 5 if wanted else 3]
-        if not sig:
-            lines.append(f"- TF motif candidates, {g['group']}: none with padj < 0.05")
-            continue
-        lines.append(f"- TF motif candidates, {g['group']}: " + "; ".join(_row_text(x) for x in sig))
-    lines.append("- Caveat: promoter motifs only; GC-rich motifs enrich easily; paralogues share motifs; "
-                 "a motif hit is not binding. Say 'candidate'.")
-    return lines, detail
+def _describe(r: dict):
+    """One run for the co-pilot: up to 3 candidate TFs per group (padj < 0.05), and up to 5 of
+    each group for when it is the one highlighted."""
+    from scview.core.result_facts import Described
+
+    def text(g: dict, n: int) -> str:
+        sig = [x for x in g["rows"] if x["padj"] < 0.05][:n]
+        return (f"- TF motif candidates, {g['group']}: "
+                + ("; ".join(_row_text(x) for x in sig) or "none with padj < 0.05"))
+
+    column = r["column"]
+    return Described(
+        detail=(f"JASPAR 2024 motifs in 1 kb promoters ({r['assembly']}), markers of each '{column}' group vs "
+                f"{r['N']:,} measured genes with a promoter; hypergeometric, BH per group"),
+        lines=[text(g, 3) for g in r["groups"][:12]], terms=(column,), columns=(column,),
+        groups=(column, frozenset(str(g["group"]) for g in r["groups"])),
+        by_group=(column, {str(g["group"]): [text(g, 5)] for g in r["groups"]}))
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None):
+    """For the co-pilot: the candidate TFs of every stored run (core/result_facts.py: an index
+    line each, the numbers of the newest and those the question names, stale ones listed only);
+    of the highlighted group alone when it is one of the run's."""
+    from scview.core import result_facts
+
+    return result_facts.block(
+        "Upstream TF candidates from promoter motifs (candidates, not proven regulators)",
+        result_facts.collect(adaptor, KIND, TAG, _describe, adaptor.adata.obs), query, view_context,
+        ["- Caveat: promoter motifs only; GC-rich motifs enrich easily; paralogues share motifs; "
+         "a motif hit is not binding. Say 'candidate'."], fill=False)
 
 
 if __name__ == "__main__":

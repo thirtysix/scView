@@ -52,7 +52,7 @@ import hashlib
 import logging
 import threading
 import time
-import weakref
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -63,7 +63,7 @@ import pandas as pd
 
 from scview.core import hvg_sensitivity as hs
 from scview.core import merge_check as mc
-from scview.core import results_store
+from scview.core import result_facts, results_store
 from scview.core.gene_filters import is_ribo_mito
 from scview.core.marker_selection import MAX_PADJ, MIN_LOGFC, MIN_PTS
 
@@ -394,9 +394,10 @@ class _Gene:
     stat: float
 
 
-def keep_group(dataset_id: str, stage: _Stage, group: str) -> str:
+def keep_group(dataset_id: str, stage: _Stage, group: str, adaptor: Any = None) -> str:
     """Store ``group``'s split test (its training cluster vs the rest, on the test
-    half) with the DE results; returns the result id."""
+    half) with the DE results; returns the result id. With the ``adaptor``, the entry
+    records the data it was computed on, so it turns stale like any DE result."""
     from scview.core import de_results
 
     try:
@@ -413,42 +414,47 @@ def keep_group(dataset_id: str, stage: _Stage, group: str) -> str:
     return de_results.remember(dataset_id, genes, method="wilcoxon", comparison={
         "mode": "selection", "label": f"{group} (count split, held-out half)", "n_a": int(
             stage.result["groups"][code]["n_cells"]), "column": stage.plan.reference, "group": group,
-        "count_split": True})
+        "count_split": True}, adaptor=adaptor)
 
 
 # ---------------------------------------------------------------------------
-# Co-pilot grounding: the last check run on each loaded dataset
+# Co-pilot grounding: the checks run on each loaded dataset
 # ---------------------------------------------------------------------------
 
-_last: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_last_lock = threading.Lock()
+KIND = "count_split"  # in the results store
+TAG = "result:count_split"  # the co-pilot's tag
 
 
 def remember(adaptor, result: dict[str, Any]) -> None:
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
-    results_store.keep(adaptor, "count_split", result, key=str(result.get("reference", "")),
-                       label=f"Count-split marker check of '{result.get('reference')}'")
+    """Store a check, and keep the last one for the co-pilot as long as the loaded dataset is."""
+    result_id = uuid.uuid4().hex
+    label = f"Count-split marker check of '{result.get('reference')}'"
+    future = results_store.keep(adaptor, KIND, result, key=str(result.get("reference", "")), label=label,
+                                result_id=result_id)
+    result_facts.remember_last(adaptor, KIND, result, result_id if future is not None else None, label)
 
 
-def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
-    """For the co-pilot: how many groups keep their markers on held-out counts."""
-    r = results_store.remembered(_last, _last_lock, adaptor, "count_split")
-    if r is None or (r.get("reference_exists") and r["reference"] not in obs.columns):
-        return [], None
+def _describe(r: dict[str, Any]) -> result_facts.Described:
+    """One check for the co-pilot: how many groups keep their markers on held-out counts."""
     tested = [g for g in r["groups"] if g["tested"]]
     t = r["thresholds"]
     detail = (f"count-split check of '{r['reference']}': {r['n_keep_enough']}/{len(tested)} groups keep >= "
               f"{t['keeps_enough']} markers on held-out counts; {r['n_kept']:,} of {r['n_ordinary']:,} ordinary "
               f"markers kept (training half ARI {r['train']['ari']:.2f})")
-    lines = ["\n## Count-split marker check (last run; markers re-tested on held-out counts)",
-             f"- {detail} [result:count_split]."]
+    lines = []
     for g in sorted(tested, key=lambda g: (g["n_kept"], g["group"]))[:8]:
         lost = f"; lost e.g. {', '.join(g['lost'][:4])}" if g["lost"] else ""
         lines.append(f"- {g['group']}: keeps {g['n_kept']} of {g['n_ordinary']} markers{lost}")
-    lines.append("- Caveat: the held-out half has half the molecules, so weak markers can be lost for lack of "
-                 "power; a group keeping few markers may not be a distinct population.")
-    return lines, detail
+    return result_facts.Described(detail=detail, lines=lines, terms=(r["reference"],),
+                                  columns=(r["reference"],) if r.get("reference_exists") else ())
+
+
+def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: the check of each clustering (core/result_facts.py: an index line each,
+    the numbers of the newest and those the question names, stale ones listed only)."""
+    return result_facts.block(
+        "Count-split marker check (markers re-tested on held-out counts)",
+        result_facts.collect(adaptor, KIND, TAG, _describe, obs), query, view_context,
+        ["- Caveat: the held-out half has half the molecules, so weak markers can be lost for lack of "
+         "power; a group keeping few markers may not be a distinct population."], fill=False)

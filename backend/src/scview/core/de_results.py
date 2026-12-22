@@ -25,10 +25,12 @@ from typing import Any
 
 import numpy as np
 
-from scview.core import results_store
+from scview.core import result_facts, results_store
 
 KEEP = 8  # ~1 MB each for 14k genes
 KIND = "de"  # in the results store
+TAG = "result:cellde"  # the co-pilot's tag for a cell-level run (pseudobulk has its own)
+COPILOT_GENES = 5  # top genes each way in the co-pilot's fact
 # The cell-level methods, whose statistic GSEA ranks by, and its metric name.
 SCORE_METRICS = {"wilcoxon": "wilcoxon_score", "t-test": "t_score", "logreg": "logreg_coef"}
 # How a label names each test.
@@ -176,8 +178,10 @@ def remember(
         _results[result_id] = stored
         while len(_results) > KEEP:
             _results.popitem(last=False)
-    results_store.keep(dataset_id, KIND, stored, key=stored.label, label=stored.label,
-                       params=comparison, result_id=result_id, adaptor=adaptor)
+    future = results_store.keep(dataset_id, KIND, stored, key=stored.label, label=stored.label,
+                                params=comparison, result_id=result_id, adaptor=adaptor)
+    if adaptor is not None and method in SCORE_METRICS:
+        result_facts.remember_last(adaptor, KIND, stored, result_id if future is not None else None, stored.label)
     return result_id
 
 
@@ -234,6 +238,33 @@ def list_results(dataset_id: str) -> list[tuple[str, StoredResult]]:
             items[e["id"]] = stored
     out = sorted(items.items(), key=lambda item: item[1].created_at, reverse=True)
     return out[:KEEP]
+
+
+def _describe(r: StoredResult) -> result_facts.Described:
+    """One cell-level run for the co-pilot: what it compared, its hits and top genes."""
+    from scview.core.screen_facts import de_text
+
+    c = r.comparison or {}
+    head, lines, _ = de_text(r, COPILOT_GENES)
+    within = c.get("within_value")
+    names = [c.get("group_a"), c.get("group_b"), c.get("group"), c.get("column"), c.get("within_column"),
+             *(within if isinstance(within, list) else [within]), METHOD_NAMES.get(r.method)]
+    return result_facts.Described(
+        detail=head, lines=[f"- {ln}" for ln in lines], terms=tuple(str(x) for x in names if x is not None),
+        columns=(c.get("column"), c.get("within_column")))
+
+
+def grounding_lines(adaptor, obs: Any, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: every stored cell-level DE run (core/result_facts.py: an index line each,
+    the numbers of the newest and those the question names, stale ones listed only)."""
+    facts = result_facts.collect(
+        adaptor, KIND, TAG, _describe, obs, need_fingerprint=True,
+        only=lambda e: (e.get("params") or {}).get("method") in SCORE_METRICS)
+    return result_facts.block(
+        "Cell-level DE", facts, query, view_context,
+        ["- Cell-level tests take every cell as a replicate, so their p values overstate the evidence across donors."],
+        fill=False)
 
 
 def clear() -> None:

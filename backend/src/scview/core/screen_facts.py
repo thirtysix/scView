@@ -114,6 +114,14 @@ def _de_lines(adaptor, result_id: str, stale: str | None = None) -> tuple[list[s
             f"- {r.label}: STALE, {stale}; numbers not given. It must be re-run: say so, and never give or "
             f"guess its numbers, not even from earlier in the conversation [{TAG}]",
         ], f"{r.label} (stale: {stale})"
+    head, lines, detail = de_text(r)
+    return [f"\n## The DE result on screen [{TAG}]", f"- {head} [{TAG}]", *(f"- {ln} [{TAG}]" for ln in lines),
+            *(_bend_lines(r.bend) if getattr(r, "bend", None) is not None else [])], detail
+
+
+def de_text(r, top: int = TOP_GENES) -> tuple[str, list[str], str]:
+    """A DE result in words: what it compared and how many genes pass, its ``top`` genes each
+    way, and a one-line detail."""
     c = r.comparison or {}
     lfc = np.asarray(r.logfoldchanges, dtype=np.float64)
     padj = (np.asarray(r.pvals_adj, dtype=np.float64) if r.pvals_adj is not None
@@ -121,8 +129,8 @@ def _de_lines(adaptor, result_id: str, stale: str | None = None) -> tuple[list[s
     ok = np.isfinite(padj) & (padj < SIG_PADJ)
     up = np.flatnonzero(ok & (lfc >= SIG_LFC))
     down = np.flatnonzero(ok & (lfc <= -SIG_LFC))
-    up = up[np.argsort(-lfc[up], kind="stable")][:TOP_GENES]
-    down = down[np.argsort(lfc[down], kind="stable")][:TOP_GENES]
+    up = up[np.argsort(-lfc[up], kind="stable")][:top]
+    down = down[np.argsort(lfc[down], kind="stable")][:top]
 
     def genes(idx) -> str:
         return ", ".join(f"{r.genes[i]} ({lfc[i]:+.2f})" for i in idx) or "none"
@@ -154,34 +162,23 @@ def _de_lines(adaptor, result_id: str, stale: str | None = None) -> tuple[list[s
     if trend:  # a change per step is small beside a two-group fold change: no |log2FC| floor
         up = np.flatnonzero(ok & (lfc > 0))
         down = np.flatnonzero(ok & (lfc < 0))
-        up = up[np.argsort(-lfc[up], kind="stable")][:TOP_GENES]
-        down = down[np.argsort(lfc[down], kind="stable")][:TOP_GENES]
+        up = up[np.argsort(-lfc[up], kind="stable")][:top]
+        down = down[np.argsort(lfc[down], kind="stable")][:top]
         n_up, n_down = int((ok & (lfc > 0)).sum()), int((ok & (lfc < 0)).sum())
-        lines = [
-            f"\n## The DE result on screen [{TAG}]",
-            f"- {r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {n_up} genes rise and {n_down} "
-            f"fall along the levels (linear trend, adjusted p < {SIG_PADJ:g}) [{TAG}]",
-            f"- Rising most (log2FC per step): {genes(up)} [{TAG}]",
-            f"- Falling most (log2FC per step): {genes(down)} [{TAG}]",
-        ]
-        bend = getattr(r, "bend", None)  # results stored before v1.02 have none
-        if bend is not None:
-            lines += _bend_lines(bend)
-        return lines, f"{r.label}: {n_up} rise, {n_down} fall"
+        return (f"{r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {n_up} genes rise and {n_down} "
+                f"fall along the levels (linear trend, adjusted p < {SIG_PADJ:g})",
+                [f"Rising most (log2FC per step): {genes(up)}", f"Falling most (log2FC per step): {genes(down)}"],
+                f"{r.label}: {n_up} rise, {n_down} fall")
     n_up, n_down = int((ok & (lfc >= SIG_LFC)).sum()), int((ok & (lfc <= -SIG_LFC)).sum())
     sig = (f"{n_up} genes up and {n_down} down in {a} (adjusted p < {SIG_PADJ:g}, |log2FC| >= "
            f"{SIG_LFC:g})" if r.pvals_adj is not None else
            "no adjusted p-values (logistic regression gives coefficients only)")
-    lines = [
-        f"\n## The DE result on screen [{TAG}]",
-        f"- {r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {sig} [{TAG}]",
-        f"- Most up in {a} (log2FC): {genes(up)} [{TAG}]",
-        f"- Most down in {a}, i.e. up in {b} (log2FC): {genes(down)} [{TAG}]",
-    ]
+    lines = [f"Most up in {a} (log2FC): {genes(up)}",
+             f"Most down in {a}, i.e. up in {b} (log2FC): {genes(down)}"]
     if r.n_skipped:
-        lines.append(f"- {r.n_skipped:,} genes were not tested (detected in too few cells of either "
-                     f"group) [{TAG}]")
-    return lines, f"{r.label}: {n_up} up, {n_down} down"
+        lines.append(f"{r.n_skipped:,} genes were not tested (detected in too few cells of either group)")
+    return (f"{r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {sig}", lines,
+            f"{r.label}: {n_up} up, {n_down} down")
 
 
 def _bend_lines(bend: dict) -> list[str]:

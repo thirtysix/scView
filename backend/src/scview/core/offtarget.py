@@ -71,7 +71,7 @@ import json
 import logging
 import re
 import threading
-import weakref
+import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -81,7 +81,7 @@ import httpx
 import numpy as np
 import pandas as pd
 
-from scview.core import results_store
+from scview.core import result_facts, results_store
 from scview.core.marker_specificity import tau as _tau
 
 logger = logging.getLogger(__name__)
@@ -640,80 +640,41 @@ def for_group(adata, group_col: str, group: str, n: int = N_DEFAULT, *, dest: Pa
 # Co-pilot
 # ---------------------------------------------------------------------------
 
-_last: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_last_lock = threading.Lock()
-
-
 def remember(adaptor, result: dict) -> None:
-    """Keep the latest group results per dataset (by group) for the co-pilot."""
-    try:
-        with _last_lock:
-            per = _last.setdefault(adaptor, {})
-            per[(result["group_col"], result["group"])] = result
-            while len(per) > 5:
-                per.pop(next(iter(per)))
-    except TypeError:  # not weak-referenceable
-        return
-    results_store.keep(adaptor, KIND, result, key=f"{result['group_col']}|{result['group']}",
-                       label=f"Off-target (HPA): {result['group_col']} {result['group']} markers")
+    """Store a group's lookup, and keep the last one for the co-pilot as long as the loaded dataset is."""
+    result_id = uuid.uuid4().hex
+    label = f"Off-target (HPA): {result['group_col']} {result['group']} markers"
+    future = results_store.keep(adaptor, KIND, result, key=f"{result['group_col']}|{result['group']}", label=label,
+                                result_id=result_id)
+    result_facts.remember_last(adaptor, KIND, result, result_id if future is not None else None, label)
 
 
-def _restore(adaptor) -> dict:
-    """The last 5 groups' results from the store (newest first), on a fresh dataset object."""
-    dataset_id = results_store.dataset_id_of(adaptor)
-    per: dict = {}
-    for e in results_store.entries(dataset_id, KIND, adaptor=adaptor) if dataset_id else []:
-        if e["status"] == "superseded" or e["stale"] or len(per) >= 5:
-            continue
-        got = results_store.load(dataset_id, e["id"])
-        if got is not None:
-            r = got[1]
-            results_store.note_copy(adaptor, r, e["id"])
-            per[(r["group_col"], r["group"])] = r
-    per = dict(reversed(per.items()))  # oldest first, as remember keeps them
-    if per:
-        with _last_lock:
-            per = _last.setdefault(adaptor, per)
-    return per
-
-
-def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
-    """One line per group checked against HPA in this session."""
-    try:
-        with _last_lock:
-            held = _last.get(adaptor) or {}
-            gone = [k for k, r in held.items() if results_store.is_deleted_copy(adaptor, r)]
-            for k in gone:
-                del held[k]
-    except TypeError:
-        return [], None
-    for k in gone:  # deleted: the group's run before it, as after a reload
-        r = results_store.latest(adaptor, KIND, f"{k[0]}|{k[1]}")
-        if r is not None:
-            with _last_lock:
-                held.setdefault(k, r)
-    per = dict(held)
-    if not per:
-        per = dict(_restore(adaptor))
-    rows = [r for (col, _), r in per.items() if col in obs.columns and r["summary"]["n_genes"]]
-    if not rows:
-        return [], None
-    lines = [f"\n## Off-target expression of markers (HPA v{HPA_VERSION} tissues + cell types)"]
-    for r in rows:
-        s = r["summary"]
-        c = s["counts"]
+def _describe(r: dict) -> result_facts.Described:
+    """One group's lookup for the co-pilot, in one line."""
+    s = r["summary"]
+    c = s["counts"]
+    detail = f"off-target (HPA): {r['group_col']} {r['group']} markers: "
+    if s["n_genes"]:
         broad = [g["gene"] for g in r["genes"] if g["verdict"] == "broad"]
         eg = f" (e.g. {', '.join(broad[:3])})" if broad else ""
-        lines.append(
-            f"- off-target (HPA): {r['group_col']} {r['group']} markers: {c['broad']}/{s['n_genes']} broadly "
-            f"expressed{eg}, {c['restricted']} restricted, {c['enhanced']} enhanced, "
-            f"{c['not_in_hpa']} not in HPA; {s['n_flagged']} specific here but broad in HPA [{TAG}]")
-    lines.append("- Caveat: HPA categories are recomputed from HPA's published rules on its tables; "
-                 "broad in the body does not make a marker wrong within this dataset.")
-    first = rows[0]
-    detail = (f"{len(rows)} group(s) checked against HPA; {first['group_col']} {first['group']}: "
-              f"{first['summary']['counts']['broad']}/{first['summary']['n_genes']} broad")
-    return lines, detail
+        detail += (f"{c['broad']}/{s['n_genes']} broadly expressed{eg}, {c['restricted']} restricted, "
+                   f"{c['enhanced']} enhanced, {c['not_in_hpa']} not in HPA; {s['n_flagged']} specific here "
+                   "but broad in HPA")
+    else:
+        detail += "none to look up"
+    return result_facts.Described(detail=detail, terms=(r["group"], r["group_col"]), columns=(r["group_col"],),
+                                  groups=(r["group_col"], frozenset([str(r["group"])])))
+
+
+def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: one line per group checked against HPA (core/result_facts.py
+    ``line_block``), with the numbers of 5: those the question names, then the newest."""
+    return result_facts.line_block(
+        f"Off-target expression of markers (HPA v{HPA_VERSION} tissues + cell types)",
+        result_facts.collect(adaptor, KIND, TAG, _describe, obs), query, view_context,
+        ["- Caveat: HPA categories are recomputed from HPA's published rules on its tables; "
+         "broad in the body does not make a marker wrong within this dataset."])
 
 
 if __name__ == "__main__":

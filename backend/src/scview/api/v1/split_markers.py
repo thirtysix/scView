@@ -165,14 +165,15 @@ async def keep_split_result(
 ):
     """Store one group's split test with the DE results; 404 when the run is no
     longer kept (run the check again)."""
-    adata = (await _adaptor(dm, dataset_id)).adata
+    adaptor = await _adaptor(dm, dataset_id)
+    adata = adaptor.adata
 
     def _keep() -> dict[str, Any]:
         p = sm.plan(adata, body.column)
         stage = sm.cached(adata, p)
         if stage is None:
             raise LookupError
-        rid = sm.keep_group(dataset_id, stage, body.group)
+        rid = sm.keep_group(dataset_id, stage, body.group, adaptor)
         from scview.core import de_results
 
         stored = de_results.recall(dataset_id, rid)
