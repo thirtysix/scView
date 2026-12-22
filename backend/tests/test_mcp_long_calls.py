@@ -427,8 +427,9 @@ async def test_quick_get_dataset_pushes_no_result_out(client, dataset_manager, m
     assert len(jobs._jobs) == jobs.KEEP and "done0" in jobs._jobs
 
 
-async def test_get_dataset_answered_in_time_leaves_no_job(client, dataset_manager):
+async def test_get_dataset_answered_in_time_leaves_no_job(client, dataset_manager, monkeypatch):
     did = _register(dataset_manager, "lnojob")
+    monkeypatch.setattr(jobs, "_jobs", type(jobs._jobs)())  # other tests' jobs may be due to go
     before = set(jobs._jobs)
     await _call("get_dataset", {"dataset_id": did})
     await _call("get_dataset", {"dataset_id": "missing"}, error=True)
