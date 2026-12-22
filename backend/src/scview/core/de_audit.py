@@ -52,6 +52,7 @@ import logging
 import math
 import threading
 import time
+import uuid
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -61,7 +62,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core import results_store
+from scview.core import result_facts, results_store
 
 logger = logging.getLogger(__name__)
 
@@ -569,9 +570,12 @@ def remember(adaptor, result: AuditResult) -> None:
             _last[adaptor] = result
     except TypeError:  # not weak-referenceable (a test double)
         return
-    results_store.keep(adaptor, KIND, result, key=result.label, label=f"DE audit: {result.label}",
-                       params={"donor_key": result.donor_key, "method": result.method,
-                               "n_permutations": len(result.null_counts)})
+    result_id = uuid.uuid4().hex
+    label = f"DE audit: {result.label}"
+    future = results_store.keep(adaptor, KIND, result, result_id=result_id, key=result.label, label=label,
+                                params={"donor_key": result.donor_key, "method": result.method,
+                                        "n_permutations": len(result.null_counts)})
+    result_facts.remember_last(adaptor, KIND, result, result_id if future is not None else None, label)
 
 
 def last_result(adaptor) -> AuditResult | None:
@@ -586,15 +590,11 @@ def last_result(adaptor) -> AuditResult | None:
     return r
 
 
-def grounding_lines(adaptor) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last audit's verdict and its numbers."""
-    r = last_result(adaptor)
-    if r is None:
-        return [], None
+def _describe(r: AuditResult) -> result_facts.Described:
+    """One audit for the co-pilot: its verdict and its numbers."""
     detail = (f"{r.label}, donors from '{r.donor_key}' ({r.n_donors_a} vs {r.n_donors_b}): "
               f"{r.verdict}")
-    lines = ["\n## DE audit (last run; cell-level DE vs donor shuffles and pseudobulk)",
-             f"- {detail} [{TAG}]."]
+    lines = []
     if r.null_counts and r.empirical_p is not None:
         lines.append(f"- Empirical p of the observed count against {len(r.null_counts)} donor shuffles "
                      f"({SCHEMES.get(r.scheme, r.scheme)}): {r.empirical_p:g}.")
@@ -608,4 +608,21 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
         top = ", ".join(f"{g['gene']} (top donor {g['top_donor_share']:.0%})" if g.get("top_donor_share")
                         is not None else g["gene"] for g in r.cell_only[:8])
         lines.append(f"- Significant at cell level only ({r.n_cell_only:,}), strongest first: {top}.")
-    return lines, detail
+    c = r.comparison or {}
+    within = c.get("within_value")
+    within = within if isinstance(within, list) else [within]
+    return result_facts.Described(
+        detail=detail, lines=lines,
+        terms=tuple(str(x) for x in (c.get("group_a"), c.get("group_b"), c.get("column"),
+                                     c.get("within_column"), *within, r.method) if x),
+        columns=(r.donor_key, c.get("column"), c.get("within_column")))
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: every stored audit (core/result_facts.py: an index line each, the
+    numbers of the newest and those the question names, stale ones listed only)."""
+    obs = adaptor.adata.obs if hasattr(adaptor, "adata") else None
+    return result_facts.block("DE audit (cell-level DE vs donor shuffles and pseudobulk)",
+                              result_facts.collect(adaptor, KIND, TAG, _describe, obs), query, view_context,
+                              fill=False)

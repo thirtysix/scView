@@ -375,8 +375,8 @@ async def atac_status(
         m = await api.get(f"{_ds(dataset_id)}/atac/motifs")
         if m.get("available"):
             out["motifs"] = {"genome": m.get("genome"),
-                             "scan": pick(m.get("scan") or {}, "ready", "running", "n_peaks", "estimate_seconds"),
-                             "chromvar": pick(m.get("chromvar") or {}, "run_id", "n_cells", "seconds", "stale")
+                             "scan": pick(m.get("scan") or {}, "ready", "running", "outdated", "n_peaks", "estimate_seconds"),
+                             "chromvar": pick(m.get("chromvar") or {}, "run_id", "n_cells", "seconds", "stale", "stale_reason")
                              if m.get("chromvar") else None,
                              "chromvar_estimate": m.get("chromvar_estimate")}
         else:

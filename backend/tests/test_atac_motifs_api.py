@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 from scview.api.v1 import atac as atac_api
+from scview.api.v1 import atac_motifs as motif_api
 from scview.core import assistant, atac_chromvar as cv
 from scview.core import atac_motifs as am
 from scview.core import claims, feature_guide, gene_annotation, provenance, replay_script, results_store, tf_motifs
@@ -359,6 +360,55 @@ async def test_a_large_dataset_tests_motifs_and_runs_chromvar_without_reading_x(
     assert m.status_code == 200 and len(m.json()["values"]) == 120
 
 
+async def test_a_scan_with_the_old_background_sign_is_not_used_and_its_results_are_stale(client, dataset_manager, annotated, inputs):
+    """Before scView 1.7 a scan had the wrong sign (motifmatchr before 1.36.1): nothing made from it reads as current."""
+    did, *_ = _register_multiome(dataset_manager)
+    url = f"{API}/datasets/{did}/atac/motifs"
+    await _scan(client, did)
+    da = await _differential(client, did)
+    enriched = (await client.post(f"{url}/enrichment", json={"da_id": da["id"], "p_max": 0.5, "min_pct": 0.0, "background": 200})).json()
+    await client.post(f"{url}/chromvar", json={})
+    results_store.flush()
+    adaptor = dataset_manager._datasets[did]
+    state = (await client.get(url)).json()
+    assert state["scan"]["ready"] and not state["scan"]["outdated"] and not state["chromvar"]["stale"]
+    entries = {e["id"]: e for e in results_store.entries(did, adaptor=adaptor)}
+    assert enriched["params"]["scan_format"] == am.FORMAT and not entries[enriched["id"]]["stale"]
+    assert not entries[state["chromvar"]["run_id"]]["stale"]
+    history = {h["step"]: h["params"] for h in provenance.read_provenance(adaptor.adata)["history"]}
+    assert history["atac_motif_enrichment"]["scan_format"] == history["atac_chromvar"]["scan_format"] == am.FORMAT
+
+    # the same dataset as scView 1.6 left it
+    peaks = motif_api._peak_set(Path(dataset_manager.data_dir) / "modalities" / did / "atac.h5")
+    new = am.table_path(dataset_manager.data_dir, "GRCh38", am.cache_key("GRCh38", peaks.digest))
+    new.rename(am.table_path(dataset_manager.data_dir, "GRCh38", am.cache_key("GRCh38", peaks.digest, 1)))
+    path = cv._folder(dataset_manager.data_dir, did) / cv.SUMMARY
+    summary = json.loads(path.read_text())
+    del summary["scan_format"]
+    path.write_text(json.dumps(summary))
+    index = results_store._read_index(did)
+    for e in index:
+        e["params"].pop("scan_format", None)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(results_store, "_read_index", lambda _did: [dict(e) for e in index])
+        am._LAST.clear()
+        state = (await client.get(url)).json()
+        assert not state["scan"]["ready"] and state["scan"]["outdated"]
+        assert state["chromvar"]["stale"] and "before scView 1.7" in state["chromvar"]["stale_reason"]
+        assert (await client.post(f"{url}/enrichment", json={})).status_code == 409
+        for a in (adaptor, None):
+            old = {e["id"]: e for e in results_store.entries(did, adaptor=a)}
+            for rid in (enriched["id"], summary["run_id"]):
+                assert old[rid]["stale"] is True and "wrong sign" in old[rid]["stale_reason"]
+            assert not old[da["id"]].get("stale")  # the differential peaks did not use the scan
+        assert am.latest(adaptor) is None and am.grounding_lines(adaptor) == ([], "")
+        assert cv.grounding_lines(dataset_manager.data_dir, did, adaptor.cells_fingerprint()) == ([], "")
+        assert (await client.get(f"{url}/enrichment/{enriched['id']}")).status_code == 200  # still opens by its id
+    assert [e for e, _ in await _scan(client, did)][0] == "start"
+    state = (await client.get(url)).json()
+    assert state["scan"]["ready"] and not state["scan"]["outdated"]
+
+
 def test_cost_of_a_step_recorded_is_additive():
     assert {"atac_motif_enrichment", "atac_chromvar"} <= results_store.ADDITIVE_STEPS
 
@@ -394,6 +444,11 @@ def test_an_old_or_unset_result_still_opens():
     assert am.payload(am.MotifEnrichment("r", "d", "c", ["A"], pd.DataFrame(), {}, {}, "m", "GRCh38", {}, "now"))["rows"]["A"] == []
 
 
+def _named(fn, name):
+    fn.__name__ = name
+    return fn
+
+
 def _step_code(snippet) -> str:
     return "\n".join(snippet.code)
 
@@ -412,6 +467,17 @@ def test_replay_snippets_are_exact_with_their_settings():
     assert replay_script._atac_chromvar({"genome": "mm10"}, replay_script._Ctx(None)).status == replay_script.NOT_REPLAYABLE
 
 
+def test_replay_of_a_step_before_the_sign_fix_uses_its_own_matrix():
+    p = {"column": "group", "genome": "GRCh38", "da_test": "lr", "p_column": "pval", "p_max": 0.005, "min_pct": 0.2, "min_log2fc": 0.0,
+         "background": 40000, "seed": 0, "groups": None}
+    c = {"seed": 1, "iterations": 50, "w": 0.1, "bs": 50, "genome": "mm10"}
+    for snippet, params in ((replay_script._atac_motif_enrichment, p), (replay_script._atac_chromvar, c)):
+        old = _step_code(snippet(params, replay_script._Ctx(None)))
+        assert "scan_format': 1" in old.replace('"', "'") and "before 1.7" in old
+        new = _step_code(snippet({**params, "scan_format": 2}, replay_script._Ctx(None)))
+        assert "scan_format': 2" in new.replace('"', "'") and "before 1.7" not in new
+
+
 def test_replay_helper_runs_on_its_own_and_gives_the_same_bits(monkeypatch, tmp_path):
     """The helper's text, executed alone (numpy, scipy, pandas, numba), scans as the module does."""
     rng = np.random.default_rng(0)
@@ -425,7 +491,13 @@ def test_replay_helper_runs_on_its_own_and_gives_the_same_bits(monkeypatch, tmp_
     exec(compile(source, "helper", "exec"), ns)  # noqa: S102
     sha = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (two_bit, jaspar)}
     names = ["chr1:100-900", "chr1:1000-1500", "KI270728.1:5-500", "chr1:2000-2800"]
-    table = ns["atac_motif_table"](names, {"jaspar_url": f"file://{jaspar}", "jaspar_sha256": sha[jaspar], "two_bit_url": f"file://{two_bit}", "two_bit_sha256": sha[two_bit]})
+    pins = {"jaspar_url": f"file://{jaspar}", "jaspar_sha256": sha[jaspar], "two_bit_url": f"file://{two_bit}", "two_bit_sha256": sha[two_bit]}
+    table = ns["atac_motif_table"](names, {**pins, "scan_format": am.FORMAT})
+    # a step recorded before the sign fix has a table of its own, so one script can hold both
+    seen = []
+    ns["pwm_format_1"] = _named(lambda c, bg: seen.append(1) or am.pwm_format_1(c, bg), "pwm_format_1")
+    assert ns["atac_motif_table"](names, pins) is not table and len(seen) == 3
+    assert ns["atac_motif_table"](names, {**pins, "scan_format": am.FORMAT}) is table
     motifs = tf_motifs.parse_jaspar(JASPAR_TEXT)
     chrom = np.array(["chr1", "chr1", "KI270728.1", "chr1"], dtype=object)
     mine = am.build(chrom, np.array([100, 1000, 5, 2000]), np.array([900, 1500, 500, 2800]), motifs, am.genome_seq.TwoBit(two_bit), "GRCh38", "k")

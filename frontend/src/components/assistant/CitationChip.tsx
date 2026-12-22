@@ -7,7 +7,9 @@ const base =
   "mx-0.5 inline-flex items-center rounded px-1 py-0 align-baseline text-[10px] font-medium";
 
 // Kinds whose every stored result the co-pilot cites by id (backend core/result_facts.py).
-const STORED_KINDS = new Set(["pseudobulk", "composition", "cytokines"]);
+const STORED_KINDS = new Set([
+  "pseudobulk", "composition", "cytokines", "communication", "milo", "milode", "deaudit", "mixscape",
+]);
 
 function shortLabel(tag: string): string {
   const parts = tag.split(":");

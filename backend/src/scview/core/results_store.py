@@ -47,6 +47,7 @@ import shutil
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -74,6 +75,12 @@ TRUSTED_MODULES = ("scview.",)
 _root: Path | None = None
 _lock = threading.RLock()  # index reads and writes
 _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="results-store")
+# A run a module still holds in memory may have no entry in the index: not written yet,
+# dropped by the size cap, or deleted by the user. The entries handed to ``keep`` in this
+# process (dataset id, entry) and the ids deleted tell these apart.
+_handed: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
+_KEEP_HANDED = 2000
+_deleted: set[str] = set()
 
 
 def configure(data_dir: str | Path) -> None:
@@ -345,11 +352,12 @@ def graph_read_stale(adaptor: Any, stored: dict[str, Any] | None) -> str | None:
 
 
 def entry_stale(dataset_id: str, result_id: str | None, adaptor: Any) -> str | None:
-    """A stored result's stale reason as ``list_results`` gives it; None when it is current,
-    or not stored."""
+    """A result's stale reason as ``list_results`` gives it, also for one the index does not
+    hold (``unlisted``); None when it is current, deleted or unknown."""
     if not result_id:
         return None
-    e = next((e for e in entries(dataset_id, adaptor=adaptor) if e["id"] == result_id), None)
+    e = (next((e for e in entries(dataset_id, adaptor=adaptor) if e["id"] == result_id), None)
+         or unlisted(dataset_id, result_id, adaptor))
     return (e.get("stale_reason") or "the data changed after this result") if e and e.get("stale") else None
 
 
@@ -777,6 +785,10 @@ def keep(
         entry["archived"] = True
     if warnings:
         entry["warnings"] = [str(w) for w in warnings]
+    with _lock:
+        _handed[entry["id"]] = (dataset_id, dict(entry))
+        while len(_handed) > _KEEP_HANDED:
+            _handed.popitem(last=False)
     return _writer.submit(_save, dataset_id, entry, value)
 
 
@@ -785,13 +797,48 @@ def flush() -> None:
     _writer.submit(lambda: None).result()
 
 
+def _method_stale_reason(entry: dict[str, Any]) -> str | None:
+    """Why a result whose method was since corrected is stale whatever the data, or None."""
+    if entry.get("kind") not in ("atac_motif_enrichment", "atac_chromvar"):
+        return None
+    from scview.core import atac_motifs
+
+    return atac_motifs.scan_stale_reason(entry.get("params"))
+
+
 def entries(dataset_id: str, kind: str | None = None, adaptor: Any = None) -> list[dict[str, Any]]:
     """The dataset's stored results, newest first, each with ``stale`` when the
-    adaptor is given (None when it is not, or the entry has no fingerprint)."""
+    adaptor is given (None when it is not, or the entry has no fingerprint). A motif result
+    from a scan before its correction is stale either way."""
     if not _safe(dataset_id):
         return []
     with _lock:
         out = [dict(e) for e in _read_index(dataset_id) if kind is None or e["kind"] == kind]
+    _mark_stale(out, adaptor)
+    return sorted(out, key=lambda e: e["created_at"], reverse=True)
+
+
+def unlisted(dataset_id: str, result_id: str, adaptor: Any = None) -> dict[str, Any] | None:
+    """The entry of a result handed to ``keep`` in this process, marked as ``entries`` does,
+    for a run whose entry the index does not hold: not written yet, or dropped by the size
+    cap. None once deleted, or when it was never handed over."""
+    with _lock:
+        owner, entry = _handed.get(result_id, (None, None))
+        if entry is None or owner != dataset_id or result_id in _deleted:
+            return None
+        out = [dict(entry)]
+    _mark_stale(out, adaptor)
+    return out[0]
+
+
+def was_deleted(result_id: str | None) -> bool:
+    """Whether the user deleted this result (in this process): a copy still in memory is not
+    to be offered."""
+    return result_id in _deleted
+
+
+def _mark_stale(out: list[dict[str, Any]], adaptor: Any) -> None:
+    """Set ``stale`` and ``stale_reason`` on entries (see ``entries``)."""
     cache: dict = {}
     hashes: dict[str, str | None] = {}
 
@@ -814,7 +861,10 @@ def entries(dataset_id: str, kind: str | None = None, adaptor: Any = None) -> li
             e["stale_reason"] = stale_reason(fp, now, steps, columns_now, e.get("kind"))
         elif e["stale"]:
             e["stale_reason"] = f"labels of '{fp['column']}' or the cells changed after this result"
-    return sorted(out, key=lambda e: e["created_at"], reverse=True)
+        else:
+            reason = _method_stale_reason(e)
+            if reason:
+                e["stale"], e["stale_reason"] = True, reason
 
 
 def load(dataset_id: str, result_id: str) -> tuple[dict[str, Any], Any] | None:
@@ -880,6 +930,8 @@ def delete(dataset_id: str, result_id: str) -> bool:
                 return False
             shutil.rmtree(_dir(dataset_id) / result_id, ignore_errors=True)
             _write_index(dataset_id, _retain(dataset_id, left))
+            _deleted.add(result_id)
+            _handed.pop(result_id, None)
             return True
     if not _safe(dataset_id) or not _safe(result_id):
         return False

@@ -58,6 +58,7 @@ import json
 import logging
 import threading
 import time
+import uuid
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
@@ -67,7 +68,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core import results_store
+from scview.core import result_facts, results_store
 
 logger = logging.getLogger(__name__)
 
@@ -823,13 +824,19 @@ def remember(adaptor, result: MixscapeResult) -> None:
         return
     # ``writes`` names the run's own class columns: a later run that changed them (or a new
     # guide assignment, through ``labels``) makes this one stale (results_store.LABEL_STEPS).
-    results_store.keep(adaptor, "mixscape", result, key=f"{result.labels}|{result.control}",
-                       label=f"Mixscape: {result.n_targets} targets vs {result.control}",
-                       params={**result.params, "writes": [CLASS, GLOBAL]})
+    result_id = uuid.uuid4().hex
+    label = f"Mixscape: {result.n_targets} targets vs {result.control}"
+    future = results_store.keep(adaptor, "mixscape", result, result_id=result_id,
+                                key=f"{result.labels}|{result.control}", label=label,
+                                params={**result.params, "writes": [CLASS, GLOBAL]})
+    result_facts.remember_last(adaptor, "mixscape", result, result_id if future is not None else None, label)
 
 
 def last_result(adaptor) -> MixscapeResult | None:
-    r = results_store.remembered(_last, _last_lock, adaptor, "mixscape")
+    return _on_these_cells(adaptor, results_store.remembered(_last, _last_lock, adaptor, "mixscape"))
+
+
+def _on_these_cells(adaptor, r: MixscapeResult | None) -> MixscapeResult | None:
     if r is None:
         return None
     obs = adaptor.adata.obs if hasattr(adaptor, "adata") else None
@@ -838,14 +845,32 @@ def last_result(adaptor) -> MixscapeResult | None:
     return r
 
 
+def stale_lines(adaptor) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: the Mixscape runs that no longer describe the data, listed without
+    numbers. Every run writes the one set of class columns, so a run with other labels or
+    another control makes the earlier ones stale: only the last run can be current."""
+    old = []
+    for e in result_facts.read_entries(adaptor, "mixscape", result_facts.last_run_id(adaptor, "mixscape"))[0]:
+        if e.get("stale") and e.get("status") != "superseded" and not e["rerun"]:
+            p = e.get("params") or {}
+            title = f"Mixscape on '{p.get('labels')}' vs '{p.get('control')}'"
+            old.append(result_facts.stale_fact(TAG, {**e, "label": title}))
+    return result_facts.block("Mixscape", old)
+
+
 def grounding_lines(adaptor) -> tuple[list[str], str | None]:
     """For the co-pilot: the guide assignment and the last Mixscape run (KO
-    fraction per target)."""
+    fraction per target), while it still describes the data."""
     from scview.core import crispr
 
     adata = adaptor.adata
     lines, detail = crispr.grounding_lines(adata)
     r = last_result(adaptor)
+    rid = result_facts.last_run_id(adaptor, "mixscape")
+    if rid and (results_store.was_deleted(rid)
+                or results_store.entry_stale(results_store.dataset_id_of(adaptor) or "", rid, adaptor)):
+        # in memory still, but deleted, or the guides or classes changed since
+        r = _on_these_cells(adaptor, results_store.latest(adaptor, "mixscape"))
     if r is None:
         return (["\n## CRISPR screen", *lines], detail or None) if lines else ([], None)
     s = r.summary()

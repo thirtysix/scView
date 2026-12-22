@@ -1882,7 +1882,9 @@ _motif_tables = {}
 
 def atac_motif_table(peak_names, inputs):
     """Every peak x every JASPAR motif, as motifmatchr gives them (scanned once per script)."""
-    key = inputs["two_bit_sha256"]
+    # a step recorded before scView 1.7 (no scan_format): the background correction with the opposite sign, as it ran
+    matrix = pwm if inputs.get("scan_format", 1) >= 2 else pwm_format_1
+    key = (inputs["two_bit_sha256"], matrix.__name__)
     if key in _motif_tables:
         return _motif_tables[key]
     with open(atac_motif_input(inputs["jaspar_url"], inputs["jaspar_sha256"])) as fh:
@@ -1903,7 +1905,7 @@ def atac_motif_table(peak_names, inputs):
         counts = base_counts(codes, offsets)
         gc[idx] = gc_percent(counts)
         totals += counts[:, :4].sum(axis=0)
-    strands, _thresholds = prepare_all([m.counts for m in motifs], totals / totals.sum())
+    strands, _thresholds = prepare_all([m.counts for m in motifs], totals / totals.sum(), matrix=matrix)
     hits = np.zeros((n, len(motifs)), dtype=bool)
     for i, j in blocks:
         idx = i + np.flatnonzero(in_genome[i:j])
@@ -4139,11 +4141,19 @@ adata.uns["atac_chromvar_motifs"] = list(motif_table["ids"])
 '''
 
 
-def _motif_inputs(genome: str) -> dict[str, str]:
+def _motif_inputs(p: dict) -> dict[str, Any]:
     from scview.core import genome_seq, tf_motifs
 
-    r = genome_seq.RELEASES[genome]
-    return {"jaspar_url": tf_motifs.JASPAR.url, "jaspar_sha256": tf_motifs.JASPAR.sha256, "two_bit_url": r.url, "two_bit_sha256": r.sha256}
+    r = genome_seq.RELEASES[p["genome"]]
+    return {"scan_format": p.get("scan_format") or 1, "jaspar_url": tf_motifs.JASPAR.url, "jaspar_sha256": tf_motifs.JASPAR.sha256,
+            "two_bit_url": r.url, "two_bit_sha256": r.sha256}
+
+
+def _motif_scan_comment(p: dict) -> list[str]:
+    if (p.get("scan_format") or 1) >= 2:
+        return []
+    return ["# Its hits are those of scView before 1.7 and motifmatchr before 1.36.1, which corrected for the peaks' base",
+            '# frequencies with the wrong sign. "scan_format": 2 gives the corrected hits.']
 
 
 def _atac_motif_enrichment(p: dict, ctx: _Ctx) -> Snippet:
@@ -4161,7 +4171,8 @@ def _atac_motif_enrichment(p: dict, ctx: _Ctx) -> Snippet:
     return Snippet(EXACT, [
         f"# Motifs in differential peaks by {comment_text(p.get('column'), 80)} ({comment_text(p.get('genome'), 12)}): "
         "the hits as motifmatchr gives them, FindMotifs per group, a table in uns.",
-        f"ATAC_MOTIF_INPUTS = {_lit(_motif_inputs(p['genome']))}",
+        *_motif_scan_comment(p),
+        f"ATAC_MOTIF_INPUTS = {_lit(_motif_inputs(p))}",
         f"ATAC_MOTIFS = {_lit(settings)}",
         *_block(_ATAC_MOTIF_TABLE_CODE),
         *_block(_ATAC_MOTIF_ENRICH_CODE),
@@ -4181,7 +4192,8 @@ def _atac_chromvar(p: dict, ctx: _Ctx) -> Snippet:
     _need(ctx, "atac_motifs")
     return Snippet(EXACT, [
         f"# chromVAR per-cell motif activity ({comment_text(p.get('genome'), 12)}): z and deviations, cells x motifs, in obsm.",
-        f"ATAC_MOTIF_INPUTS = {_lit(_motif_inputs(p['genome']))}",
+        *_motif_scan_comment(p),
+        f"ATAC_MOTIF_INPUTS = {_lit(_motif_inputs(p))}",
         f"CHROMVAR = {_lit({k: p[k] for k in keys} | {'standard_only': bool(p.get('standard_only'))})}",
         *_block(_ATAC_MOTIF_TABLE_CODE),
         *_block(_ATAC_CHROMVAR_CODE),

@@ -233,7 +233,7 @@ async def test_stim_vs_ctrl_puts_ifn1_on_top_and_is_reused(client, dataset_manag
     context, sources = build_grounding_context(adaptor, {"groups"})
     assert "cytokine response (CytoSig)" in context
     refs = [s.ref for s in sources]
-    (ref, _d, _e), = cites  # the reused second run is the same result, with the same id
+    (ref, _d, _e, _stale), = cites  # the reused second run is the same result, with the same id
     assert ref.startswith(ca.TAG) and ref in refs and resolve_tag("cytokines", refs) == [ref]
 
 

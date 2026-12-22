@@ -444,10 +444,11 @@ def selection_markers(adata: Any, idx: np.ndarray, *, n_up: int = N_UP, n_down: 
 
 
 def stored_de(dataset_id: str | None, sel_hash: str) -> dict | None:
-    """The newest kept DE result that compared exactly these cells with the rest."""
+    """The newest kept DE result that compared exactly these cells with the rest (none the
+    user deleted)."""
     if not dataset_id:
         return None
-    from scview.core import de_results
+    from scview.core import de_results, results_store
 
     try:
         kept = de_results.list_results(dataset_id)
@@ -456,7 +457,7 @@ def stored_de(dataset_id: str | None, sel_hash: str) -> dict | None:
         return None
     for rid, r in kept:
         c = r.comparison or {}
-        if c.get("mode") == "selection" and c.get("cells") == sel_hash:
+        if c.get("mode") == "selection" and c.get("cells") == sel_hash and not results_store.was_deleted(rid):
             n_sig = None
             if r.pvals_adj is not None:
                 n_sig = int(np.sum(np.nan_to_num(r.pvals_adj, nan=1.0) < 0.05))
@@ -595,7 +596,13 @@ def grounding_lines(
             lines.append(f"- Genes lower in the selection than in the rest: {downs}.")
 
     de = stored_de(dataset_id, f["hash"])
-    if de:
+    from scview.core import results_store
+
+    stale = results_store.entry_stale(dataset_id, de["id"], adaptor) if de else None
+    if stale:
+        lines.append(f"- A stored DE result compared exactly these cells with the rest, but it is stale "
+                     f"({stale}): it must be re-run; its numbers are not given.")
+    elif de:
         sig = f"; {de['n_sig']:,} of {de['n_tested']:,} genes at adj. p < 0.05" if de["n_sig"] is not None else ""
         lines.append(f"- A stored DE result compared exactly these cells with the rest: {de['label']}{sig}.")
     else:

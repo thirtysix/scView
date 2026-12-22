@@ -294,10 +294,12 @@ def test_results_store_round_trip_and_export(tmp_path):
     df = results_export.table(entries[0], got)
     assert {"gene", "nhood", "logFC", "pval", "spatial_fdr"} <= set(df.columns)
     assert len(df) == int(np.isfinite(r.pval).sum())
-    lines, detail = milode.grounding_lines(ad_)
-    assert "[result:milode]" in lines[1] and detail
-    del a.obs["type"]
-    assert milode.grounding_lines(ad_) == ([], None)
+    ref = f"result:milode:{entries[0]['id'][:8]}"
+    lines, cites = milode.grounding_lines(ad_)
+    assert f"[{ref}]" in lines[1] and [(c[0], c[3]) for c in cites] == [(ref, False)]
+    del a.obs["type"]  # its label column gone: listed as stale, no numbers
+    lines, cites = milode.grounding_lines(ad_)
+    assert [(c[0], c[3]) for c in cites] == [(ref, True)] and "neighbourhoods tested" not in "\n".join(lines)
 
 
 def test_claims_tag_is_its_own_family():
@@ -388,7 +390,7 @@ async def test_run_streams_off_the_loop_and_serves_reads(client, dataset_manager
     adaptor = await dataset_manager.get_or_load_dataset("ds")
     context, sources = build_grounding_context(adaptor, {"groups"})
     assert "Neighbourhood DE (miloDE-style" in context
-    assert any(s.ref == "result:milode" for s in sources)
+    assert any(s.ref.startswith("result:milode:") for s in sources)
 
 
 async def test_run_rejects_a_bad_request_before_streaming(client, dataset_manager):

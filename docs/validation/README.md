@@ -31,6 +31,6 @@ needs a page in this format:
 - Milo neighbourhood DA: neighbourhoods = pertpy 1.0.3; test = miloR's edgeR QL with TMM (core/edger_ql.py = R edgeR 4.6.3)
 - WNN = Seurat FindMultiModalNeighbors
 - RNA velocity: steady-state and stochastic = scVelo 0.3.3
-- ATAC: LSI, LinkPeaks, TSS enrichment, nucleosome signal = Signac; motif hits = motifmatchr; chromVAR
+- ATAC: LSI, LinkPeaks, TSS enrichment, nucleosome signal = Signac; motif hits = motifmatchr 1.36.1; chromVAR
 - Spatial: Moran's I and co-occurrence = squidpy 1.6.5
 - QC: Scrublet (bitwise = scanpy), barcode ranks = DropletUtils, HTODemux and hashedDrops, SoupX autoEstCont rho

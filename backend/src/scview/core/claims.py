@@ -736,6 +736,10 @@ def resolve_tag(tag: str, refs: list[str]) -> list[str]:
         fam_refs = [r for r in refs if r.lower().startswith(prefix)]
         if fam == "milo":  # "result:milo" is also the start of "result:milode"
             fam_refs = [r for r in fam_refs if not r.lower().startswith("result:milode")]
+        # The kind as written, when it has refs: "result:communication" is also the start of
+        # "result:communication_compare".
+        kind = f"result:{parts[0].lower()}"
+        fam_refs = [r for r in fam_refs if r.lower() == kind or r.lower().startswith(kind + ":")] or fam_refs
         if last:
             exact = [r for r in fam_refs if r.lower().split(":")[-1] == last]
             if exact:
@@ -855,8 +859,15 @@ def _entity_lines(sc: Scan, ev: Evidence) -> list[str]:
 def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list[Claim]:
     """Deterministic claims ledger for one answer (no LLM). ``sources`` are the
     answer's ChatSource objects (their ``evidence`` holds each fact's text);
-    ``context`` is the whole grounding block, used for uncited sentences."""
+    ``context`` is the whole grounding block, used for uncited sentences.
+
+    A stale source (core/result_facts.py: computed before the data changed) never supports
+    or refutes anything: a sentence that cites one is supported only when the current
+    results it also cites hold all its numbers, and is uncertain otherwise."""
     refs = [s.ref for s in sources]
+    stale = {s.ref for s in sources if getattr(s, "stale", False)}
+    if stale:
+        context = "\n".join(ln for ln in context.splitlines() if not any(f"[{r}]" in ln for r in stale))
     by_ref = {s.ref: (getattr(s, "evidence", "") or s.detail) for s in sources}
     ev_cache: dict[tuple[str, ...], Evidence] = {}
 
@@ -872,6 +883,7 @@ def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list
         unknown: list[str] = []
         for c in cites:
             hit = resolve_tag(c, refs)
+            hit = [r for r in hit if r not in stale] or hit  # [result:<kind>]: its current results
             if hit:
                 resolved.extend(r for r in hit if r not in resolved)
             else:
@@ -884,10 +896,12 @@ def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list
         if len(text) < 3:
             continue
         literature = bool(resolved) and all(r.startswith(("lit:", "doc:")) for r in resolved)
-        ev = evidence_for(tuple(resolved))
+        old = [r for r in resolved if r in stale]
+        current = [r for r in resolved if r not in stale]
+        ev = evidence_for(tuple(current or resolved))
         o = _check_atoms(sc, ev)
         elsewhere = False
-        if resolved and o.missing and not o.conflicts:
+        if resolved and o.missing and not o.conflicts and not old:
             # Right number, wrong citation? Look for the missing atoms in all the
             # facts; this can only upgrade the claim, never refute it.
             o2 = _check_atoms(scan(md, vocab), evidence_for(()), second=True)
@@ -923,6 +937,10 @@ def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list
             verdict, reason = "uncertain", "Cites the literature; needs a reading."
         else:
             verdict, reason = "uncertain", "No numbers or genes to match; needs a reading."
+        if old and (verdict != "supported" or not current):
+            verdict, reason = "uncertain", (
+                f"Cites {', '.join('[' + r + ']' for r in old)}, computed before the data changed: its "
+                "numbers can't be checked until it is re-run.")
         lines = o.lines or [ln.raw for ln in ev.lines][: _EVIDENCE_LINES if resolved else 0]
         max_lines = _EVIDENCE_LINES
         if verdict == "uncertain" and resolved:  # what the judge reads: the lines about it

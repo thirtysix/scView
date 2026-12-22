@@ -137,8 +137,8 @@ def _http(e: atac.AtacError | cv.ChromVarError) -> HTTPException:
 def _chromvar_state(summary: dict[str, Any], fingerprint: str | None) -> dict[str, Any]:
     keep = ("run_id", "n_cells", "n_peaks_used", "n_peaks_no_counts", "n_peaks_left_out", "n_peaks_nonstandard", "seed", "iterations", "w", "bs",
             "genome", "seconds", "peak_mb", "created_at", "method")
-    return {**{k: summary.get(k) for k in keep},
-            "stale": fingerprint is not None and summary.get("cells_fingerprint") not in (None, fingerprint),
+    reason = cv.stale_reason(summary, fingerprint)
+    return {**{k: summary.get(k) for k in keep}, "stale": reason is not None, "stale_reason": reason,
             "ranking": cv.ranking(summary, 100), "caveats": cv.CAVEATS, "citation": cv.CITATION}
 
 
@@ -165,6 +165,7 @@ async def state(
             "n_peaks": peaks.n_peaks, "n_bases": peaks.n_bases, "estimate_seconds": round(am.estimate_scan_seconds(peaks.n_bases)),
             "estimate_bytes": am.estimate_scan_bytes(peaks.n_peaks), "meta": table.meta if table is not None else None,
             "n_motifs_expected": 879, "p_cutoff": am.MOTIF_P_CUTOFF,
+            "outdated": table is None and am.outdated_scan(dm.data_dir, genome, peaks.digest),
         }
         mean_hits = (table.meta.get("hit_rate", 0.135) * table.n_motifs) if table is not None else 0.135 * 879
         summary = cv.read_summary(dm.data_dir, dataset_id)
@@ -306,7 +307,7 @@ async def run_enrichment(dataset_id: str, body: EnrichmentRequest, dm: DatasetMa
     fingerprint = await asyncio.to_thread(adaptor.cells_fingerprint)
     params = {"da_id": da.result_id, "da_test": atac.da_test(da), "p_column": body.p_column, "p_max": body.p_max,
               "min_pct": body.min_pct, "min_log2fc": body.min_log2fc, "background": body.background, "seed": body.seed,
-              "groups": body.groups, "da_params": da.params, "standard_only": True}
+              "groups": body.groups, "da_params": da.params, "standard_only": True, "scan_format": table.meta.get("scan_format")}
 
     def work() -> am.MotifEnrichment:
         with atac.open_store(adata, dm.data_dir, dataset_id) as store:
@@ -558,7 +559,7 @@ async def chromvar_motif(dataset_id: str, motif_id: str = Query(max_length=64), 
                    "jaspar_sha256": tf_motifs.JASPAR.sha256, "iterations": summary.get("iterations"),
                    "seed": summary.get("seed"), "w": summary.get("w"), "bs": summary.get("bs"),
                    "genome": summary.get("genome"), "n_peaks_used": summary.get("n_peaks_used"),
-                   "n_nan": out["n_nan"], "run_created": summary.get("created_at")})
+                   "n_nan": out["n_nan"], "scan_format": summary.get("scan_format"), "run_created": summary.get("created_at")})
     return out
 
 

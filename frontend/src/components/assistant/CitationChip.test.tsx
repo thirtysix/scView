@@ -41,6 +41,8 @@ describe("CitationChip", () => {
     render(<CitationChip tag="result:pseudobulk:0151349c" onClick={onClick} />);
     fireEvent.click(screen.getByRole("button", { name: "pseudobulk" }));
     expect(onClick).toHaveBeenCalledWith("result:pseudobulk:0151349c");
+    render(<CitationChip tag="result:communication:0151349c" onClick={onClick} />);
+    expect(screen.getByRole("button", { name: "communication" })).toBeInTheDocument();
     render(<CitationChip tag="result:markers:0151349c" onClick={onClick} />);
     expect(screen.getByRole("button", { name: "0151349c" })).toBeInTheDocument(); // a group name
   });

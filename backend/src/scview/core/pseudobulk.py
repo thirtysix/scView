@@ -1286,11 +1286,11 @@ def _terms(p: dict) -> tuple[str, ...]:
 
 
 def copilot_facts(adaptor) -> list:
-    """Every current pseudobulk DE run on the dataset, newest first, as co-pilot facts
+    """Every pseudobulk DE run on the dataset, newest first, as co-pilot facts
     (core/result_facts.py), each by its result id: the last run (in memory, its id kept
-    with it by api/v1/de.py) first, then the stored ones."""
-    from scview.core import results_store
-    from scview.core.result_facts import Fact, tag
+    with it by api/v1/de.py) first, then the stored ones; the stale ones last, without
+    their numbers."""
+    from scview.core.result_facts import Fact, read_entries, stale_fact, tag
 
     try:
         with _last_lock:
@@ -1298,13 +1298,20 @@ def copilot_facts(adaptor) -> list:
     except TypeError:
         return []
     runs: list[tuple[dict, str | None, float | None]] = []
-    dataset_id = results_store.dataset_id_of(adaptor)
-    if dataset_id is not None:
-        for e in results_store.entries(dataset_id, "de", adaptor=adaptor):
-            p = e.get("params") or {}
-            if (p.get("method") == "pseudobulk" and p.get("pb_label") and not e.get("stale")
-                    and e.get("status") != "superseded"):
-                runs.append((p, e["id"], e.get("created_at")))
+    old = []
+    entries, offer = read_entries(adaptor, "de", (mem or {}).get("result_id"))
+    if not offer:
+        mem = None  # its result was deleted
+    for e in entries:
+        p = e.get("params") or {}
+        if e.get("stale") and mem is not None and e["id"] == mem.get("result_id"):
+            mem = None  # still in memory, but the data changed since
+        if p.get("method") != "pseudobulk" or not p.get("pb_label") or e.get("status") == "superseded":
+            continue
+        if not e.get("stale"):
+            runs.append((p, e["id"], e.get("created_at")))
+        elif not e["rerun"]:
+            old.append(stale_fact(TAG, {**e, "label": p["pb_label"]}))
     if mem is not None and mem.get("pb_label"):  # the last run, stored or still being written
         rid = mem.get("result_id")
         runs = [(mem, rid, next((w for _, i, w in runs if i == rid), None) if rid else None),
@@ -1315,14 +1322,14 @@ def copilot_facts(adaptor) -> list:
         detail, lines = _fact(p)
         out.append(Fact(ref=ref, title=p["pb_label"], detail=detail, lines=lines, terms=_terms(p),
                         when=when, result_id=rid))
-    return out
+    return out + old
 
 
 def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
-                    ) -> tuple[list[str], list[tuple[str, str, str]]]:
-    """For the co-pilot: every current pseudobulk DE run (core/result_facts.py: an index
-    line each, the numbers of the newest and those the question names), with each
-    run's cells, model, hits and the per-group variance check."""
+                    ) -> tuple[list[str], list[tuple[str, str, str, bool]]]:
+    """For the co-pilot: every pseudobulk DE run (core/result_facts.py: an index line
+    each, the numbers of the newest and those the question names, stale ones listed
+    only), with each run's cells, model, hits and the per-group variance check."""
     from scview.core.result_facts import block
 
     return block("Pseudobulk DE (donors as replicates)", copilot_facts(adaptor), query, view_context)

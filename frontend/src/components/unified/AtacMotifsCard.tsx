@@ -4,7 +4,7 @@ import { cancelScan, getMotifState, scanPeaks, type ChromVarMotif, type MotifSta
 import { Caption } from "@/components/common/Caption";
 import { HoverTip } from "@/components/common/InfoTip";
 import { RequestError } from "@/components/common/RequestError";
-import { scanBlockedText, scanDownloadText, scanEstimateText } from "@/lib/atacMotifs";
+import { scanBlockedText, scanDownloadText, scanEstimateText, scanOutdatedText } from "@/lib/atacMotifs";
 import { errorMessage } from "@/lib/errorMessage";
 import { useAtacRunStore } from "@/stores/atacRunStore";
 import { AtacChromvar } from "./AtacChromvar";
@@ -84,13 +84,14 @@ export function AtacMotifsCard({
   const scan = state?.scan;
   const meta = scan?.meta ?? null;
   const blocked = state ? scanBlockedText(state) : null;
+  const outdated = state ? scanOutdatedText(state) : null;
   return (
     <section className="space-y-2 rounded-lg border border-slate-200 p-2" aria-label="Motifs in peaks" data-testid="atac-motifs">
       <h4 className="text-xs font-semibold text-slate-600">
         <HoverTip
           width={340}
           tip={<>
-            The 879 JASPAR 2024 motifs in every peak, with the same hits as Signac&rsquo;s AddMotifs (motifmatchr: p &lt; 5e-5, the peaks&rsquo;
+            The 879 JASPAR 2024 motifs in every peak, with the same hits as Signac&rsquo;s AddMotifs (motifmatchr 1.36.1: p &lt; 5e-5, the peaks&rsquo;
             own base frequencies, both strands). A motif hit is not binding. Paralogous TFs share motifs, so the name stands for a family.
             GC-rich motifs enrich easily even after matching the background on GC. A chromVAR score is relative to matched peaks across these
             cells, not an amount of TF.
@@ -110,6 +111,7 @@ export function AtacMotifsCard({
                   {scanDownloadText(state)} {scanEstimateText(state)}
                 </p>
               )}
+              {outdated && !scanning && <p className="text-[11px] leading-snug text-amber-700">{outdated}</p>}
               {blocked && <p className="text-[11px] leading-snug text-amber-700">{blocked}</p>}
               {!scanning && (
                 <button type="button" disabled={!!blocked} onClick={() => void follow()}

@@ -55,7 +55,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core import results_store
+from scview.core import result_facts, results_store
 from scview.core.composition import MIN_CELLS_PER_SAMPLE, MIN_SAMPLES, _labels, _order
 from scview.core.confounding import check, for_comparison, technology_warnings
 
@@ -887,11 +887,13 @@ def remember(adaptor, result: MiloResult) -> str | None:
     how = run_settings(result)
     result_id = uuid.uuid4().hex
     ref, test = result.conditions
+    label = f"Milo neighbourhoods: {test} vs {ref} ({how})"
     future = results_store.keep(
         adaptor, "milo", result, result_id=result_id,
-        key=f"{result.condition_key}:{test} vs {ref}|{result.sample_key}|{how}",
-        label=f"Milo neighbourhoods: {test} vs {ref} ({how})")
-    return result_id if future is not None else None
+        key=f"{result.condition_key}:{test} vs {ref}|{result.sample_key}|{how}", label=label)
+    stored = result_id if future is not None else None
+    result_facts.remember_last(adaptor, "milo", result, stored, label)
+    return stored
 
 
 def run_settings(result: MiloResult) -> str:
@@ -929,21 +931,20 @@ def nhood_cells(result: MiloResult, nhoods: list[int]) -> np.ndarray:
     return np.unique(sub.indices).astype(np.int64)
 
 
-def grounding_lines(adaptor) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last Milo run's summary and its labels with the
-    most shifting neighbourhoods."""
-    r = last_result(adaptor)
-    if r is None:
-        return [], None
+TAG = "result:milo"  # the co-pilot's tag
+
+
+def _describe(r: MiloResult) -> result_facts.Described:
+    """One run for the co-pilot: its summary and its labels with the most shifting
+    neighbourhoods."""
     d = r.to_dict()
     ref, test = r.conditions
     reps = ", ".join(f"{k} {n}" for k, n in r.n_samples.items())
-    detail = (f"{test} vs {ref}, samples from '{r.sample_key}' ({reps}; {r.design}), "
+    detail = (f"{test} vs {ref} ({run_settings(r)}), samples from '{r.sample_key}' ({reps}; {r.design}), "
               f"{d['n_nhoods']} neighbourhoods (mean {d['mean_nhood_size']:.0f} cells): "
               f"{d['n_significant']} at spatial FDR < {r.alpha} ({d['n_up']} more abundant in "
               f"{test}, {d['n_down']} less)")
-    lines = ["\n## Milo neighbourhood differential abundance (last run; samples as replicates)",
-             f"- {detail} [result:milo]."]
+    lines = []
     rows = [x for x in d["labels"] if x["n_up"] + x["n_down"] > 0]
     rows.sort(key=lambda x: -(x["n_up"] + x["n_down"]))
     for x in rows[:6]:
@@ -951,4 +952,19 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
                      f"neighbourhoods (median log2FC {x['median_logfc']:+.2f})")
     for w in r.warnings[:2]:
         lines.append(f"- Caution: {w}")
-    return lines, detail
+    return result_facts.Described(
+        detail=detail, lines=lines,
+        terms=tuple(str(x) for x in (*r.conditions, r.condition_key, r.label_key, r.representation,
+                                     r.n_neighbors and f"k={r.n_neighbors}", *(r.covariates or [])) if x),
+        columns=(r.condition_key, r.sample_key, r.label_key),
+        n_cells=r.membership.shape[0] if r.membership is not None else None)
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: every stored Milo run (core/result_facts.py: an index line each,
+    the numbers of the newest and those the question names, stale ones listed only)."""
+    obs = adaptor.adata.obs if hasattr(adaptor, "adata") else None
+    return result_facts.block("Milo neighbourhood differential abundance (samples as replicates)",
+                              result_facts.collect(adaptor, "milo", TAG, _describe, obs), query, view_context,
+                              fill=False)

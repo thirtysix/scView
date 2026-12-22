@@ -183,7 +183,7 @@ async def test_copilot_line_names_the_last_run():
     assert pseudobulk.grounding_lines(dm.adaptor) == ([], [])
     await differential_expression_compare("x", _req(pb_method="voom"), dm)
     lines, cites = pseudobulk.grounding_lines(dm.adaptor)
-    (ref, detail, _ev), = cites
+    (ref, detail, _ev, _stale), = cites
     assert "limma-voom" in detail and "5 vs 5" in detail
     assert ref.startswith(pseudobulk.TAG) and ref in lines[1]
     assert any("voomByGroup suggested" in ln for ln in lines)

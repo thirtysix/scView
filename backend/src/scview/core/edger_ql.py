@@ -33,8 +33,8 @@ limma 4.0.1 (its robust prior takes each outlier chance from the robust fit): th
 the arguments and results of their internal calls, observed by instrumenting the call site.
 A licence audit in December 2026 found that earlier versions of the unequal-df prior
 (``fit_f_dist_unequal_df``, ``fit_f_dist_robust_unequal_df``), ``tmm_factors`` and the lowess
-kernel followed limma/edgeR/R source; those were written again in v1.06 by people who had not
-seen that source or the earlier versions, from the papers, the help pages and black-box runs
+kernel followed limma/edgeR/R source; those were written again in v1.06 by LLM agents barred from
+that source and from the earlier versions, from the papers, the help pages and black-box runs
 only. Each rule found by black-box runs is marked "black-box" below. Agreement with R and the parts that differ: see
 ``tests/test_edger_ql.py`` and the module's report (median |d log10 p| ~2e-5 on Kang pseudobulk).
 """
@@ -404,7 +404,7 @@ def _fit_one_group(y: np.ndarray, off: np.ndarray, phi, tol: float = 1e-11, maxi
 
 
 def glm_fit(counts: np.ndarray, X: np.ndarray, offset: np.ndarray, phi, groups: np.ndarray | None = None,
-            maxit: int = 100) -> tuple[np.ndarray, np.ndarray]:
+            maxit: int = 200) -> tuple[np.ndarray, np.ndarray]:
     """NB GLM fits for every gene (columns of ``counts``, samples x genes): (coefficients p x genes,
     fitted means samples x genes). ``offset`` is samples or samples x genes; ``phi`` scalar or per gene."""
     y = np.asarray(counts, dtype=np.float64)
@@ -430,16 +430,32 @@ def glm_fit(counts: np.ndarray, X: np.ndarray, offset: np.ndarray, phi, groups: 
     return _glm_irls(y, X, off, phi, maxit)
 
 
+_LM_START = 1e-6  # first damping, as a share of the largest diagonal of X'WX (edgeR's mglmLevenberg, black-box)
+# Retries allowed in one iteration before a gene keeps its last fit: our own guard, so that the loop ends (at the
+# optimum, rounding can make the recomputed deviance read higher however small the step). 52 doublings lift the
+# damping from its floor (machine epsilon x the largest diagonal) to that diagonal, where the step is about
+# score / diagonal; 53 more take such a step below the rounding of a coefficient; 23 are spare, for a score up to
+# ~1e7 times the diagonal. After that a retry can change nothing.
+_LM_RETRIES = 128
+
+
 def _glm_irls(y, X, off, phi, maxit, tol: float = 1e-6):
-    """Fisher scoring vectorised over genes (general designs), from the null model of equal
-    expression, halving a step that raises the deviance, stopping once the deviance falls by less
-    than ``tol`` (absolute). That rule, as edgeR's mglmLevenberg (tol 1e-6), decides how far a
-    coefficient that diverges (a level with all-zero counts) has travelled when the fit stops."""
+    """Levenberg-Marquardt damped Fisher scoring vectorised over genes (general designs; McCarthy et al 2012),
+    along the path edgeR 5.0.0's mglmLevenberg takes. The path matters: where a coefficient diverges (a
+    condition or donor with all-zero counts) the fitted means left there, ~1e-7, depend only on where the
+    iterations stop, and the Cox-Reid term of the common dispersion takes their log. Black-box rules:
+
+    * start: an intercept alone, the mean of y / N with weights N / (1 + phi N), N = exp(off);
+    * step: (X'WX + lambda I)^-1 score, lambda = 1e-6 max diag(X'WX) of the first iteration;
+    * a step that raises the deviance is retried with lambda doubled; a step taken at the first try divides
+      lambda by 10 for the next iteration, one that needed retries leaves lambda as it is;
+    * stop after the step whose score . step is below ``tol``."""
     n, G = y.shape
     p = X.shape[1]
     beta = np.zeros((p, G))
     tot = y.sum(axis=0)
-    beta[0] = np.log(np.maximum(tot, 1e-300) / np.exp(off).sum(axis=0))
+    w0 = 1.0 / (1.0 + phi[None, :] * np.exp(off))
+    beta[0] = np.log(np.maximum((w0 * y).sum(axis=0), 1e-300) / (w0 * np.exp(off)).sum(axis=0))
     if not np.allclose(X[:, 0], 1.0):  # no intercept column: least squares on the null fit
         beta = np.linalg.lstsq(X, np.broadcast_to(beta[0], (n, G)), rcond=None)[0]
     mu = np.exp(X @ beta + off)
@@ -447,35 +463,43 @@ def _glm_irls(y, X, off, phi, maxit, tol: float = 1e-6):
     active = tot > 0
     mu[:, ~active] = 0.0
     idx = np.arange(p)
-    for _ in range(maxit):
+    lam = np.zeros(G)
+    for it in range(maxit):
         if not active.any():
             break
         a = np.flatnonzero(active)
         ma, ya, oa, pa = mu[:, a], y[:, a], off[:, a], phi[a]
-        W = ma / (1.0 + pa[None, :] * ma)
-        z = (X @ beta[:, a]) + (ya - ma) / np.maximum(ma, 1e-300)
-        XtWX = np.einsum("ni,ng,nj->gij", X, W, X)
-        XtWz = np.einsum("ni,ng,ng->gi", X, W, z)
-        XtWX[:, idx, idx] *= 1.0 + 1e-10
-        XtWX[:, idx, idx] += 1e-300
-        step = np.linalg.solve(XtWX, XtWz[..., None])[..., 0].T - beta[:, a]
+        den = 1.0 + pa[None, :] * ma
+        score = X.T @ ((ya - ma) / den)
+        XtWX = np.einsum("ni,ng,nj->gij", X, ma / den, X)
+        top = XtWX[:, idx, idx].max(axis=1)
+        if it == 0:
+            lam[a] = _LM_START * top
+        # below rounding error the damping changes nothing but keeps the matrix invertible
+        la = np.maximum(lam[a], np.finfo(float).eps * top)
         b_old, d_old = beta[:, a], dev[a]
-        lam = np.ones(len(a))
-        for _h in range(30):
-            cand = b_old + lam[None, :] * step
-            mu_c = np.exp(np.clip(X @ cand + oa, -700.0, 700.0))
-            d_c = unit_deviance(ya, mu_c, pa[None, :]).sum(axis=0)
-            bad = d_c > d_old
-            if not bad.any():
+        cand, mu_c, d_c, step = b_old.copy(), ma.copy(), d_old.copy(), np.zeros_like(b_old)
+        retried = np.zeros(len(a), dtype=bool)
+        todo = np.arange(len(a))
+        for _ in range(1 + _LM_RETRIES):
+            if not todo.size:
                 break
-            lam = np.where(bad, lam * 0.5, lam)
-        keep = d_c <= d_old
-        cand = np.where(keep[None, :], cand, b_old)
-        d_c = np.where(keep, d_c, d_old)
-        beta[:, a] = cand
-        mu[:, a] = np.exp(np.clip(X @ cand + oa, -700.0, 700.0))
-        dev[a] = d_c
-        active[a[(d_old - d_c) < tol]] = False
+            A = XtWX[todo]
+            A[:, idx, idx] += la[todo][:, None]
+            st = np.linalg.solve(A, score[:, todo].T[..., None])[..., 0].T
+            bt = b_old[:, todo] + st
+            mt = np.exp(np.clip(X @ bt + oa[:, todo], -700.0, 700.0))
+            dt = unit_deviance(ya[:, todo], mt, pa[None, todo]).sum(axis=0)
+            ok = dt <= d_old[todo]
+            good = todo[ok]
+            cand[:, good], mu_c[:, good], d_c[good], step[:, good] = bt[:, ok], mt[:, ok], dt[ok], st[:, ok]
+            todo = todo[~ok]
+            la[todo] *= 2.0
+            retried[todo] = True
+        # a gene still in todo has step 0, which ends it below
+        beta[:, a], mu[:, a], dev[a] = cand, mu_c, d_c
+        lam[a] = np.where(retried, la, la / 10.0)
+        active[a[(score * step).sum(axis=0) < tol]] = False
     return beta, mu
 
 
@@ -493,20 +517,6 @@ def leverage(mu: np.ndarray, X: np.ndarray, phi, groups: np.ndarray | None = Non
     A = np.einsum("ni,ng,nj->gij", X, W, X)
     Ai = np.linalg.pinv(A)
     return np.clip(W * np.einsum("ni,gij,nj->ng", X, Ai, X), 0.0, 1.0)
-
-
-def _rank_window(v: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    """v's elements whose rank (ties averaged, as R's rank) lies in [lo, hi]. Ranks rise with the
-    value, so this is a value window, found on the sorted values."""
-    sv = np.sort(v)
-    starts = np.flatnonzero(np.r_[True, sv[1:] != sv[:-1]])
-    ends = np.r_[starts[1:], len(sv)]
-    rk = 0.5 * (starts + ends - 1) + 1.0  # rank of each distinct value
-    ok = (rk >= lo) & (rk <= hi)
-    if not ok.any():
-        return np.zeros(len(v), dtype=bool)
-    vals = sv[starts]
-    return (v >= vals[ok][0]) & (v <= vals[ok][-1])
 
 
 def tmm_factors(counts: np.ndarray, lib: np.ndarray) -> np.ndarray:

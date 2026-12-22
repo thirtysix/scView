@@ -626,9 +626,10 @@ async def test_grounding_walks_back_to_the_newest_valid_tested_run(dataset_manag
     results_store.flush()
     lines, cites = comp.grounding_lines(a, a.adata.obs)
     text = "\n".join(lines)
-    (ref, detail, _ev), = cites
+    (ref, detail, _ev, stale), (_, _, _, gone_stale) = cites
     assert "of 5 groups" in detail and "(run: 'group' by 'cond')" in detail
-    assert "1 stored run is not used: its columns or groups changed since" in text
+    assert (stale, gone_stale) == (False, True)
+    assert "STALE, its columns or groups changed after this result; numbers not given" in text
     # reloaded (nothing in memory): the stored runs are walked the same way
     comp._last.clear()
     assert comp.grounding_lines(a, a.adata.obs)[1][0][:2] == (ref, detail)

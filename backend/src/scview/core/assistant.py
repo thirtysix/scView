@@ -80,6 +80,9 @@ class ChatSource(BaseModel):
     detail: str
     # The context lines behind this fact, for the claims check. Server-side only.
     evidence: str = Field("", exclude=True)
+    # Computed before the data changed (core/result_facts.py): the claims check never supports
+    # a number by it. Server-side only.
+    stale: bool = Field(False, exclude=True)
 
 
 class ChatMessage(BaseModel):
@@ -640,11 +643,12 @@ def _add_vdj(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
 
 def _add_mixscape(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
     """A CRISPR screen (core/crispr.py, core/mixscape.py): the guide assignment and
-    the last Mixscape run's KO fraction per target."""
+    the last Mixscape run's KO fraction per target, then any stale run, listed only."""
     from scview.core import mixscape
 
     try:
         m_lines, m_detail = mixscape.grounding_lines(adaptor)
+        old = mixscape.stale_lines(adaptor)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: Mixscape fact failed: %s", exc)
         return
@@ -652,19 +656,20 @@ def _add_mixscape(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
         lines.extend(m_lines)
         sources.append(ChatSource(kind="result", ref=mixscape.TAG, detail=m_detail or "",
                                   evidence="\n".join(m_lines[1:])))
+    _add_results(lines, sources, old)
 
 
 def _add_results(lines: list[str], sources: list[ChatSource], got) -> None:
     """A kind's stored results (core/result_facts.py block): its lines, and a source per result."""
     r_lines, cites = got
     lines.extend(r_lines)
-    for ref, detail, evidence in cites:
-        sources.append(ChatSource(kind="result", ref=ref, detail=detail, evidence=evidence))
+    for ref, detail, evidence, stale in cites:
+        sources.append(ChatSource(kind="result", ref=ref, detail=detail, evidence=evidence, stale=stale))
 
 
 def _add_cytokines(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
                    view_context: dict | None = None) -> None:
-    """Every current cytokine-response run (core/cytokine_activity.py): top cytokines per group."""
+    """Every cytokine-response run (core/cytokine_activity.py): top cytokines per group."""
     from scview.core import cytokine_activity
 
     try:
@@ -692,7 +697,7 @@ def _add_activity(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
 
 def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
                     view_context: dict | None = None) -> None:
-    """Every current pseudobulk DE run (core/pseudobulk.py): cells, model, hits, group variances."""
+    """Every pseudobulk DE run (core/pseudobulk.py): cells, model, hits, group variances."""
     from scview.core import pseudobulk
 
     try:
@@ -703,19 +708,17 @@ def _add_pseudobulk(adaptor, lines: list[str], sources: list[ChatSource], query:
     _add_results(lines, sources, got)
 
 
-def _add_de_audit(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
-    """The last DE audit (core/de_audit.py): donor shuffles and pseudobulk vs cell level."""
+def _add_de_audit(adaptor, lines: list[str], sources: list[ChatSource], query: str = "",
+                  view_context: dict | None = None) -> None:
+    """Every DE audit (core/de_audit.py): donor shuffles and pseudobulk vs cell level."""
     from scview.core import de_audit
 
     try:
-        au_lines, au_detail = de_audit.grounding_lines(adaptor)
+        got = de_audit.grounding_lines(adaptor, query, view_context)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("assistant: DE audit fact failed: %s", exc)
         return
-    if au_lines:
-        lines.extend(au_lines)
-        sources.append(ChatSource(kind="result", ref=de_audit.TAG, detail=au_detail or "",
-                                  evidence="\n".join(au_lines[1:])))
+    _add_results(lines, sources, got)
 
 
 def _add_dsb(adaptor, lines: list[str], sources: list[ChatSource]) -> None:
@@ -1034,13 +1037,9 @@ def build_grounding_context(
             _add_results(lines, sources, composition.grounding_lines(adaptor, adata.obs, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: composition grounding failed: %s", exc)
-        # Cell-cell communication: the last ligand-receptor run (Communication tab).
+        # Cell-cell communication: every ligand-receptor run (Communication tab).
         try:
-            ccc_lines, ccc_detail = ccc.grounding_lines(adaptor, adata.obs)
-            lines.extend(ccc_lines)
-            if ccc_detail:
-                sources.append(ChatSource(kind="result", ref="result:communication",
-                                          detail=ccc_detail, evidence="\n".join(ccc_lines[1:])))
+            _add_results(lines, sources, ccc.grounding_lines(adaptor, adata.obs, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: communication grounding failed: %s", exc)
         try:
@@ -1052,19 +1051,11 @@ def build_grounding_context(
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: communication comparison grounding failed: %s", exc)
         try:
-            milo_lines, milo_detail = milo.grounding_lines(adaptor)
-            lines.extend(milo_lines)
-            if milo_detail:
-                sources.append(ChatSource(kind="result", ref="result:milo", detail=milo_detail,
-                                          evidence="\n".join(milo_lines[1:])))
+            _add_results(lines, sources, milo.grounding_lines(adaptor, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: milo grounding failed: %s", exc)
         try:
-            mde_lines, mde_detail = milode.grounding_lines(adaptor)
-            lines.extend(mde_lines)
-            if mde_detail:
-                sources.append(ChatSource(kind="result", ref="result:milode", detail=mde_detail,
-                                          evidence="\n".join(mde_lines[1:])))
+            _add_results(lines, sources, milode.grounding_lines(adaptor, query, view_context))
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("assistant: milode grounding failed: %s", exc)
         # The last merge check: which neighbouring clusters held-out counts can't tell apart.
@@ -1082,7 +1073,7 @@ def build_grounding_context(
         _add_cytokines(adaptor, lines, sources, query, view_context)
         _add_activity(adaptor, lines, sources)
         _add_pseudobulk(adaptor, lines, sources, query, view_context)
-        _add_de_audit(adaptor, lines, sources)
+        _add_de_audit(adaptor, lines, sources, query, view_context)
         _add_dsb(adaptor, lines, sources)
 
     # 4a-bis. Cell-type annotations: cluster -> cell type. Compact and high-value for
@@ -1763,12 +1754,14 @@ def _format_view_context(vc: dict | None) -> str:
 
 def _add_screen_facts(adaptor, view_context: dict | None, blocks: list[str],
                       sources: list[ChatSource]) -> None:
-    """The numbers of the result on screen (core/screen_facts.py): "explain this result"."""
-    lines, detail = screen_facts.fact_lines(adaptor, view_context)
+    """The numbers of the result on screen (core/screen_facts.py): "explain this result"; only
+    its title and the reason when the data changed since."""
+    stale = screen_facts.stale_reason(adaptor, view_context)
+    lines, detail = screen_facts.fact_lines(adaptor, view_context, stale)
     if lines:
         blocks.append("\n".join(lines))
         sources.append(ChatSource(kind="result", ref=screen_facts.TAG, detail=detail,
-                                  evidence="\n".join(lines[1:])))
+                                  evidence="\n".join(lines[1:]), stale=bool(stale)))
 
 
 def _add_label_term(adaptor, view_context: dict | None, blocks: list[str], sources: list[ChatSource]) -> None:
