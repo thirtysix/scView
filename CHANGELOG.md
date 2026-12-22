@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-22
+
 ### Changed
 - Milo with paired donors, and edgeR quasi-likelihood in any donor-blocked or covariate design, estimates the same
   negative binomial dispersion as edgeR 5.0.0 when many neighbourhoods or genes have no counts in one condition.
