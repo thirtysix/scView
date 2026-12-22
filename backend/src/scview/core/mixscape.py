@@ -817,14 +817,11 @@ _last_lock = threading.Lock()
 
 
 def remember(adaptor, result: MixscapeResult) -> None:
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
+    result_id = uuid.uuid4().hex
+    if not results_store.hold(_last, _last_lock, adaptor, result, result_id):
+        return  # a test double
     # ``writes`` names the run's own class columns: a later run that changed them (or a new
     # guide assignment, through ``labels``) makes this one stale (results_store.LABEL_STEPS).
-    result_id = uuid.uuid4().hex
     label = f"Mixscape: {result.n_targets} targets vs {result.control}"
     future = results_store.keep(adaptor, "mixscape", result, result_id=result_id,
                                 key=f"{result.labels}|{result.control}", label=label,

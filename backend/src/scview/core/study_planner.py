@@ -47,6 +47,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+import uuid
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -1729,12 +1730,14 @@ _last_lock = threading.Lock()
 def remember(adaptor, payload: dict) -> None:
     """Keep the last payload of its kind for the co-pilot, as long as the loaded
     dataset is kept."""
+    result_id = uuid.uuid4().hex
+    results_store.note_copy(adaptor, payload, result_id)  # before it can be read
     try:
         with _last_lock:
             _last.setdefault(adaptor, {})[payload["kind"]] = payload
     except TypeError:  # not weak-referenceable (a test double)
         return
-    results_store.keep(adaptor, KIND, payload, key=payload["kind"],
+    results_store.keep(adaptor, KIND, payload, key=payload["kind"], result_id=result_id,
                        label=f"Study planner ({payload['kind']}): '{payload.get('group_key')}'")
 
 

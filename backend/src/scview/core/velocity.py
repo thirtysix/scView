@@ -1287,11 +1287,7 @@ def remember(adaptor, run: dict[str, Any], result_id: str, keep_fingerprint: boo
     """Keep the run in the results store. ``keep_fingerprint``: the run was only re-checked, so its
     entry keeps the data it was computed on (a re-check must not make a stale run look fresh)."""
     k = Kept(result_id, public_run(run) or {}, results_store.cells_hash(adaptor.adata))
-    try:
-        with _lock:
-            _last[adaptor] = k
-    except TypeError:  # a test double
-        pass
+    results_store.hold(_last, _lock, adaptor, k, result_id)
     d = run.get("direction") or {}
     params = {"method": run.get("method"),
               **{key: val for key, val in (run.get("params") or {}).items() if key != "exclude_genes"},

@@ -288,6 +288,28 @@ async def test_chromvar_runs_in_a_child_keeps_by_barcode_and_reads_back(client, 
     assert {"motif_id", "motif", "variability", "p", "padj"} <= set(table.columns) and len(table) >= 1
 
 
+async def test_a_deleted_chromvar_run_leaves_the_tab_for_good(client, dataset_manager, annotated, inputs):
+    did, *_ = _register_multiome(dataset_manager)
+    await _scan(client, did)
+    url = f"{API}/datasets/{did}/atac/motifs"
+    await client.post(f"{url}/chromvar", json={})
+    results_store.flush()
+    rid = (await client.get(f"{url}/chromvar")).json()["run_id"]
+    assert (await client.delete(f"{API}/datasets/{did}/results/{rid}")).status_code == 200
+    for restarted in (False, True):
+        if restarted:
+            results_store._deleted.clear()
+        assert (await client.get(url)).json()["chromvar"] is None
+        assert (await client.get(f"{url}/chromvar")).json() is None
+        for path, params in (("groups", {"column": "group"}), ("motif", {"motif_id": "MA0001.1"}), ("csv", {})):
+            assert (await client.get(f"{url}/chromvar/{path}", params=params)).status_code == 404
+    folder = cv._folder(dataset_manager.data_dir, did)
+    assert (folder / cv.BY_MOTIF).is_file() and (folder / cv.SUMMARY).is_file()  # nothing more is removed
+    await client.post(f"{url}/chromvar", json={})
+    results_store.flush()
+    assert (await client.get(url)).json()["chromvar"]["run_id"] != rid
+
+
 async def test_chromvar_stale_after_the_cells_change(client, dataset_manager, annotated, inputs):
     did, _p, _t, a = _register_multiome(dataset_manager)
     await _scan(client, did)

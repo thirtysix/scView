@@ -880,13 +880,10 @@ def remember(adaptor, result: MiloResult) -> str | None:
     long as the loaded dataset is, and store it; returns the stored result's id. The key names
     the comparison (both conditions) and the settings, so a run of another pair of conditions
     does not supersede this one (QA-7: UC vs HC marked CD vs HC superseded)."""
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return None
-    how = run_settings(result)
     result_id = uuid.uuid4().hex
+    if not results_store.hold(_last, _last_lock, adaptor, result, result_id):
+        return None  # a test double
+    how = run_settings(result)
     ref, test = result.conditions
     label = f"Milo neighbourhoods: {test} vs {ref} ({how})"
     future = results_store.keep(

@@ -83,9 +83,15 @@ _handed: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
 _KEEP_HANDED = 2000
 _deleted: set[str] = set()
 # A module's in-memory copy of a result does not name its stored id, so ``keep`` and
-# ``latest`` note it: adaptor -> {id(value): stored id}, the last ``_KEEP_NOTED`` (``is_deleted_copy``).
+# ``latest`` note it: adaptor -> {id(value): stored id} (``is_deleted_copy``). A module notes a
+# value BEFORE it caches it (``hold``): an address is reused once its value is gone, so the note
+# there may be an older, deleted one's. No cap: a note pushed out would let a deleted copy be
+# served, and there is one small note per address, dropped with the adaptor.
 _copies: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_KEEP_NOTED = 500
+# Kinds whose run is also a file outside this folder, which a delete leaves there: the deleted
+# ids are kept in the index (``deleted``: kind -> ids) until the next run, so that the file is
+# not read as a run again after a restart.
+_FILE_KINDS = ("atac_chromvar",)
 
 
 def configure(data_dir: str | Path) -> None:
@@ -669,11 +675,22 @@ def _restatus(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return entries
 
 
-def _write_index(dataset_id: str, entries: list[dict[str, Any]]) -> None:
+def _read_deleted(dataset_id: str) -> dict[str, list[str]]:
+    """The deleted ids the index keeps (``_FILE_KINDS``), by kind; callers hold ``_lock``."""
+    try:
+        return dict(json.loads((_dir(dataset_id) / INDEX).read_text()).get("deleted") or {})
+    except (ValueError, OSError):
+        return {}
+
+
+def _write_index(dataset_id: str, entries: list[dict[str, Any]], deleted: dict[str, list[str]] | None = None) -> None:
+    """``deleted``: the deleted ids to keep (default: those the index holds)."""
+    deleted = _read_deleted(dataset_id) if deleted is None else deleted
     d = _dir(dataset_id)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / f".{INDEX}.{uuid.uuid4().hex}"
-    tmp.write_text(json.dumps({"format": FORMAT, "results": entries}, indent=1, default=str))
+    tmp.write_text(json.dumps({"format": FORMAT, "results": entries, **({"deleted": deleted} if deleted else {})},
+                              indent=1, default=str))
     tmp.replace(d / INDEX)
 
 
@@ -741,7 +758,9 @@ def _save(dataset_id: str, entry: dict[str, Any], value: Any) -> None:
             shutil.rmtree(rdir, ignore_errors=True)
             tmp.replace(rdir)
             entries = [e for e in _read_index(dataset_id) if e["id"] != entry["id"]]
-            _write_index(dataset_id, _retain(dataset_id, entries + [entry]))
+            deleted = _read_deleted(dataset_id)
+            deleted.pop(entry["kind"], None)  # the new run took the old file's place
+            _write_index(dataset_id, _retain(dataset_id, entries + [entry]), deleted)
             _deleted.discard(entry["id"])
     except Exception:
         logger.exception("could not store %s result %s for %s", entry.get("kind"), entry.get("id"), dataset_id)
@@ -840,25 +859,37 @@ def unlisted(dataset_id: str, result_id: str, adaptor: Any = None) -> dict[str, 
     return out[0]
 
 
-def was_deleted(result_id: str | None) -> bool:
+def was_deleted(result_id: str | None, dataset_id: str | None = None) -> bool:
     """Whether the user deleted this result (in this process): a copy still in memory is not
-    to be offered."""
-    return result_id in _deleted
+    to be offered. With ``dataset_id``, also before a restart, for the ``_FILE_KINDS``."""
+    if result_id in _deleted:
+        return True
+    if not _safe(dataset_id):
+        return False
+    with _lock:
+        return any(result_id in ids for ids in _read_deleted(dataset_id).values())
 
 
 def note_copy(adaptor: Any, value: Any, result_id: str) -> None:
-    """Note which stored result ``value`` is, for ``copy_id`` (one read with ``load``)."""
+    """Note which stored result ``value`` is, for ``copy_id``: before a module caches it."""
     if adaptor is None:
         return
     try:
         with _lock:
-            noted = _copies.setdefault(adaptor, OrderedDict())
-            noted[id(value)] = result_id
-            noted.move_to_end(id(value))
-            while len(noted) > _KEEP_NOTED:
-                noted.popitem(last=False)
+            _copies.setdefault(adaptor, {})[id(value)] = result_id
     except TypeError:  # not weak-referenceable (a test double)
         pass
+
+
+def hold(cache: Any, lock: Any, adaptor: Any, value: Any, result_id: str) -> bool:
+    """``cache[adaptor] = value``, noted under its stored id first; False for a test double."""
+    note_copy(adaptor, value, result_id)
+    try:
+        with lock:
+            cache[adaptor] = value
+        return True
+    except TypeError:  # not weak-referenceable
+        return False
 
 
 def copy_id(adaptor: Any, value: Any) -> str | None:
@@ -866,11 +897,7 @@ def copy_id(adaptor: Any, value: Any) -> str | None:
     got from ``latest`` for this adaptor), or None."""
     try:
         with _lock:
-            noted = _copies.get(adaptor)
-            if noted is None or id(value) not in noted:
-                return None
-            noted.move_to_end(id(value))
-            return noted[id(value)]
+            return _copies.get(adaptor, {}).get(id(value))
     except TypeError:  # not weak-referenceable (a test double)
         return None
 
@@ -973,8 +1000,12 @@ def delete(dataset_id: str, result_id: str) -> bool:
             left = [e for e in current if e["id"] != result_id]
             if len(left) == len(current):
                 return False
+            deleted = _read_deleted(dataset_id)
+            for e in current:
+                if e["id"] == result_id and e["kind"] in _FILE_KINDS:
+                    deleted[e["kind"]] = [*deleted.get(e["kind"], []), result_id]
             shutil.rmtree(_dir(dataset_id) / result_id, ignore_errors=True)
-            _write_index(dataset_id, _retain(dataset_id, left))
+            _write_index(dataset_id, _retain(dataset_id, left), deleted)
             _deleted.add(result_id)
             _handed.pop(result_id, None)
             return True

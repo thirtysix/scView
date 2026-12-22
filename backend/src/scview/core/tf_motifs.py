@@ -1114,11 +1114,7 @@ def _cache():
 def remember(adaptor, result: dict) -> None:
     from scview.core import result_facts, results_store
 
-    try:
-        with _last_lock:
-            _cache()[adaptor] = result
-    except TypeError:  # a test double
-        pass
+    results_store.hold(_cache(), _last_lock, adaptor, result, result["result_id"])
     label = f"Upstream TF candidates (promoter motifs): '{result['column']}'"
     future = results_store.keep(adaptor, KIND, result, key=result["column"], result_id=result["result_id"],
                                 label=label)

@@ -798,12 +798,9 @@ _last_lock = threading.Lock()
 
 
 def remember(adaptor, result: MiloDEResult) -> None:
-    try:
-        with _last_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
     result_id = uuid.uuid4().hex
+    if not results_store.hold(_last, _last_lock, adaptor, result, result_id):
+        return  # a test double
     label = f"Neighbourhood DE: {' vs '.join(reversed(result.conditions))}"
     future = results_store.keep(adaptor, "milode", result, result_id=result_id,
                                 key=f"{result.condition_key}|{result.sample_key}", label=label)
