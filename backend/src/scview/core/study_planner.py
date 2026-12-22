@@ -1741,7 +1741,10 @@ def remember(adaptor, payload: dict) -> None:
 def last_plans(adaptor) -> dict:
     try:
         with _last_lock:
-            plans = dict(_last.get(adaptor, {}))
+            held = _last.get(adaptor, {})
+            for kind in [k for k, p in held.items() if results_store.is_deleted_copy(adaptor, p)]:
+                del held[kind]
+            plans = dict(held)
     except TypeError:
         return {}
     for kind in ("composition", "de"):

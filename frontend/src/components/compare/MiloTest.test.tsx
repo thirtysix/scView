@@ -67,7 +67,7 @@ describe("MiloTest", () => {
     planMilo.mockReset().mockResolvedValue(PLAN);
     runMilo.mockReset().mockImplementation(async (_id, _body, h) => {
       h?.onProgress?.({ step: "test", message: "Fitting" });
-      return { ...MILO, warnings: PLAN.warnings };
+      return { ...MILO, result_id: "run1", warnings: PLAN.warnings };
     });
     miloCells.mockReset().mockResolvedValue({ cells: [3, 4, 5], n_cells: 3 });
     downloadCsv.mockReset();
@@ -137,14 +137,14 @@ describe("MiloTest", () => {
     expect(screen.getByRole("cell", { name: "CD14 Mono" })).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByTestId("plot")[0]!);
-    await waitFor(() => expect(miloCells).toHaveBeenCalledWith("kang", [1]));
+    await waitFor(() => expect(miloCells).toHaveBeenCalledWith("kang", [1], "run1"));
     expect((await screen.findByTestId("milo-picked")).textContent).toContain("Selected 3 cells (neighbourhood 1, CD14 Mono)");
     expect(useSelectionStore.getState().selectedCellIndices).toEqual(new Set([3, 4, 5]));
     fireEvent.click(screen.getByRole("button", { name: "Show on the scatter" }));
     expect(useViewStore.getState().activePanel).toBe("unified");
 
     fireEvent.click(screen.getByRole("button", { name: /Select up/ }));
-    await waitFor(() => expect(miloCells).toHaveBeenLastCalledWith("kang", [0]));
+    await waitFor(() => expect(miloCells).toHaveBeenLastCalledWith("kang", [0], "run1"));
 
     fireEvent.click(screen.getByRole("button", { name: /CSV/ }));
     const [name, headers] = downloadCsv.mock.calls[0]!;

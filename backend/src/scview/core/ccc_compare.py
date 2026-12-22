@@ -467,6 +467,8 @@ def keep(result: CompareResult) -> None:
 
 
 def recall(dataset_id: str, result_id: str) -> CompareResult | None:
+    if results_store.was_deleted(result_id):
+        return None
     with _lock:
         r = _results.get(result_id)
     if r is None:

@@ -13,7 +13,10 @@ const exp = vi.hoisted(() => ({ downloadUrl: vi.fn() }));
 vi.mock("@/api/export", () => exp);
 
 import { ResultsList, columnOf } from "./ResultsList";
+import { useCommunicationStore } from "@/stores/communicationStore";
 import { useObsRevisionStore } from "@/stores/obsRevisionStore";
+import { fakeCompare } from "@/test/communicationCompareFixture";
+import { fakeResult } from "@/test/communicationFixture";
 
 const row = (over: Record<string, unknown>) => ({
   kind: "markers", key: "leiden", status: "superseded", version: "0.40.0", bytes: 2048, stale: false,
@@ -97,6 +100,28 @@ describe("ResultsList", () => {
     await waitFor(() => expect(api.deleteResult).toHaveBeenCalledWith("ds", "d1"));
     fireEvent.click(screen.getByRole("button", { name: /Download CD14 Mono/ }));
     expect(exp.downloadUrl).toHaveBeenCalledWith(expect.stringContaining("/datasets/ds/results/d1/table.tsv.gz"));
+  });
+
+  it("clears a deleted ligand-receptor result from the Communication tab, and only that one", async () => {
+    api.deleteResult.mockResolvedValue({ deleted: "r1" });
+    const ccc = [row({ id: "r1", kind: "ccc", label: "L-R run" }), row({ id: "c1", kind: "ccc_compare", label: "L-R change" })];
+    api.listResults.mockResolvedValue({ ...LIST, results: ccc });
+    const store = useCommunicationStore.getState();
+    store.setResult("ds", fakeResult());
+    store.setCompareResult("ds", fakeCompare());
+    render(<ResultsList datasetId="ds" />);
+    await screen.findAllByTestId("stored-result");
+    const remove = async (name: RegExp) => {
+      const button = screen.getByRole("button", { name });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    };
+    await remove(/^Delete L-R run/);
+    await waitFor(() => expect(useCommunicationStore.getState().result).toBeNull());
+    expect(useCommunicationStore.getState().compareResult).not.toBeNull();
+    await remove(/^Delete L-R change/);
+    await waitFor(() => expect(useCommunicationStore.getState().compareResult).toBeNull());
   });
 
   it("names the column of an enrichment result", () => {

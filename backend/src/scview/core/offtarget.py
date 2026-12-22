@@ -668,6 +668,7 @@ def _restore(adaptor) -> dict:
         got = results_store.load(dataset_id, e["id"])
         if got is not None:
             r = got[1]
+            results_store.note_copy(adaptor, r, e["id"])
             per[(r["group_col"], r["group"])] = r
     per = dict(reversed(per.items()))  # oldest first, as remember keeps them
     if per:
@@ -680,9 +681,18 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
     """One line per group checked against HPA in this session."""
     try:
         with _last_lock:
-            per = dict(_last.get(adaptor) or {})
+            held = _last.get(adaptor) or {}
+            gone = [k for k, r in held.items() if results_store.is_deleted_copy(adaptor, r)]
+            for k in gone:
+                del held[k]
     except TypeError:
         return [], None
+    for k in gone:  # deleted: the group's run before it, as after a reload
+        r = results_store.latest(adaptor, KIND, f"{k[0]}|{k[1]}")
+        if r is not None:
+            with _last_lock:
+                held.setdefault(k, r)
+    per = dict(held)
     if not per:
         per = dict(_restore(adaptor))
     rows = [r for (col, _), r in per.items() if col in obs.columns and r["summary"]["n_genes"]]

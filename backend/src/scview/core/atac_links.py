@@ -663,6 +663,8 @@ def remember(adaptor, dataset_id: str, res: LinksResult) -> None:
 
 
 def recall(dataset_id: str, result_id: str) -> LinksResult | None:
+    if results_store.was_deleted(result_id):
+        return None
     hit = _LAST.get(result_id)
     if hit is not None:
         return hit
