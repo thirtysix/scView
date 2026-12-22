@@ -39,6 +39,7 @@ class Job:
     stage: str = ""  # which part a runner is in (for its cancel)
     # The reply size job_status gives its result: the starting tool's (a larger limit asks for more).
     max_chars: int = compact.MAX_CHARS
+    brief: bool = False  # a read asked often (``quick_or_job`` with ``join``): kept only once its id was given
     edit: bool = False  # a save (``quick_or_job``): later edits of the dataset wait for it
     status: str = "running"  # running | complete | stopped | error | cancelled
     started: float = field(default_factory=time.monotonic)
@@ -121,8 +122,9 @@ async def _drive(job: Job) -> None:
 def start(job: Job) -> Job:
     _jobs[job.id] = job
     job.task = asyncio.get_running_loop().create_task(_drive(job))
-    finished = [k for k, j in _jobs.items() if j.status != "running"]
-    for k in finished[: max(0, len(_jobs) - KEEP)]:
+    kept = [k for k, j in _jobs.items() if not j.brief]
+    finished = [k for k in kept if _jobs[k].status != "running"]
+    for k in finished[: max(0, len(kept) - KEEP)]:
         _jobs.pop(k, None)
     return job
 
@@ -171,7 +173,7 @@ def _reply_dict(reply: Any) -> dict[str, Any]:
 async def quick_or_job(kind: str, dataset_id: str | None, reply: Callable[[], Awaitable[Any]],
                        max_chars: int = compact.MAX_CHARS, body: dict[str, Any] | None = None,
                        edit: bool = False, saves: bool | None = None, exclusive: bool | None = None,
-                       join: bool = False) -> str:
+                       join: bool | None = None) -> str:
     """Run ``reply()`` (the route calls and what the tool makes of them: a dict, or the tool's
     JSON text) as a job, in its own task: a client that goes away mid-call (a timeout, a closed
     tunnel) stops neither the work nor its answer. Ended within QUICK_SECONDS: the reply as the
@@ -183,16 +185,17 @@ async def quick_or_job(kind: str, dataset_id: str | None, reply: Callable[[], Aw
     any call of the kind is refused while one runs on the dataset (work that replaces the same
     result). An edit (``edit`` True: a save) waits for the edits started before it on the dataset,
     so they land in the order they were asked, as one call after another did. ``saves`` (default:
-    ``edit``): the work saves its result to the dataset, said in the job's note. ``join``: for a
-    read asked often (get_dataset): the same call while it runs waits for that answer instead of
-    being refused, and a call answered in time leaves no job behind (KEEP of them would push
-    out the results of real runs)."""
+    ``edit``): the work saves its result to the dataset, said in the job's note. ``join``
+    (given at all: a read asked often, get_dataset): never refused, and a call answered in time
+    leaves no job behind (KEEP of them would push out the results of real runs). True: the same
+    call already running gives its answer; only while that one has read nothing an edit could
+    have changed since (the dataset is still being opened)."""
     from mcp.server.mcpserver.exceptions import ToolError
 
     exclusive = (not edit) if exclusive is None else exclusive
     job = next((j for j in running(kind) if j.dataset_id == dataset_id and j.body == (body or {})), None) \
         if join else None
-    if dataset_id is not None and not join:
+    if dataset_id is not None and join is None:
         for j in running(kind):
             if j.dataset_id == dataset_id and (exclusive or j.body == (body or {})):
                 same = "" if exclusive else " with these arguments"
@@ -215,15 +218,17 @@ async def quick_or_job(kind: str, dataset_id: str | None, reply: Callable[[], Aw
 
     if job is None:
         job = new(kind, dataset_id, "", body or {}, progress_line=lambda _e, _d: None, finish=finish, runner=run,
-                  cancel_route=_runs_to_its_end, max_chars=max_chars, edit=edit)
+                  cancel_route=_runs_to_its_end, max_chars=max_chars, edit=edit,
+                  brief=join is not None)
     await wait(job, QUICK_SECONDS)
-    if join and job.status != "running":
+    if job.brief and job.status != "running":
         _jobs.pop(job.id, None)
     if job.status == "complete":
         text = job.events.get("text")
         return text if isinstance(text, str) else compact.dumps(job.result, max_chars)
     if job.status != "running":
         raise ToolError(job.error or f"The {kind} call ended without an answer.")
+    job.brief = False  # its id is given out: kept as any job
     return compact.dumps({**job.summary(), "note": (
         f"Still working after {QUICK_SECONDS:.0f} s (a large dataset): it goes on"
         + (" and saves its result" if (edit if saves is None else saves) else "")
