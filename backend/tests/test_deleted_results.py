@@ -26,7 +26,6 @@ from scview.core import (
     de_results,
     deconvolution,
     gwas_catalog,
-    merge_check,
     milo,
     mixscape,
     offtarget,
@@ -163,9 +162,6 @@ def _spatial(i: int, cells: str):
 LAST = {  # kind: (keep run i, the number of the run served now)
     "gwas": (gwas_catalog.KIND, lambda a, i, c: gwas_catalog.remember(a, _group_result(i)),
              lambda a: (gwas_catalog.last(a) or {}).get("n")),
-    "merge_check": ("merge_check", lambda a, i, c: merge_check.remember(a, _group_result(i)),
-                    lambda a: (results_store.remembered(merge_check._last, merge_check._last_lock, a,
-                                                        "merge_check") or {}).get("n")),
     "spot_check": (spot_deconvolution.CHECK_KIND,
                    lambda a, i, c: spot_deconvolution.remember_check(
                        a, {"id": uuid.uuid4().hex, "n": i, "reference": {"name": "r"}}),
@@ -304,6 +300,7 @@ def test_a_deleted_offtarget_group_goes_and_the_others_stay(tmp_path):
     def text():
         return "\n".join(offtarget.grounding_lines(adaptor, adata.obs)[0])
 
+    results_store.flush()
     assert "/33 " in text() and "/22 " in text()
     t0_new, _t1, t0_old = _ids(offtarget.KIND)
     results_store.delete("k", t0_new)
