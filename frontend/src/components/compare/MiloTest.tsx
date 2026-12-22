@@ -200,17 +200,18 @@ export function MiloTest({ datasetId, info, defaultCondition, defaultGroup, defa
 
   const rows = useMemo(() => (result ? nhoodRows(result) : []), [result]);
 
+  const resultId = result?.result_id;
   const select = useCallback(
     (ids: number[], what: string) => {
       if (!ids.length) return;
-      miloCells(datasetId, ids)
+      miloCells(datasetId, ids, resultId)
         .then(({ cells }) => {
           setSelection(new Set(cells));
           setPicked(`Selected ${cells.length.toLocaleString()} cells (${what}).`);
         })
         .catch((e) => setPicked(errorMessage(e)));
     },
-    [datasetId, setSelection],
+    [datasetId, resultId, setSelection],
   );
   const pickNhood = useCallback(
     (id: number) => {
