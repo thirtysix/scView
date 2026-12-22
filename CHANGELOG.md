@@ -6,12 +6,39 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+- Milo with paired donors, and edgeR quasi-likelihood in any donor-blocked or covariate design, estimates the same
+  negative binomial dispersion as edgeR 5.0.0 when many neighbourhoods or genes have no counts in one condition.
+  **Milo p values can get smaller than in 1.6.0**, by how much depends on how many neighbourhoods hold one condition
+  only; the calls barely change. On Kang PBMC, on four graphs built in scView, the median p fell by 0 to 0.5 orders of
+  magnitude and at most 3 more neighbourhoods passed spatial FDR 0.1 (686 -> 689); on two test graphs with more
+  one-condition neighbourhoods it fell by 2.7 and 5.7 orders (861 -> 866 and 852 -> 853). Where almost every
+  neighbourhood holds one condition (95% in our simulations), the share of null neighbourhoods with p < 0.05 rose from
+  3.1-6.9% to 4.7-8.2%; up to 70% it did not change. Pseudobulk edgeR calls on Kang are unchanged.
+- Motifs in peaks follow motifmatchr 1.36.1, which corrected the sign of its background correction. On PBMC 10k about
+  5% of hits change and the top motif of each lineage stays the same. Peaks scanned before 1.7 need one new scan (about 2
+  minutes for 144,000 peaks); earlier motif enrichment and chromVAR results are marked stale, and their replay
+  scripts still reproduce them.
+- Co-pilot: every stored ligand-receptor, Milo, neighbourhood DE and DE audit run can be asked about and cited, not
+  only the newest.
+- MCP `get_dataset` answers faster on large datasets that have true/false columns with a single value (355,000 cells,
+  six such columns: 5 s to 0.7 s once open).
+
+### Fixed
+- Co-pilot: a DE, composition, cytokine, ligand-receptor, Milo, neighbourhood DE, DE audit or Mixscape result
+  computed before the data changed is listed as stale, with "must be re-run", instead of being
+  reported as missing, and the claims check no longer confirms numbers against it.
+- Co-pilot: a stale DE result on screen, or of the selected cells, is named as stale without its numbers, and a
+  deleted result is no longer offered from memory.
+- MCP `get_dataset` no longer fails when a single-value true/false column has a "/" in its name.
+- The 1.6.0 notes and a docstring said the licence rewrite was done by people; it was done by LLM agents.
+
 ## [1.6.0] - 2026-12-21
 
 ### Changed
 - Licence: a December 2026 audit found that some statistical code in scView followed the source of GPL-licensed R
   packages (limma, edgeR, SoupX, cluster, DropletUtils, mclust, R's stats), which an MIT project cannot carry.
-  That code was written again by people who had not seen the R source or scView's earlier versions, from the
+  That code was written again by LLM agents barred from the R source and scView's earlier versions, from the
   published methods, the packages' help pages and black-box runs of R: the empirical Bayes variance prior and
   moderated t/F tests (composition, voom, Milo, miloDE), the edgeR QL prior for unequal residual df, TMM
   normalisation, voom weights, R's lowess, the SoupX contamination estimate and subtraction, the dsb mixture fit,

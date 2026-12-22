@@ -298,7 +298,7 @@ def run(store_path: Path, rows: np.ndarray, table: atac_motifs.PeakMotifTable, o
         "n_peaks_no_counts": int(((total <= 0) & table.known & standard).sum()),
         "n_peaks_left_out": int((~table.known & standard).sum()), "n_peaks_nonstandard": int((~standard).sum()), "standard_only": True,
         "seed": seed, "iterations": iterations, "w": w, "bs": bs, "genome": table.genome, "table": table.key,
-        "motif_ids": table.motif_ids.tolist(), "motif_names": table.motif_names.tolist(),
+        "scan_format": table.meta.get("scan_format"), "motif_ids": table.motif_ids.tolist(), "motif_names": table.motif_names.tolist(),
         "variability": [None if not np.isfinite(x) else round(float(x), 5) for x in sd],
         "p": [None if not np.isfinite(x) else float(x) for x in p],
         "padj": [None if not np.isfinite(x) else float(x) for x in padj],
@@ -433,6 +433,13 @@ def read_summary(data_dir: str | Path, dataset_id: str) -> dict[str, Any] | None
         return None
 
 
+def stale_reason(summary: dict[str, Any], fingerprint: str | None) -> str | None:
+    """Why a saved run is out of date (other cells now, or an outdated motif scan), or None."""
+    if fingerprint is not None and summary.get("cells_fingerprint") not in (None, fingerprint):
+        return "the dataset's cells changed after this run: run chromVAR again"
+    return atac_motifs.scan_stale_reason(summary)
+
+
 def _alignment(data_dir: str | Path, dataset_id: str, obs_names: Iterable) -> np.ndarray:
     """The run's position of each of the dataset's cells; ``ChromVarError`` when one is not in the run."""
     with ModalityStore(_folder(data_dir, dataset_id) / f"{STORE}.h5") as store:
@@ -550,8 +557,8 @@ def keep(adaptor, summary: dict[str, Any]) -> None:
     from scview.core import results_store
 
     n = len(summary["motif_ids"])
-    params = {k: summary.get(k) for k in ("seed", "iterations", "w", "bs", "genome", "table", "n_cells", "n_peaks_used", "n_peaks_nonstandard",
-                                          "n_peaks_left_out")}
+    params = {k: summary.get(k) for k in ("seed", "iterations", "w", "bs", "genome", "table", "scan_format", "n_cells", "n_peaks_used",
+                                          "n_peaks_nonstandard", "n_peaks_left_out")}
     results_store.keep(adaptor, RESULT_KIND, {"motifs": ranking(summary, n), "method": summary.get("method"), **params},
                        result_id=str(summary["run_id"]), key="chromvar", params=params,
                        label=f"chromVAR motif variability ({summary['n_cells']:,} cells, {n:,} motifs)")
@@ -561,7 +568,7 @@ def record(adata, summary: dict[str, Any], resources: dict | None = None) -> Non
     from scview.core import provenance
 
     provenance.record_step(adata, step=STEP, tool="scview.atac_chromvar (chromVAR computeDeviations)",
-                           params={k: summary.get(k) for k in ("seed", "iterations", "w", "bs", "genome", "table", "run_id",
+                           params={k: summary.get(k) for k in ("seed", "iterations", "w", "bs", "genome", "table", "scan_format", "run_id",
                                                                "n_cells", "n_peaks_used", "standard_only",
                                                                "n_peaks_nonstandard")}, resources=resources)
 
@@ -569,7 +576,7 @@ def record(adata, summary: dict[str, Any], resources: dict | None = None) -> Non
 def grounding_lines(data_dir: str | Path, dataset_id: str, fingerprint: str | None) -> tuple[list[str], str]:
     """The saved run on these cells as facts: the most variable motifs (nothing when stale)."""
     summary = read_summary(data_dir, dataset_id)
-    if summary is None or (fingerprint is not None and summary.get("cells_fingerprint") not in (None, fingerprint)):
+    if summary is None or stale_reason(summary, fingerprint) is not None:
         return [], ""
     top = ranking(summary, 8)
     detail = f"chromVAR on {summary['n_cells']:,} cells, {summary['n_peaks_used']:,} peaks, {summary['iterations']} background sets"

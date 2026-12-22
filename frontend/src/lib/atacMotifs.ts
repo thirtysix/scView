@@ -31,6 +31,12 @@ export function scanBlockedText(state: MotifState): string | null {
   return null;
 }
 
+/** Peaks scanned before scView 1.7 need one new scan: say why the earlier one is gone. */
+export function scanOutdatedText(state: MotifState): string | null {
+  if (!state.scan?.outdated) return null;
+  return "These peaks were scanned before scView 1.7, which corrected for the peaks' base frequencies with the wrong sign (as motifmatchr did before 1.36.1). Scan them again, then run the motif test and chromVAR again.";
+}
+
 export function scanEstimateText(state: MotifState): string | null {
   const s = state.scan;
   if (!s) return null;

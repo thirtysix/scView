@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ChromVarGroups, MotifEnrichment, MotifState } from "@/api/atacMotifs";
 
 const api = vi.hoisted(() => ({
@@ -180,6 +180,17 @@ describe("AtacMotifsCard", () => {
     expect(await screen.findByText(/read as stale/)).toBeTruthy();
     expect(screen.getByText(/Choose Group by/)).toBeTruthy();
     expect(api.getChromVarGroups).not.toHaveBeenCalled();
+  });
+
+  it("says why peaks scanned before scView 1.7 are scanned again, and why their chromVAR run is stale", async () => {
+    api.getMotifState.mockResolvedValue({ ...BASE, scan: { ...BASE.scan!, outdated: true } });
+    renderCard();
+    expect((await screen.findByTestId("atac-motif-scan")).textContent).toContain("scanned before scView 1.7");
+    expect(screen.getByRole("button", { name: "Scan peaks" })).toBeTruthy();
+    cleanup();
+    api.getMotifState.mockResolvedValue({ ...SCANNED, chromvar: { ...CHROMVAR, stale: true, stale_reason: "the motif hits came from a scan before scView 1.7" } });
+    renderCard("");
+    expect(await screen.findByText(/stale: the motif hits came from a scan before scView 1.7/)).toBeTruthy();
   });
 
   it("explains itself on a genome it has no sequence for", async () => {

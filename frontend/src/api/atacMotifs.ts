@@ -5,6 +5,8 @@ import { streamEvents } from "./clustering";
 
 /** The scan's numbers (backend core/atac_motifs.py build). */
 export interface MotifScanMeta {
+  /** 2 since scView 1.7: the background correction's sign (absent on an earlier scan, which is not used) */
+  scan_format?: number;
   genome: string;
   n_peaks: number;
   n_motifs: number;
@@ -50,6 +52,7 @@ export interface ChromVarState {
   created_at?: string;
   method?: string;
   stale: boolean;
+  stale_reason?: string | null;
   ranking: MotifRankRow[];
   caveats: string;
   citation: string;
@@ -62,6 +65,8 @@ export interface MotifState {
   key?: string;
   scan?: {
     ready: boolean;
+    /** Scanned by an earlier scView whose hits are no longer used: scan again */
+    outdated?: boolean;
     running: boolean;
     progress: { stage?: string; message?: string; done?: number; total?: number } | null;
     n_peaks: number;

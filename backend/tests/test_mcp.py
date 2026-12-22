@@ -229,6 +229,30 @@ async def test_get_dataset_names_every_column(client, dataset_manager):
     assert "describe_column" in d["column_values_left_out"]
 
 
+async def test_get_dataset_reads_no_whole_column(client, dataset_manager, monkeypatch):
+    """The value present in a one-valued bool column came from the whole column as JSON: 0.7 s
+    each, the event loop blocked, on 355k cells (six such columns: 5 s). Its counts name it."""
+    did = _register(dataset_manager, "onevalued")
+    a = _adata().copy()
+    a.obs["is_control"] = False
+    a.obs["kept"] = np.arange(a.n_obs) % 2 == 0
+    a.obs["passed/qc"] = True  # a "/" matched no /metadata/{column} route: the whole tool failed
+    a.write_h5ad(Path(dataset_manager.data_dir) / "uploads" / did / "data.h5ad")
+    calls, get = [], tools.api.get
+
+    async def recorded(path, **query):
+        calls.append((path, query))
+        return await get(path, **query)
+
+    monkeypatch.setattr(tools.api, "get", recorded)
+    values = (await _call("get_dataset", {"dataset_id": did}))["column_values"]
+    assert values["is_primary_data"] == ["True"] and values["is_control"] == ["False"]
+    assert values["kept"] == ["False", "True"] and values["passed/qc"] == ["True"]
+    asked = [(p, q) for p, q in calls if "/metadata" in p]
+    assert {p for p, _ in asked} == {f"/datasets/{did}/metadata/summary"}
+    assert sorted(q["groupby"] for _, q in asked) == ["is_control", "is_primary_data", "passed/qc"]
+
+
 def test_steps_done_writes_repeats_once():
     assert tools._runs(["qc_metrics", "label_cells", "label_cells", "label_cells", "pca", "label_cells"]) == [
         "qc_metrics", "label_cells x3", "pca", "label_cells"]

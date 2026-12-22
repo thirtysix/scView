@@ -1317,24 +1317,22 @@ def _terms(r: CompositionResult) -> tuple[str, ...]:
         getattr(r, "trend", None) == "linear+quadratic" and "bend") if x)
 
 
-def copilot_facts(adaptor, obs: pd.DataFrame) -> tuple[list, int]:
-    """Every stored run that still fits the data, newest first, as co-pilot facts
-    (core/result_facts.py), and how many stored runs no longer fit. An older run of the
-    same comparison is left out unless it was tested and the newer was not; the newest
-    tested run is the preferred one (given in full first), as ``_pick`` chooses."""
-    from scview.core.result_facts import Fact, tag
+def copilot_facts(adaptor, obs: pd.DataFrame) -> list:
+    """Every stored run, newest first, as co-pilot facts (core/result_facts.py); those
+    computed before the data changed, or whose columns or groups are gone, last and
+    without their numbers. An older run of the same comparison is left out unless it was
+    tested and the newer was not; the newest tested run is the preferred one (given in full
+    first), as ``_pick`` chooses."""
+    from scview.core.result_facts import Fact, read_entries, stale_fact, tag
 
     facts: list[Fact] = []
+    old: list[Fact] = []
     seen: set[str] = set()
-    n_unfit = 0
     tested_seen = False
     compared: dict[str, bool] = {}  # comparison key -> a kept run of it was tested
 
     def add(r: CompositionResult, rid: str | None, when: float | None) -> None:
-        nonlocal n_unfit, tested_seen
-        if not _fits(r, obs):
-            n_unfit += 1
-            return
+        nonlocal tested_seen
         key = f"{r.comparison()}|{r.sample_key}"  # remember()'s store key
         if compared.get(key) or (key in compared and not r.tested):
             return  # an older run of the same comparison (kept: a tested one behind an untested)
@@ -1351,39 +1349,48 @@ def copilot_facts(adaptor, obs: pd.DataFrame) -> tuple[list, int]:
             mem = _last.get(adaptor)
             mem_id, mem_when = _last_id.get(adaptor, (None, None))
     except TypeError:  # not weak-referenceable (a test double)
-        return [], 0
-    if mem is not None:
+        return []
+    did = results_store.dataset_id_of(adaptor)
+    entries, offer = read_entries(adaptor, "composition", mem_id)
+    if not offer:
+        mem = None  # its result was deleted
+    stale = {e["id"] for e in entries if e.get("stale")}
+    if mem is not None and mem_id not in stale and _fits(mem, obs):
         add(mem, mem_id, mem_when)
         if mem_id:
             seen.add(mem_id)
-    did = results_store.dataset_id_of(adaptor)
-    if did:
-        for e in results_store.entries(did, "composition", adaptor=adaptor):
-            if e["id"] in seen or e.get("stale"):
+    n_read = 0
+    for e in entries:
+        if e["id"] in seen:
+            continue
+        reason = None
+        if e["id"] not in stale:
+            if n_read >= _MAX_RUNS * 2:
                 continue
-            if len(facts) + n_unfit >= _MAX_RUNS * 2:
-                break
             got = results_store.load(did, e["id"])
-            if got is not None and isinstance(got[1], CompositionResult):
-                seen.add(e["id"])
+            n_read += 1
+            if got is None or not isinstance(got[1], CompositionResult):
+                continue
+            if _fits(got[1], obs):
                 add(got[1], e["id"], e.get("created_at"))
-    return facts, n_unfit
+                continue
+            reason = "its columns or groups changed after this result"
+        if e.get("status") != "superseded" and not e["rerun"]:
+            old.append(stale_fact("result:composition", e, reason))
+    return facts + old
 
 
 def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
-                    ) -> tuple[list[str], list[tuple[str, str, str]]]:
-    """For the co-pilot: every stored test that still fits (core/result_facts.py: an
-    index line each, the numbers of the newest tested one and those the question
-    names), as context lines and a ``(ref, detail, evidence)`` per test, plus the
-    caution on cell-level tests wherever conditions exist."""
+                    ) -> tuple[list[str], list[tuple[str, str, str, bool]]]:
+    """For the co-pilot: every stored test (core/result_facts.py: an index line each, the
+    numbers of the newest tested one and those the question names, stale ones listed only),
+    as context lines and a ``(ref, detail, evidence, stale)`` per test, plus the caution on
+    cell-level tests wherever conditions exist."""
     from scview.core.result_facts import block
 
-    facts, n_unfit = copilot_facts(adaptor, obs)
-    if not facts:
-        return ([f"\n## Composition between conditions\n{_CAUTION}"]
-                if condition_columns(obs) else []), []
-    notes = ([f"- {n_unfit} stored run{'s are' if n_unfit > 1 else ' is'} not used: "
-              f"{'their' if n_unfit > 1 else 'its'} columns or groups changed since."] if n_unfit else [])
+    facts = copilot_facts(adaptor, obs)
     lines, cites = block("Composition tests (samples as replicates, propeller-style)", facts,
-                         query, view_context, notes + [_CAUTION])
+                         query, view_context, [_CAUTION])
+    if all(f.stale for f in facts) and condition_columns(obs):  # no block with the caution
+        lines += [f"\n## Composition between conditions\n{_CAUTION}"]
     return lines, cites

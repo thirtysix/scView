@@ -537,10 +537,10 @@ def _terms(r: dict) -> tuple[str, ...]:
 
 
 def copilot_facts(adaptor) -> list:
-    """Every current cytokine-response run, newest first, as co-pilot facts
-    (core/result_facts.py), each by its result id: the last one (in memory) first, then
-    the stored ones."""
-    from scview.core.result_facts import Fact, tag
+    """Every cytokine-response run, newest first, as co-pilot facts (core/result_facts.py),
+    each by its result id: the last one (in memory) first, then the stored ones; the stale
+    ones last, without their numbers."""
+    from scview.core.result_facts import Fact, read_entries, stale_fact, tag
 
     try:
         with _results_lock:
@@ -549,13 +549,21 @@ def copilot_facts(adaptor) -> list:
             mem_id = (entry.get("ids") or {}).get(mem_key)
     except TypeError:
         return []
+    did = results_store.dataset_id_of(adaptor)
+    entries, offer = read_entries(adaptor, KIND, mem_id if mem else None)
+    if not offer:
+        mem = None  # its result was deleted
+    stale = {e["id"] for e in entries if e.get("stale")}
+    if mem_id in stale:
+        mem = None  # still in memory, but the data changed since
+    old = [stale_fact(TAG, e) for e in entries if e["id"] in stale and e.get("status") != "superseded"
+           and not e["rerun"]]
     runs: list[tuple[dict, str | None, float | None]] = []
     if mem:  # the last run, stored or still being written (a reused one keeps the first's id)
         runs.append((mem, mem_id, None))
-    did = results_store.dataset_id_of(adaptor)
     if did:
-        for e in results_store.entries(did, KIND, adaptor=adaptor):
-            if e.get("stale") or e.get("status") == "superseded" or len(runs) >= MAX_RUNS:
+        for e in entries:
+            if e["id"] in stale or e.get("status") == "superseded" or len(runs) >= MAX_RUNS:
                 continue
             if mem and (e["id"] == mem_id or (mem_id is None and e.get("key") == repr(mem_key))):
                 runs[0], mem_id = (mem, e["id"], e.get("created_at")), e["id"]
@@ -570,14 +578,14 @@ def copilot_facts(adaptor) -> list:
         detail, lines = _fact(r)
         out.append(Fact(ref=ref, title=f"cytokine response, {describe(r)}", detail=detail,
                         lines=lines, terms=_terms(r), when=when, result_id=rid))
-    return out
+    return out + old
 
 
 def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
-                    ) -> tuple[list[str], list[tuple[str, str, str]]]:
-    """For the co-pilot: every current cytokine-response run (core/result_facts.py: an
-    index line each, the top cytokines per group of the newest and those the question
-    names)."""
+                    ) -> tuple[list[str], list[tuple[str, str, str, bool]]]:
+    """For the co-pilot: every cytokine-response run (core/result_facts.py: an index line
+    each, the top cytokines per group of the newest and those the question names, stale
+    ones listed only)."""
     from scview.core.result_facts import block
 
     return block("Cytokine response (CytoSig; signalling response, not cytokine production)",

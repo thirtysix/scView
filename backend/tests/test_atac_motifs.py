@@ -15,8 +15,8 @@ from scview.core import atac_motifs as am
 from scview.core import genome_seq, tf_motifs
 from tests import genome_fixture
 
-# Real matrices from the pinned JASPAR file, and motifmatchr 1.34.0's get_thresholds for them at the
-# base frequencies of the PBMC 10k peaks (rtracklayer on hg38.2bit, 143,836 peaks).
+# A real matrix from the pinned JASPAR file, and the base frequencies of the PBMC 10k peaks (hg38.2bit,
+# 143,836 peaks), where the hits equal motifmatchr 1.36.1's.
 PBMC_BG = np.array([0.26035128752866094, 0.23947415101431174, 0.23979829318562115, 0.26037626827140614])
 ARNT = np.array([[4, 19, 0, 0, 0, 0], [16, 0, 20, 0, 0, 0], [0, 1, 0, 20, 0, 20], [0, 0, 0, 0, 20, 0]], dtype=float)  # MA0004.1
 
@@ -32,13 +32,42 @@ def _motif_like(rng, length, strength=3.0):
     return counts
 
 
-def test_pwm_is_motifmatchr_conversion_with_its_sign():
+def test_pwm_is_the_log_odds_against_the_peaks_own_background():
     w = am.pwm(ARNT, PBMC_BG)
     p = (ARNT + 0.8 * 0.25) / (ARNT.sum(axis=0) + 0.8)
-    expected = np.log2(p / 0.25) - (np.log2(0.25) - np.log2(PBMC_BG))[:, None]
-    assert np.allclose(w, expected)
-    # the sign: a base with a higher background frequency scores HIGHER than at an even background
-    assert (am.pwm(ARNT, PBMC_BG) - am.pwm(ARNT, np.full(4, 0.25)))[0, 0] > 0
+    assert np.allclose(w, np.log2(p / PBMC_BG[:, None]))
+    # the sign (motifmatchr >= 1.36.1): a base more common in the background scores LOWER than at an even one
+    even = np.full(4, 0.25)
+    assert (am.pwm(ARNT, PBMC_BG) - am.pwm(ARNT, even))[0, 0] < 0
+    # scans before scView 1.7 had the opposite sign; at an even background the two agree
+    assert np.allclose(am.pwm_format_1(ARNT, PBMC_BG), np.log2(p * PBMC_BG[:, None] / 0.0625))
+    assert np.array_equal(am.pwm_format_1(ARNT, even), am.pwm(ARNT, even))
+
+
+# motifmatchr 1.36.1, run as a black box (R 4.6.1): matchMotifs(PFMatrixList, DNAStringSet, bg = SKEWED, out = "scores")
+# at its defaults, one word per sequence. Its score, or None for no hit.
+SKEWED = np.array([0.35, 0.15, 0.15, 0.35])
+SKEWED_PFM = np.array([[14, 2, 17, 1, 0, 12, 3, 9], [1, 15, 1, 2, 18, 3, 2, 4], [2, 2, 1, 16, 1, 2, 13, 1], [3, 1, 1, 1, 1, 3, 2, 6]], dtype=float)
+MOTIFMATCHR_SCORES = {
+    "ACAGCAGA": 12.572915, "ACAGCAGT": 12.003549, "ACAGCGGA": 11.324001, "ACAGCCGT": 11.295204, "ACAGCAGG": 10.856708,
+    "ACAGCGGT": 10.754636, "ACAGCTGC": 10.733325, "ACAGCTGA": None, "GCAGCAGT": None, "TCAGCAGC": None, "ACAGCAAA": None,
+}
+
+
+def test_scores_and_hits_on_a_skewed_background_are_motifmatchrs():
+    words = [np.array(["ACGT".index(c) for c in w], dtype=np.uint8) for w in MOTIFMATCHR_SCORES]
+    joined, starts = am.join_regions(np.concatenate(words), np.arange(len(words) + 1) * 8)
+    w = am.pwm(SKEWED_PFM, SKEWED)
+    for word, score in zip(words, MOTIFMATCHR_SCORES.values()):
+        if score is not None:
+            assert w[word, np.arange(8)].sum() == pytest.approx(score, abs=1e-6)
+    expected = [s is not None for s in MOTIFMATCHR_SCORES.values()]
+    strands, _ = am.prepare_all([SKEWED_PFM], SKEWED)
+    assert am.scan_block(joined, starts, strands, 1)[:, 0].tolist() == expected
+    assert am.scan_plain(joined, starts, [SKEWED_PFM], SKEWED)[:, 0].tolist() == expected
+    # the earlier sign, with its own threshold, hit other words
+    before, _ = am.prepare_all([SKEWED_PFM], SKEWED, matrix=am.pwm_format_1)
+    assert am.scan_block(joined, starts, before, 1)[:, 0].tolist() != expected
 
 
 def test_threshold_of_a_short_motif_sits_just_under_its_best_word():
@@ -46,7 +75,9 @@ def test_threshold_of_a_short_motif_sits_just_under_its_best_word():
     w = am.pwm(ARNT, PBMC_BG)
     t = am.motif_threshold(w, PBMC_BG)
     best = w.max(axis=0).sum()
-    assert best > t > best - 1
+    # the smallest gap between a column's best and second best base: the first column's C (16 of 20) over A (4)
+    assert t == pytest.approx(best - (w[1, 0] - w[0, 0]) / 2)
+    assert (w.max(axis=0) - np.sort(w, axis=0)[-2]).min() == pytest.approx(w[1, 0] - w[0, 0])
     assert am._best_word_only(w, PBMC_BG)
 
 
@@ -159,6 +190,7 @@ def test_build_leaves_out_peaks_on_unnamed_contigs_and_round_trips(monkeypatch, 
     events: list[dict] = []
     table = am.build(chrom, start, end, motifs, genome, "GRCh38", "k", progress=events.append, block_bases=500)
     assert table.known.tolist() == [True, True, True, False, False]
+    assert table.meta["scan_format"] == am.FORMAT
     assert table.meta["n_left_out"] == 2 and table.meta["n_unknown_bases"] == 200
     assert not table.hits(np.array([3, 4])).any()
     assert {e["stage"] for e in events} >= {"read", "scan"}
@@ -187,6 +219,8 @@ def test_cache_key_follows_the_peak_set():
     assert a == am.peak_digest(["chr1", "chr2"], np.array([1, 2]), np.array([3, 4]))
     assert a != am.peak_digest(["chr1", "chr2"], np.array([1, 2]), np.array([3, 5]))
     assert am.cache_key("GRCh38", a) != am.cache_key("mm10", a)
+    # a scan with the background sign of scView before 1.7 has another name, so it is never read as a new one
+    assert am.FORMAT == 2 and am.cache_key("GRCh38", a) != am.cache_key("GRCh38", a, 1)
     assert am.table_path("/d", "mm10", "x") == Path("/d/atac_motifs/mm10/hits_x.npz")
 
 

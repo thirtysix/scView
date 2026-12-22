@@ -415,10 +415,10 @@ async def test_run_streams_off_the_loop_and_reaches_the_copilot(
 
     adaptor = await dataset_manager.get_or_load_dataset("ds")
     context, sources = build_grounding_context(adaptor, {"groups"})
-    assert "Milo neighbourhood differential abundance (last run" in context
-    assert "B vs A, samples from 'donor' (A 4, B 4; paired)" in context
+    assert "Milo neighbourhood differential abundance (samples as replicates)" in context
+    assert "B vs A (k=" in context and "samples from 'donor' (A 4, B 4; paired)" in context
     assert "- t0: " in context
-    assert any(s.ref == "result:milo" for s in sources)
+    assert any(s.ref.startswith("result:milo:") for s in sources)
 
 
 async def test_run_rejects_a_bad_request_before_streaming(client, dataset_manager):
@@ -516,10 +516,10 @@ def test_grounding_drops_a_result_whose_columns_went():
     ad_ = Adaptor()
     ad_.adata = a
     milo.remember(ad_, _run(a))
-    lines, detail = milo.grounding_lines(ad_)
-    assert detail and "neighbourhoods" in detail
+    _lines, cites = milo.grounding_lines(ad_)
+    assert len(cites) == 1 and "neighbourhoods" in cites[0][1]
     del a.obs["type"]
-    assert milo.grounding_lines(ad_) == ([], None)
+    assert milo.grounding_lines(ad_) == ([], [])
 
 
 # --- v0.81.0: k / n_pcs, a result per comparison ------------------------------------

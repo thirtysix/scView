@@ -60,6 +60,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
@@ -71,7 +72,7 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy import stats
 
-from scview.core import milo, results_store, voom
+from scview.core import milo, result_facts, results_store, voom
 from scview.core.composition import CompositionError
 
 logger = logging.getLogger(__name__)
@@ -802,9 +803,11 @@ def remember(adaptor, result: MiloDEResult) -> None:
             _last[adaptor] = result
     except TypeError:  # not weak-referenceable (a test double)
         return
-    results_store.keep(adaptor, "milode", result,
-                       key=f"{result.condition_key}|{result.sample_key}",
-                       label=f"Neighbourhood DE: {' vs '.join(reversed(result.conditions))}")
+    result_id = uuid.uuid4().hex
+    label = f"Neighbourhood DE: {' vs '.join(reversed(result.conditions))}"
+    future = results_store.keep(adaptor, "milode", result, result_id=result_id,
+                                key=f"{result.condition_key}|{result.sample_key}", label=label)
+    result_facts.remember_last(adaptor, "milode", result, result_id if future is not None else None, label)
 
 
 def last_result(adaptor) -> MiloDEResult | None:
@@ -824,11 +827,11 @@ def nhood_cells(result: MiloDEResult, nhoods: list[int]) -> np.ndarray:
     return milo.nhood_cells(result, nhoods)  # type: ignore[arg-type]
 
 
-def grounding_lines(adaptor) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last run's summary and its most widespread genes."""
-    r = last_result(adaptor)
-    if r is None:
-        return [], None
+TAG = "result:milode"  # the co-pilot's tag
+
+
+def _describe(r: MiloDEResult) -> result_facts.Described:
+    """One run for the co-pilot: its summary and its most widespread genes."""
     ref, test = r.conditions
     genes = r.gene_table()
     n_t = int(r.tested.sum())
@@ -838,8 +841,7 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
               f"{n_t} of {len(r.index)} neighbourhoods tested (second-order, k = {r.k}), "
               f"{len(r.genes)} genes: {n_de_genes} DE in at least one neighbourhood "
               f"(spatial FDR < {r.alpha})")
-    lines = ["\n## Neighbourhood DE (miloDE-style, last run; samples as replicates)",
-             f"- {detail} [result:milode]."]
+    lines = []
     for g in [x for x in genes if x["n_de"]][:8]:
         lines.append(f"- {g['gene']}: DE in {g['n_de']} of {g['n_tested']} neighbourhoods "
                      f"({g['share']:.0%}; {g['n_up']} up, {g['n_down']} down; median log2FC "
@@ -854,4 +856,20 @@ def grounding_lines(adaptor) -> tuple[list[str], str | None]:
                          + ", ".join(top))
     for w in r.warnings[:2]:
         lines.append(f"- Caution: {w}")
-    return lines, detail
+    return result_facts.Described(
+        detail=detail, lines=lines,
+        terms=tuple(str(x) for x in (*r.conditions, r.condition_key, r.label_key) if x),
+        columns=(r.condition_key, r.sample_key, r.label_key),
+        n_cells=r.membership.shape[0] if r.membership is not None else None)
+
+
+def grounding_lines(adaptor, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: every stored run (core/result_facts.py: an index line each, the
+    numbers of the newest and those the question names, stale ones listed only). The store
+    key leaves out the two conditions compared, so an earlier run of another pair is marked
+    superseded there; its label tells it apart (``by_label``)."""
+    obs = adaptor.adata.obs if hasattr(adaptor, "adata") else None
+    facts = result_facts.collect(adaptor, "milode", TAG, _describe, obs, by_label=True)
+    return result_facts.block("Neighbourhood DE (miloDE-style; samples as replicates)", facts, query, view_context,
+                              fill=False)

@@ -113,3 +113,34 @@ C <- C[rowSums(C) > 0, , drop = FALSE]
 write_case("milo_like", C, model.matrix(~factor(g)), 2)
 write_case("milo_like_robust", C, model.matrix(~factor(g)), 2, robust = TRUE, data = FALSE)
 cat("milo_like: ", nrow(C), "neighbourhoods,", sum(rowSums(C[, g == 0]) == 0 | rowSums(C[, g == 1]) == 0), "with no cell of one condition\n")
+
+# The same kind of counts with the donors as blocks (~ donor + condition, Milo's paired design, not a one-way
+# layout): in a neighbourhood with no cell of one condition the condition coefficient diverges, and the
+# Cox-Reid common dispersion then depends on where edgeR's GLM iterations stop.
+set.seed(20261222)
+G <- 200; donor <- factor(rep(1:4, 2)); cond <- rep(0:1, each = 4)
+mu0 <- exp(runif(G, log(15), log(300))) / 4
+kind <- sample(c("a", "b", "mixed"), G, replace = TRUE, prob = c(0.3, 0.3, 0.4))
+lfc <- ifelse(kind == "mixed", rnorm(G, 0, 0.5), 0)
+M <- outer(mu0, exp(rnorm(8, 0, 0.2))) * exp(outer(lfc, cond)) * exp(matrix(rnorm(G * 4, 0, 0.4), G))[, as.integer(donor)]
+M[kind == "a", cond == 1] <- M[kind == "a", cond == 1] * 0.005
+M[kind == "b", cond == 0] <- M[kind == "b", cond == 0] * 0.005
+C <- matrix(rnbinom(length(M), mu = M, size = 1 / 0.05), G)
+write_case("milo_paired", C, model.matrix(~donor + cond), 5)
+write_case("milo_paired_robust", C, model.matrix(~donor + cond), 5, robust = TRUE, data = FALSE)
+cat("milo_paired: ", nrow(C), "neighbourhoods,", sum(rowSums(C[, cond == 0]) == 0 | rowSums(C[, cond == 1]) == 0), "with no cell of one condition\n")
+# cells left in the empty condition when mglmLevenberg stops (offsets log library size, dispersion 0.05)
+mu <- mglmLevenberg(C, model.matrix(~donor + cond), dispersion = 0.05, offset = log(colSums(C)))$fitted.values
+a0 <- rowSums(C[, cond == 0]) == 0; b0 <- rowSums(C[, cond == 1]) == 0
+left <- ifelse(a0, rowSums(mu[, cond == 0]), ifelse(b0, rowSums(mu[, cond == 1]), NaN))
+write.table(data.frame(left = format(left, digits = 12)), "milo_paired.left.tsv", sep = "\t", row.names = FALSE, quote = FALSE)
+
+# mglmLevenberg's iterates (maxit = 1..6, and run to its end = 200) for skewed counts whose first steps
+# overshoot, so the damping has to grow: donors as blocks, 4 donors x 2 conditions, dispersion 0.05
+Y <- rbind(c(0, 39, 0, 0, 0, 0, 39, 0), c(0, 19, 0, 3, 0, 0, 2, 3), c(0, 2, 0, 25, 0, 0, 0, 2),
+           c(0, 0, 3, 0, 19, 0, 1, 0), c(0, 27, 0, 0, 0, 2, 0, 1), c(0, 0, 0, 2, 0, 0, 169, 0))
+lib <- c(300, 2000, 900, 5000, 1500, 400, 7000, 1000)
+steps <- do.call(rbind, lapply(c(1:6, 200), function(k) {
+  mu <- mglmLevenberg(Y, model.matrix(~donor + cond), dispersion = 0.05, offset = log(lib), maxit = k)$fitted.values
+  data.frame(maxit = k, row = seq_len(nrow(Y)), y = Y, mu = format(mu, digits = 15)) }))
+write.table(steps, "levenberg.tsv", sep = "\t", row.names = FALSE, quote = FALSE)

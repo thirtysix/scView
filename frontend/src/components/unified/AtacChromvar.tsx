@@ -108,7 +108,9 @@ export function AtacChromvar({
       {chromvar && (
         <div className="space-y-1.5" data-testid="atac-chromvar-result">
           {chromvar.stale && (
-            <p className="text-[11px] leading-snug text-amber-700">The dataset&rsquo;s cells changed after this run, so these scores read as stale: run chromVAR again.</p>
+            <p className="text-[11px] leading-snug text-amber-700">
+              These scores read as stale: {chromvar.stale_reason ?? "the dataset's cells changed after this run: run chromVAR again"}.
+            </p>
           )}
           {busy && (
             <p className="flex items-center gap-1.5 text-[11px] text-slate-400">

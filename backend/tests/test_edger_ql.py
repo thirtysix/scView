@@ -21,7 +21,10 @@ from scview.core import edger_ql as eq
 from scview.core import voom
 
 FIX = Path(__file__).parent / "fixtures" / "edger_ql"
-CASES = ("two_group", "low", "paired", "covariate", "outliers", "milo_like")
+CASES = ("two_group", "low", "paired", "covariate", "outliers", "milo_like", "milo_paired")
+# milo_paired: 1e-4, the width of Brent's tolerance (1e-5 on psi^(1/4)). Its likelihood has steps where a
+# diverging row takes one more iteration, so rounding moves the last trial points. 5.7e-2 before v1.07.
+PSI_RTOL = {"milo_paired": 1e-4}
 
 
 def _case(name: str):
@@ -52,7 +55,7 @@ def test_matches_r_hyperparameters(case):
     nf = np.array([float(v) for v in fit["norm_factors"].split(",")])
     np.testing.assert_allclose(res.norm_factors, nf, rtol=1e-12)
     np.testing.assert_allclose(res.AveLogCPM, genes["AveLogCPM"], rtol=0, atol=1e-9)
-    assert res.dispersion == pytest.approx(float(fit["dispersion"]), rel=1e-7)
+    assert res.dispersion == pytest.approx(float(fit["dispersion"]), rel=PSI_RTOL.get(name, 1e-7))
     assert res.average_ql_dispersion == pytest.approx(float(fit["average_ql"]), rel=1e-3)
     assert res.df_prior == pytest.approx(genes["df_prior"][0], rel=5e-3)
     np.testing.assert_allclose(res.s2_prior, genes["s2_prior"], rtol=2e-3)
@@ -81,7 +84,8 @@ def test_two_group_close_to_r():
     np.testing.assert_allclose(res.F, genes["F"], rtol=2e-3, atol=1e-6)
 
 
-ROBUST = ("two_group_robust", "paired_robust", "covariate_robust", "outliers_robust", "milo_like_robust")
+ROBUST = ("two_group_robust", "paired_robust", "covariate_robust", "outliers_robust", "milo_like_robust",
+          "milo_paired_robust")
 
 
 @pytest.mark.parametrize("name", ROBUST)
@@ -115,6 +119,34 @@ def test_robust_prior_on_r_inputs(name):
     scale, _df2, each = eq.fit_f_dist_robust_unequal_df(s2, genes["df_residual_adj"], genes["AveLogCPM"])
     np.testing.assert_allclose(scale, genes["s2_prior"], rtol=1e-9)
     np.testing.assert_allclose(each, genes["df_prior"], rtol=1e-9)
+
+
+def test_diverging_rows_stop_where_edger_stops():
+    """A neighbourhood with no cell of one condition: its coefficient diverges, and the ~1e-7 fitted cells
+    left in that condition depend only on the path of the iterations. They are the ones edgeR's
+    mglmLevenberg leaves (the Cox-Reid common dispersion takes the log of this number)."""
+    C, X, _g, _f = _case("milo_paired")
+    left = np.genfromtxt(FIX / "milo_paired.left.tsv", names=True)["left"]
+    b = X[:, -1] == 1
+    _beta, mu = eq.glm_fit(C, X, np.log(C.sum(axis=1)), 0.05)
+    ours = np.where(C[~b].sum(axis=0) == 0, mu[~b].sum(axis=0), mu[b].sum(axis=0))
+    empty = np.isfinite(left)
+    assert empty.sum() == 72 and left[empty].max() < 1e-6
+    np.testing.assert_allclose(ours[empty], left[empty], rtol=1e-4)
+
+
+@pytest.mark.parametrize("maxit", [1, 2, 3, 4, 5, 6, 200])
+def test_retried_steps_follow_edger(maxit):
+    """Counts whose first Fisher steps overshoot: mglmLevenberg's fitted means after each iteration, which pin
+    how fast the damping grows on a retry and that it is kept, not cut, after an iteration that needed one."""
+    t = np.genfromtxt(FIX / "levenberg.tsv", names=True)
+    t = t[t["maxit"] == maxit]
+    Y = np.array([[r[f"y{i}"] for i in range(1, 9)] for r in t]).T
+    R = np.array([[r[f"mu{i}"] for i in range(1, 9)] for r in t]).T
+    X = np.loadtxt(FIX / "milo_paired.design.tsv")  # the same 4 donors x 2 conditions
+    lib = np.array([300, 2000, 900, 5000, 1500, 400, 7000, 1000.0])
+    _beta, mu = eq.glm_fit(Y, X, np.log(lib), 0.05, maxit=maxit)
+    np.testing.assert_allclose(mu, R, rtol=1e-4)
 
 
 def test_robust_changes_the_outlier_case():

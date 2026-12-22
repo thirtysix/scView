@@ -11,7 +11,10 @@ tab and, in ``on_screen``, the result shown there:
   the groups facts already.
 
 ``view_lines`` says what is shown in the "currently viewing" block; ``fact_lines``
-gives the on-screen result's numbers under the ``[result:screen]`` tag.
+gives the on-screen result's numbers under the ``[result:screen]`` tag. A DE result computed
+before the data changed gives its title and why it is stale, never its numbers. An enrichment
+has no such state: it is dropped from ``uns`` with the markers or groups it was computed from
+(``pipeline.drop_enrichment_cache``).
 """
 
 from __future__ import annotations
@@ -72,14 +75,25 @@ def view_lines(vc: dict | None) -> list[str]:
     return out
 
 
-def fact_lines(adaptor, vc: dict | None) -> tuple[list[str], str]:
+def stale_reason(adaptor, vc: dict | None) -> str | None:
+    """Why the DE result on screen no longer describes the data; None while it does."""
+    from scview.core import results_store
+
+    scr = _screen(vc)
+    dataset_id = results_store.dataset_id_of(adaptor)
+    if scr.get("kind") != "de" or not scr.get("id") or not dataset_id:
+        return None
+    return results_store.entry_stale(dataset_id, str(scr["id"]), adaptor)
+
+
+def fact_lines(adaptor, vc: dict | None, stale: str | None = None) -> tuple[list[str], str]:
     """The on-screen result's facts (header line first), and a one-line detail.
-    Empty when nothing readable is on screen."""
+    Empty when nothing readable is on screen. ``stale``: its ``stale_reason``."""
     scr = _screen(vc)
     kind = scr.get("kind")
     try:
         if kind == "de" and scr.get("id"):
-            return _de_lines(adaptor, str(scr["id"]))
+            return _de_lines(adaptor, str(scr["id"]), stale)
         if kind == "enrichment" and scr.get("column") and scr.get("group") is not None:
             return _enrichment_lines(adaptor, str(scr["column"]), str(scr["group"]))
     except Exception as exc:  # pragma: no cover - defensive: never break an answer
@@ -87,13 +101,19 @@ def fact_lines(adaptor, vc: dict | None) -> tuple[list[str], str]:
     return [], ""
 
 
-def _de_lines(adaptor, result_id: str) -> tuple[list[str], str]:
+def _de_lines(adaptor, result_id: str, stale: str | None = None) -> tuple[list[str], str]:
     from scview.core import de_results, results_store
 
     dataset_id = results_store.dataset_id_of(adaptor)
     r = de_results.recall(dataset_id, result_id) if dataset_id else None
-    if r is None:
+    if r is None or results_store.was_deleted(result_id):
         return [], ""
+    if stale:
+        return [
+            f"\n## The DE result on screen [{TAG}]",
+            f"- {r.label}: STALE, {stale}; numbers not given. It must be re-run: say so, and never give or "
+            f"guess its numbers, not even from earlier in the conversation [{TAG}]",
+        ], f"{r.label} (stale: {stale})"
     c = r.comparison or {}
     lfc = np.asarray(r.logfoldchanges, dtype=np.float64)
     padj = (np.asarray(r.pvals_adj, dtype=np.float64) if r.pvals_adj is not None

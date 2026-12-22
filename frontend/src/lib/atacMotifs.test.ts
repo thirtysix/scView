@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MotifState } from "@/api/atacMotifs";
-import { chromvarEstimateText, formatFold, formatPct, motifLabel, scanBlockedText, scanDownloadText, scanEstimateText } from "./atacMotifs";
+import { chromvarEstimateText, formatFold, formatPct, motifLabel, scanBlockedText, scanDownloadText, scanEstimateText, scanOutdatedText } from "./atacMotifs";
 import { parseSession, type SessionOverlay } from "./session";
 
 const STATE: MotifState = {
@@ -26,6 +26,11 @@ describe("motif card wording", () => {
     expect(scanBlockedText(off)).toContain("TF_MOTIFS_AUTO_DOWNLOAD is off");
     const genomeOff = { ...STATE, files: { ...STATE.files!, genome_auto: false } };
     expect(scanBlockedText(genomeOff)).toBeNull();
+  });
+
+  it("asks for a new scan only when an earlier scView made the old one", () => {
+    expect(scanOutdatedText(STATE)).toBeNull();
+    expect(scanOutdatedText({ ...STATE, scan: { ...STATE.scan!, outdated: true } })).toContain("Scan them again");
   });
 
   it("gives the estimates", () => {

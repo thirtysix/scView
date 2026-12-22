@@ -227,13 +227,13 @@ def test_pair_summary_and_roles_count_specific_interactions():
     a = Adaptor()
     obs = pd.DataFrame({"g": labels})
     ccc.remember(a, r)
-    lines, detail = ccc.grounding_lines(a, obs)
-    assert detail and "between 3 'g' groups, all cells" in detail
+    lines, ((ref, detail, _ev, stale),) = ccc.grounding_lines(a, obs)
+    assert ref == "result:communication" and not stale  # not one of the store's datasets: no id
+    assert "between 3 'g' groups, all cells" in detail
     pairs = [x for x in lines if " -> " in x and "(magnitude rank" in x]
     assert pairs and len(pairs) == len({x.split(": ", 1)[1].split(" (")[0] for x in pairs})  # one line per LR pair
     # Re-clustered since: the result no longer describes these groups.
-    lines, detail = ccc.grounding_lines(a, pd.DataFrame({"g": ["x"] * len(labels)}))
-    assert detail is None and lines == []
+    assert ccc.grounding_lines(a, pd.DataFrame({"g": ["x"] * len(labels)})) == ([], [])
 
 
 # --- resource -----------------------------------------------------------------------
@@ -366,8 +366,8 @@ async def test_run_streams_progress_and_result_then_csv_and_copilot(client, data
 
     adaptor = await dataset_manager.get_or_load_dataset(did)
     context, sources = build_grounding_context(adaptor, {"groups"})
-    assert "Cell-cell communication (last run" in context
-    assert any(s.ref == "result:communication" for s in sources)
+    assert "Cell-cell communication (ligand-receptor" in context
+    assert any(s.ref == f"result:communication:{res['result_id'][:8]}" for s in sources)
 
 
 async def test_run_on_one_condition_only(client, dataset_manager, resource_on_disk):

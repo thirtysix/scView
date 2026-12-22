@@ -3,13 +3,14 @@ motif vignette). ``core/tf_motifs.py`` scans 1 kb promoters of marker genes; thi
 
 **Scan** (``build``, a child process, cached per peak set in ``DATA_DIR/atac_motifs/<genome>``):
 the 879 JASPAR 2024 matrices over the peaks' bases from ``core/genome_seq.py``, the result
-motifmatchr gives through Signac's ``AddMotifs`` (motifmatchr 1.34.0, whose ``matchMotifs``
+motifmatchr gives through Signac's ``AddMotifs`` (motifmatchr 1.36.1, whose ``matchMotifs``
 defaults are p.cutoff 5e-5, bg "subject", both strands):
 
 - ``pwm``: TFBSTools' ``toPWM`` (log2 of (count + 0.8 x 0.25) / (N + 0.8) over 0.25), then
-  motifmatchr's ``convert_pwm``, which SUBTRACTS log2(0.25) - log2(bg). That is motifmatchr's
-  sign (a correct background swap would add it); the words it ranks highest differ, so it is
-  kept: the point is the same hits.
+  the even background swapped for the peaks' own, which leaves log2(p / bg). motifmatchr before
+  1.36.1 applied that swap with the opposite sign (its NEWS), and so did scans before scView 1.7
+  (``FORMAT`` 1, ``pwm_format_1``): their files are not read, and results made from them are stale
+  (``scan_stale_reason``).
 - ``threshold``: MOODS' ``threshold_from_p``. Weights rounded to 1/2000, an exact distribution
   of the rounded scores under the peaks' base frequencies (as they read, not strand-averaged),
   the lowest rounded score whose tail is at most p. A matrix whose best word alone is more likely
@@ -58,7 +59,7 @@ DP_SCALE = 2000.0  # MOODS' PVAL_DP_MULTIPLIER
 INDEX_K = 7  # MOODS' window, motifmatchr's w = 7
 BLOCK_BASES = 6_000_000  # one block's bases: about 150 MB of index
 BUILD_THREADS = 2
-FORMAT = 1
+FORMAT = 2  # 1: the background correction with the opposite sign (scView before 1.7, motifmatchr before 1.36.1)
 _N = genome_seq.UNKNOWN
 _EPS = 1e-9  # slack while pruning; the final comparison is exact
 
@@ -78,6 +79,16 @@ class ScanCancelled(Exception):
 
 def pwm(counts, bg):
     """The 4 x L matrix motifmatchr scans for a JASPAR PFM against base frequencies ``bg``."""
+    counts = np.asarray(counts, dtype=np.float64)
+    bg = np.asarray(bg, dtype=np.float64)
+    even = 0.25
+    p = (counts + PSEUDOCOUNT * even) / (counts.sum(axis=0) + PSEUDOCOUNT)
+    return np.log2(p / even) + (np.log2(even) - np.log2(bg))[:, None]
+
+
+def pwm_format_1(counts, bg):
+    """``pwm`` as scans before scView 1.7 had it, the background correction with the opposite sign:
+    only for the replay of steps recorded then."""
     counts = np.asarray(counts, dtype=np.float64)
     bg = np.asarray(bg, dtype=np.float64)
     even = 0.25
@@ -163,11 +174,11 @@ def prepare(motif, w, t):
     return Strand(motif, w, t, k, at, cand, cand_score, others, rest)
 
 
-def prepare_all(counts, bg, p=MOTIF_P_CUTOFF):
+def prepare_all(counts, bg, p=MOTIF_P_CUTOFF, matrix=pwm):
     """Both strands of every matrix, and each matrix's threshold."""
     strands, thresholds = [], np.zeros(len(counts))
     for i, c in enumerate(counts):
-        w = pwm(c, bg)
+        w = matrix(c, bg)
         t = motif_threshold(w, bg, p)
         thresholds[i] = t
         strands.append(prepare(i, w, t))
@@ -343,15 +354,29 @@ def peak_digest(chrom: Iterable, start: np.ndarray, end: np.ndarray) -> str:
     return h.hexdigest()
 
 
-def cache_key(genome: str, peaks: str) -> str:
+def cache_key(genome: str, peaks: str, fmt: int = FORMAT) -> str:
     """Names one scan's result: the peak set, the two input files, these parameters."""
     doc = {"genome": genome_seq.RELEASES[genome].sha256, "jaspar": tf_motifs.JASPAR.sha256, "peaks": peaks,
-           "p": MOTIF_P_CUTOFF, "pseudocount": PSEUDOCOUNT, "dp": DP_SCALE, "format": FORMAT}
+           "p": MOTIF_P_CUTOFF, "pseudocount": PSEUDOCOUNT, "dp": DP_SCALE, "format": fmt}
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:24]
 
 
 def table_path(data_dir: str | Path, genome: str, key: str) -> Path:
     return Path(data_dir) / SUBDIR / genome / f"hits_{key}.npz"
+
+
+def outdated_scan(data_dir: str | Path, genome: str, peaks: str) -> bool:
+    """Whether this peak set was scanned by an earlier scView whose hits are no longer used."""
+    return any(table_path(data_dir, genome, cache_key(genome, peaks, fmt)).is_file() for fmt in range(1, FORMAT))
+
+
+def scan_stale_reason(params: dict | None) -> str | None:
+    """Why a stored enrichment or chromVAR run is out of date because of its scan (``scan_format``,
+    absent before scView 1.7), or None."""
+    if ((params or {}).get("scan_format") or 1) >= FORMAT:
+        return None
+    return ("the motif hits came from a scan before scView 1.7, which corrected for the peaks' base frequencies with the "
+            "wrong sign: scan the peaks and run it again")
 
 
 def save_table(t: PeakMotifTable, path: Path) -> None:
@@ -462,7 +487,7 @@ def build(chrom: np.ndarray, start: np.ndarray, end: np.ndarray, motifs: list[tf
                   "message": f"Scanned {j:,} of {n:,} peaks"})
     n_scanned = int(np.isfinite(gc).sum())
     n_hits = int(_BIT_COUNT[packed].sum())
-    meta = {"genome": genome, "n_peaks": n, "n_motifs": n_cols, "n_scanned": n_scanned, "n_left_out": n - n_scanned,
+    meta = {"scan_format": FORMAT, "genome": genome, "n_peaks": n, "n_motifs": n_cols, "n_scanned": n_scanned, "n_left_out": n - n_scanned,
             "n_unknown_bases": n_unknown, "p_cutoff": MOTIF_P_CUTOFF, "pseudocount": PSEUDOCOUNT,
             "background": [round(float(b), 5) for b in bg], "n_hits": n_hits,
             "hit_rate": round(n_hits / max(1, n_scanned * n_cols), 4),
@@ -723,7 +748,8 @@ CAVEATS = ("A motif hit is not binding. Paralogous TFs share near-identical moti
            "the background on GC.")
 ENRICH_METHOD = ("Signac's FindMotifs: {n_background:,} background peaks drawn without replacement from the peaks outside the "
                  "query, weighted to match the query's GC content (density ratio, bandwidth 1%); one-sided hypergeometric, "
-                 "BH across the {n_motifs} motifs; fold enrichment = % of query peaks with a hit / % of background peaks.")
+                 "BH across the {n_motifs} motifs; fold enrichment = % of query peaks with a hit / % of background peaks. Hits are "
+                 "motifmatchr 1.36.1's at p < 5e-5: log-odds of each motif against the peaks' own base frequencies.")
 
 
 class EnrichmentError(ValueError):
@@ -1053,8 +1079,8 @@ def logo_svg(counts: np.ndarray, title: str, column: int = 18, height: int = 72)
 
 
 REPLAY_CONSTANTS = ("MOTIF_P_CUTOFF", "PSEUDOCOUNT", "DP_SCALE", "INDEX_K", "BLOCK_BASES", "BUILD_THREADS", "_N", "_EPS")
-REPLAY_CODE = (pwm, motif_threshold, reverse_complement, Strand, _window_scores, prepare, prepare_all, join_regions, _kmer_index, _scan_strand,
-               scan_block, _blocks, _r_density, match_background, _motif_bh, motif_numbers, group_seed)
+REPLAY_CODE = (pwm, pwm_format_1, motif_threshold, reverse_complement, Strand, _window_scores, prepare, prepare_all, join_regions,
+               _kmer_index, _scan_strand, scan_block, _blocks, _r_density, match_background, _motif_bh, motif_numbers, group_seed)
 
 
 # ---------------------------------------------------------------------------

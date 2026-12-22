@@ -280,8 +280,8 @@ async def test_audit_endpoint_streams_a_kept_result_off_the_loop(client, dataset
 
     adaptor = await dataset_manager.get_or_load_dataset("ds")
     context, sources = build_grounding_context(adaptor, {"groups"})
-    assert "## DE audit (last run" in context and "donors from 'donor' (4 vs 4)" in context
-    assert any(s.ref == de_audit.TAG for s in sources)
+    assert "## DE audit (cell-level DE" in context and "donors from 'donor' (4 vs 4)" in context
+    assert any(s.ref.startswith(f"{de_audit.TAG}:") for s in sources)
     assert claims.resolve_tag("deaudit", [de_audit.TAG, "result:pseudobulk"]) == [de_audit.TAG]
 
     results_store.flush()

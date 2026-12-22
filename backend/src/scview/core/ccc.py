@@ -40,7 +40,6 @@ The agreement with liana-py on Kang and paul15 is in the C040 report.
 from __future__ import annotations
 
 import threading
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -49,7 +48,7 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.stats import beta, rankdata
 
-from scview.core import results_store
+from scview.core import result_facts, results_store
 
 EXPR_PROP = 0.1  # LIANA's default: share of cells expressing each gene (subunit)
 MIN_CELLS = 5  # LIANA's default: smaller groups are dropped
@@ -387,6 +386,7 @@ def estimate_seconds(n_cells: int, n_groups: int, n_perms: int = N_PERMS) -> flo
 SPECIFIC = 0.05  # specificity_rank at or below this: counted between two groups
 KEEP = 4  # results held for CSV download, a few MB each
 KIND = "ccc"  # in the results store
+TAG = "result:communication"  # the co-pilot's tag
 
 
 @dataclass
@@ -452,7 +452,6 @@ def pair_summary(table: pd.DataFrame, groups: list[str], threshold: float = SPEC
 _results: dict[str, Result] = {}
 _order: list[str] = []
 _results_lock = threading.Lock()
-_last: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def keep(result: Result) -> None:
@@ -472,43 +471,25 @@ def recall(dataset_id: str, result_id: str) -> Result | None:
 
 
 def remember(adaptor, result: Result) -> None:
-    """Keep the last result for the co-pilot, as long as the loaded dataset is."""
-    try:
-        with _results_lock:
-            _last[adaptor] = result
-    except TypeError:  # not weak-referenceable (a test double)
-        return
+    """Store a result, and keep the last one for the co-pilot as long as the loaded dataset is."""
     scope = f" within {result.subset[0]} = {result.subset[1]}" if result.subset else ""
-    results_store.keep(adaptor, KIND, result, result_id=result.id,
-                       key=f"{result.groupby}|{'|'.join(result.subset or ())}",
-                       label=f"Ligand-receptor between '{result.groupby}' groups{scope}")
-
-
-def _last_result(adaptor, obs: pd.DataFrame) -> Result | None:
-    r = results_store.remembered(_last, _results_lock, adaptor, KIND)
-    if r is None or r.groupby not in obs.columns or (r.subset and r.subset[0] not in obs.columns):
-        return None
-    if not set(r.groups) <= set(obs[r.groupby].dropna().astype(str)):
-        return None  # groups renamed or re-clustered since
-    return r
+    label = f"Ligand-receptor between '{result.groupby}' groups{scope}"
+    future = results_store.keep(adaptor, KIND, result, result_id=result.id,
+                                key=f"{result.groupby}|{'|'.join(result.subset or ())}", label=label)
+    result_facts.remember_last(adaptor, KIND, result, result.id if future is not None else None, label)
 
 
 def _pair(row) -> str:
     return f"{row.source} -> {row.target}: {row.ligand_complex} -> {row.receptor_complex}"
 
 
-def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
-    """For the co-pilot: the last run's top interactions and strongest sender and
-    receiver, with a citable detail line."""
-    r = _last_result(adaptor, obs)
-    if r is None:
-        return [], None
+def _describe(r: Result) -> result_facts.Described:
+    """One run for the co-pilot: its top interactions and strongest sender and receiver."""
     tab = r.table
     n_spec = int((tab["specificity_rank"] <= SPECIFIC).sum())
     detail = (f"LIANA consensus rank aggregate ({r.resource}) between {len(r.groups)} {r.where()}: "
               f"{len(tab):,} source-target-pair rows scored, {n_spec:,} with specificity rank <= {SPECIFIC}")
-    lines = ["\n## Cell-cell communication (last run; ligand-receptor, LIANA consensus)",
-             f"- {detail} [result:communication]."]
+    lines = []
     # The strongest row of each ligand-receptor pair: broadly expressed pairs
     # (TIMP1 -> CD63) would otherwise fill every line with one pair.
     top = tab[tab["specificity_rank"] <= SPECIFIC]
@@ -524,6 +505,17 @@ def grounding_lines(adaptor, obs: pd.DataFrame) -> tuple[list[str], str | None]:
         rcv = roles.sort_values("incoming", ascending=False).iloc[0]
         lines.append(f"- Strongest sender: {snd.group} ({snd.outgoing} specific interactions out); "
                      f"strongest receiver: {rcv.group} ({rcv.incoming} in).")
-    lines.append("- These are expression-based predictions of possible signalling, not measured "
-                 "interactions; a condition comparison needs a run per condition.")
-    return lines, detail
+    return result_facts.Described(
+        detail=detail, lines=lines, terms=(r.groupby, *(r.subset or ()), r.resource),
+        columns=(r.groupby, r.subset[0] if r.subset else None), groups=(r.groupby, frozenset(r.groups)))
+
+
+def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: dict | None = None,
+                    ) -> tuple[list[str], list[result_facts.Cite]]:
+    """For the co-pilot: every stored run (core/result_facts.py: an index line each, the
+    numbers of the newest and those the question names, stale ones listed only)."""
+    return result_facts.block(
+        "Cell-cell communication (ligand-receptor, LIANA consensus)",
+        result_facts.collect(adaptor, KIND, TAG, _describe, obs), query, view_context,
+        ["- These are expression-based predictions of possible signalling, not measured "
+         "interactions; a condition comparison needs a run per condition."], fill=False)

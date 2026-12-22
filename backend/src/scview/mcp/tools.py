@@ -167,9 +167,10 @@ async def get_dataset(dataset_id: DatasetId) -> str:
         if c.get("values") is not None and (c.get("n_unique") or 99) <= 30:
             values[c["name"]] = c["values"]
         if c.get("dtype") == "bool" and (c.get("n_unique") or 0) < 2:
-            # The route lists both for a bool column (its colour slots): name the one present.
-            vals = (await _get(f"{_ds(dataset_id)}/metadata/{c['name']}", format="json"))["values"]
-            values[c["name"]] = sorted({str(v) for v in vals if v is not None})
+            # The route lists both for a bool column (its colour slots): name the one present, from
+            # its counts (the column itself as JSON took 0.7 s of the event loop on 355k cells).
+            counts = (await _get(f"{_ds(dataset_id)}/metadata/summary", groupby=c["name"]))["counts"]
+            values[c["name"]] = sorted(counts)
     out = pick(d, "id", "name", "status", "source", "n_cells", "n_genes", "error_message", "active_clustering",
                "user_annotation_columns", "app_annotation_columns", "available_embeddings",
                "default_expression_layer")

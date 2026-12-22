@@ -159,6 +159,8 @@ _RESULT_FACET_HINTS = {
         # any stored result by what it compared: every one of a kind is listed (core/result_facts.py, v1.05)
         "which result", "what result", "results", "differential expression", "de result", "over time",
         "time course", "time point", "timepoint", "visit", "peak at", "share of", "shares",
+        # a result computed before the data changed is listed as stale (v1.07)
+        "stale", "out of date", "outdated", "still valid", "still current",
     ),
     "markers": ("gene program", "programs", "nmf"),
     "qc": ("targeted panel", "gene panel", "panel genes", "the panel", "xenium", "control counts",
