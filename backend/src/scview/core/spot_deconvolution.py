@@ -1374,11 +1374,7 @@ _lock = threading.Lock()
 
 def remember(adaptor, summary: dict[str, Any], result_id: str) -> None:
     k = Kept(result_id, summary, results_store.cells_hash(adaptor.adata))
-    try:
-        with _lock:
-            _last[adaptor] = k
-    except TypeError:  # a test double
-        pass
+    results_store.hold(_last, _lock, adaptor, k, result_id)
     results_store.keep(adaptor, KIND, k, result_id=result_id, key="",
                        label=f"Spot composition from {summary['reference'].get('name')} "
                              f"({len(summary['types'])} types, {summary['method']})")
@@ -1386,11 +1382,7 @@ def remember(adaptor, summary: dict[str, Any], result_id: str) -> None:
 
 def remember_check(adaptor, out: dict[str, Any]) -> None:
     k = Kept(out["id"], out, results_store.cells_hash(adaptor.adata))
-    try:
-        with _lock:
-            _last_check[adaptor] = k
-    except TypeError:
-        pass
+    results_store.hold(_last_check, _lock, adaptor, k, out["id"])
     results_store.keep(adaptor, CHECK_KIND, k, result_id=out["id"], key="",
                        label=f"Spot composition self-check ({out['reference'].get('name')})")
 

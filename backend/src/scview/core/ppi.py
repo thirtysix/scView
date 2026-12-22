@@ -32,6 +32,7 @@ import io
 import json
 import logging
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -625,9 +626,11 @@ def remember(adata, label: str, result: dict[str, Any], cache: ObjectCache = RES
     prev = _kept(adata, cache, adaptor) if cache.get(adata, "ppi") else []
     prev = [s for s in prev if s["label"] != label]
     last = ([{"label": label, **summary}] + prev)[:KEEP_LAST]
+    result_id = uuid.uuid4().hex
+    results_store.note_copy(adaptor, last, result_id)  # before it can be read
     cache.put(adata, last, key="ppi")
     if adaptor is not None:
-        results_store.keep(adaptor, "ppi", last, label=f"Protein interactions: last {len(last)} queries")
+        results_store.keep(adaptor, "ppi", last, result_id=result_id, label=f"Protein interactions: last {len(last)} queries")
 
 
 def _kept(adata, cache: ObjectCache, adaptor) -> list[dict]:

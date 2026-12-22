@@ -1378,21 +1378,13 @@ _lock = threading.Lock()
 
 
 def remember(adaptor, r: Result) -> None:
-    try:
-        with _lock:
-            _last[adaptor] = r
-    except TypeError:  # a test double
-        pass
+    results_store.hold(_last, _lock, adaptor, r, r.id)
     results_store.keep(adaptor, KIND, r, result_id=r.id, key="",
                        label=f"Bulk deconvolution of {r.filename} ({len(r.samples)} samples, {r.method})")
 
 
 def remember_check(adaptor, c: CheckResult) -> None:
-    try:
-        with _lock:
-            _last_check[adaptor] = c
-    except TypeError:
-        pass
+    results_store.hold(_last_check, _lock, adaptor, c, c.id)
     results_store.keep(adaptor, CHECK_KIND, c, result_id=c.id, key="",
                        label=f"Deconvolution self-check ({len(c.donors)} donors held out in turn)")
 

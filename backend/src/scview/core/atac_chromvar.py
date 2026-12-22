@@ -425,12 +425,23 @@ def publish(out_dir: Path, data_dir: str | Path, dataset_id: str, summary: dict[
             del _stats_cache[k]
 
 
-def read_summary(data_dir: str | Path, dataset_id: str) -> dict[str, Any] | None:
+def _read_file(data_dir: str | Path, dataset_id: str) -> dict[str, Any] | None:
     path = _folder(data_dir, dataset_id) / SUMMARY
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+
+
+def read_summary(data_dir: str | Path, dataset_id: str) -> dict[str, Any] | None:
+    """The saved run, or None: also once the user deleted it from the results, for the tab as for
+    the co-pilot (its files stay beside the peak store until the next run replaces them)."""
+    from scview.core import results_store
+
+    summary = _read_file(data_dir, dataset_id)
+    if summary is None or results_store.was_deleted(str(summary.get("run_id")), dataset_id):
+        return None
+    return summary
 
 
 def stale_reason(summary: dict[str, Any], fingerprint: str | None) -> str | None:
@@ -575,15 +586,14 @@ def record(adata, summary: dict[str, Any], resources: dict | None = None) -> Non
 
 def grounding_lines(data_dir: str | Path, dataset_id: str, fingerprint: str | None, adaptor=None) -> tuple[list[str], str]:
     """The saved run on these cells as facts: the most variable motifs (nothing when stale). With the ``adaptor``
-    nothing either when the results list calls the run stale, or the user deleted it there."""
+    nothing either when the results list calls the run stale."""
     summary = read_summary(data_dir, dataset_id)
     if summary is None or stale_reason(summary, fingerprint) is not None:
         return [], ""
     if adaptor is not None:
         from scview.core import results_store
 
-        rid = str(summary["run_id"])
-        if results_store.was_deleted(rid) or results_store.entry_stale(dataset_id, rid, adaptor):
+        if results_store.entry_stale(dataset_id, str(summary["run_id"]), adaptor):
             return [], ""
     top = ranking(summary, 8)
     detail = f"chromVAR on {summary['n_cells']:,} cells, {summary['n_peaks_used']:,} peaks, {summary['iterations']} background sets"
@@ -600,12 +610,12 @@ def stale_lines(adaptor, data_dir: str | Path, dataset_id: str):
     check (``stale_reason``) or by the results list's."""
     from scview.core import result_facts, results_store
 
-    summary = read_summary(data_dir, dataset_id)
+    summary = _read_file(data_dir, dataset_id)
     old = []
     if summary is None:  # its files are gone, its ranking is still among the results
         old = [result_facts.stale_fact(TAG, e) for e in result_facts.read_entries(adaptor, RESULT_KIND)[0]
                if e.get("stale") and not e["rerun"]]
-    elif not results_store.was_deleted(rid := str(summary["run_id"])):
+    elif not results_store.was_deleted(rid := str(summary["run_id"]), dataset_id):
         reason = (stale_reason(summary, adaptor.cells_fingerprint())
                   or results_store.entry_stale(dataset_id, rid, adaptor))
         if reason:

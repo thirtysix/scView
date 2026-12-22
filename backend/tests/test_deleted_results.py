@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from scview.api.v1.enrichment import GseaRequest, _gsea_ranking
 from scview.core import (
     atac,
+    atac_chromvar,
     atac_links,
     atac_motifs,
     ccc,
@@ -37,6 +38,7 @@ from scview.core import (
 )
 from tests import test_milo, test_mixscape
 from tests.test_copilot_all_results import _register, _StoredAdaptor
+from tests.test_copilot_every_kind import _ask, _change_data, _chromvar, _mine
 
 API = "/api/v1/datasets/k"
 
@@ -112,6 +114,7 @@ async def test_the_mixscape_tab_shows_the_classes_saved_in_the_file_only(client,
 
 
 async def test_a_deleted_de_result_is_not_found_by_id(client, dataset_manager, monkeypatch):
+    de_results.clear()  # kept by dataset id: other test files use "k" too
     adaptor = _served(monkeypatch, dataset_manager, test_milo.synthetic())
     row = SimpleNamespace(gene="G0", logfoldchange=1.0, pval=0.001, pval_adj=0.001, stat=2.0)
     a, b = (de_results.remember("k", [row], adaptor=adaptor, comparison={"mode": "groups", "group_a": g})
@@ -333,9 +336,118 @@ def test_a_deleted_ppi_summary_does_not_come_back_with_the_next_query(tmp_path):
 
 def test_the_ids_noted_for_copies_do_not_keep_a_dataset_alive(tmp_path):
     adaptor = _StoredAdaptor(tmp_path, "k", test_milo.synthetic())
-    for i in range(results_store._KEEP_NOTED + 5):
-        results_store.note_copy(adaptor, np.empty(1), str(i))
-    assert len(results_store._copies[adaptor]) <= results_store._KEEP_NOTED
+    results_store.note_copy(adaptor, np.empty(1), "x")
     n = len(results_store._copies)
     del adaptor
     assert len(results_store._copies) == n - 1
+
+
+def test_a_deleted_copy_stays_deleted_after_many_other_results(tmp_path):
+    adaptor = _StoredAdaptor(tmp_path, "k", test_milo.synthetic())
+    study_planner.remember(adaptor, {"kind": "de", "group_key": "type"})
+    rid, = _ids(study_planner.KIND)
+    others = [object() for _ in range(2000)]
+    for i, value in enumerate(others):
+        results_store.note_copy(adaptor, value, f"other{i}")
+    results_store.delete("k", rid)
+    assert study_planner.last_plans(adaptor) == {}
+
+
+def _plan(adaptor, i, _cells):
+    study_planner.remember(adaptor, {"kind": "de", "group_key": "type", "n": i})
+
+
+def _ppi(adaptor, i, _cells):
+    ppi.remember(adaptor.adata, f"list {i}", dict.fromkeys((
+        "score", "n_proteins", "n_links", "expected_links", "p_value", "n_draws", "hubs", "n_communities",
+        "n_unmapped")), adaptor=adaptor)
+
+
+def _milo(adaptor, i, _cells):
+    milo.remember(adaptor, test_milo._run(adaptor.adata, prop=0.1 * i))
+
+
+@pytest.mark.parametrize("name", [*LAST, "milo", "planner", "ppi"])
+def test_a_new_run_read_before_it_is_stored_is_kept(name, tmp_path, monkeypatch):
+    """A module caches a run, then stores it. Another request can read in between, and the new
+    value may sit at the address of a deleted one: its own id must be noted before it is cached."""
+    run = {"milo": _milo, "planner": _plan, "ppi": _ppi}.get(name) or LAST[name][1]
+    adaptor = _StoredAdaptor(tmp_path, "k", test_milo.synthetic())
+    seen = []
+    keep = results_store.keep
+
+    def reads_first(target, kind, value, **kw):
+        seen.append((results_store.copy_id(target, value), kw.get("result_id")))
+        return keep(target, kind, value, **kw)
+
+    monkeypatch.setattr(results_store, "keep", reads_first)
+    run(adaptor, 1, results_store.cells_hash(adaptor.adata))
+    (noted, stored), = seen
+    assert noted is not None and noted == stored
+
+
+def test_a_new_milo_run_at_a_deleted_ones_address_is_served(tmp_path, monkeypatch):
+    adaptor = _StoredAdaptor(tmp_path, "k", test_milo.synthetic())
+    old, new = (test_milo._run(adaptor.adata, prop=p) for p in (0.3, 0.1))
+    milo.remember(adaptor, old)
+    results_store.flush()
+    results_store.note_copy(adaptor, new, "gone")  # what a deleted run at this address left
+    monkeypatch.setattr(results_store, "_deleted", {"gone"})
+    keep = results_store.keep
+
+    def reads_first(*args, **kw):
+        assert milo.last_result(adaptor) is new
+        return keep(*args, **kw)
+
+    monkeypatch.setattr(results_store, "keep", reads_first)
+    milo.remember(adaptor, new)
+    assert milo.last_result(adaptor) is new
+
+
+# --- a run that is also a file outside the store (chromVAR), after a restart ----------
+
+
+def _restart(root, adaptor):
+    """The process's memory of deletes and results gone, the files as they are."""
+    results_store.flush()
+    for held in (results_store._deleted, results_store._handed, results_store._copies):
+        held.clear()
+    return _StoredAdaptor(root, "k", adaptor.adata)
+
+
+def test_a_deleted_chromvar_run_does_not_come_back_after_a_restart(tmp_path, monkeypatch):
+    from scview.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "DATA_DIR", tmp_path)
+    adaptor = _StoredAdaptor(tmp_path, "k", test_milo.synthetic())
+
+    def known():
+        context, sources = _ask(adaptor)
+        run = atac_chromvar.read_summary(tmp_path, "k")  # what the tab's routes read
+        return (run or {}).get("run_id"), "CVTF" in context, len(_mine(sources, atac_chromvar.TAG))
+
+    first = _chromvar(adaptor, tmp_path)["run_id"]
+    adaptor = _restart(tmp_path, adaptor)
+    assert known() == (first, True, 1)
+    _change_data(adaptor.adata)  # an earlier, stale run is not named in the deleted one's place
+    first = _chromvar(adaptor, tmp_path)["run_id"]
+    assert known() == (first, True, 1)
+    assert results_store.delete("k", first)
+    results_store.keep(adaptor, "gsea", {"n": 1})  # another kind's write keeps the mark
+    results_store.flush()
+    assert known() == (None, False, 0)
+    adaptor = _restart(tmp_path, adaptor)
+    assert known() == (None, False, 0)
+    second = _chromvar(adaptor, tmp_path)["run_id"]
+    adaptor = _restart(tmp_path, adaptor)
+    assert known() == (second, True, 1) and results_store._read_deleted("k") == {}
+
+
+def test_a_chromvar_run_dropped_by_the_size_cap_is_not_deleted(tmp_path, monkeypatch):
+    monkeypatch.setattr(results_store, "MAX_BYTES", 10)
+    adaptor = _StoredAdaptor(tmp_path, "k", test_milo.synthetic())
+    run = _chromvar(adaptor, tmp_path)["run_id"]
+    assert _ids("atac_chromvar") == []
+    _restart(tmp_path, adaptor)
+    assert atac_chromvar.read_summary(tmp_path, "k")["run_id"] == run
+
