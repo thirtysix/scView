@@ -908,7 +908,19 @@ def run_settings(result: MiloResult) -> str:
 
 
 def last_result(adaptor) -> MiloResult | None:
-    r = results_store.remembered(_last, _last_lock, adaptor, "milo")
+    return _on_these_cells(adaptor, results_store.remembered(_last, _last_lock, adaptor, "milo"))
+
+
+def result_by_id(adaptor, result_id: str) -> MiloResult | None:
+    """One run by its stored id (the last one before its write lands too); None once deleted."""
+    r = last_result(adaptor)
+    if r is not None and results_store.copy_id(adaptor, r) == result_id:
+        return r
+    return _on_these_cells(adaptor, results_store.recall(
+        results_store.dataset_id_of(adaptor) or "", result_id, "milo"))
+
+
+def _on_these_cells(adaptor, r: MiloResult | None) -> MiloResult | None:
     if r is None:
         return None
     obs = adaptor.adata.obs if hasattr(adaptor, "adata") else None

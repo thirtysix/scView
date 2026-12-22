@@ -980,6 +980,8 @@ def remember(adaptor, dataset_id: str, res: MotifEnrichment) -> None:
 def recall(dataset_id: str, result_id: str) -> MotifEnrichment | None:
     from scview.core import results_store
 
+    if results_store.was_deleted(result_id):
+        return None
     hit = _LAST.get(f"{dataset_id}:{result_id}")
     if hit is not None:
         return hit

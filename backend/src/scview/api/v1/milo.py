@@ -52,6 +52,8 @@ class MiloRequest(BaseModel):
 
 class CellsRequest(BaseModel):
     nhoods: list[int]
+    # The run the numbers are from (its ``result_id``); left out, the last one
+    result_id: str | None = None
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -181,10 +183,14 @@ async def milo_cells(
     body: CellsRequest,
     dm: DatasetManager = Depends(get_dataset_manager),
 ):
-    """The cells (row indices) in the given neighbourhoods of the last run, to
-    select them on the scatter."""
+    """The cells (row indices) in the given neighbourhoods of a run (default: the last), to
+    select them on the scatter. 404 once that run is deleted: another run's neighbourhoods of
+    the same numbers are other cells."""
     adaptor = await _adaptor(dm, dataset_id)
-    result = milo.last_result(adaptor)
+    if body.result_id:
+        result = await asyncio.to_thread(milo.result_by_id, adaptor, body.result_id)
+    else:
+        result = await asyncio.to_thread(milo.last_result, adaptor)
     if result is None:
         raise HTTPException(status_code=404, detail="No Milo result for this dataset: run it again.")
     cells = milo.nhood_cells(result, body.nhoods)

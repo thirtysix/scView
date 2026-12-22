@@ -466,7 +466,11 @@ _results_lock = threading.Lock()
 def recall(adaptor, key: tuple) -> dict | None:
     try:
         with _results_lock:
-            r = (_results.get(adaptor) or {}).get("by_key", {}).get(key)
+            entry = _results.get(adaptor) or {}
+            r = entry.get("by_key", {}).get(key)
+            if r is not None and results_store.was_deleted(entry.get("ids", {}).get(key)):
+                del entry["by_key"][key]
+                r = None
     except TypeError:
         return None
     if r is None:
@@ -475,7 +479,8 @@ def recall(adaptor, key: tuple) -> dict | None:
         if r is not None:
             with _results_lock:
                 entry = _results.setdefault(adaptor, {"by_key": {}, "last": None})
-                entry["by_key"].setdefault(key, r)
+                if entry["by_key"].setdefault(key, r) is r:
+                    entry.setdefault("ids", {})[key] = results_store.copy_id(adaptor, stored)
     return r
 
 

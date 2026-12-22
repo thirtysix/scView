@@ -1186,9 +1186,10 @@ def _runs(adaptor):
     try:
         with _last_lock:
             mem = _last.get(adaptor)
+            mem_id, _ = _last_id.get(adaptor, (None, None))
     except TypeError:  # not weak-referenceable (a test double)
         return
-    if mem is not None:
+    if mem is not None and not results_store.was_deleted(mem_id):
         yield mem
     did = results_store.dataset_id_of(adaptor)
     if not did:

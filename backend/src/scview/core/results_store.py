@@ -47,6 +47,7 @@ import shutil
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -81,6 +82,10 @@ _writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="results-store")
 _handed: OrderedDict[str, tuple[str, dict[str, Any]]] = OrderedDict()
 _KEEP_HANDED = 2000
 _deleted: set[str] = set()
+# A module's in-memory copy of a result does not name its stored id, so ``keep`` and
+# ``latest`` note it: adaptor -> {id(value): stored id}, the last ``_KEEP_NOTED`` (``is_deleted_copy``).
+_copies: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_KEEP_NOTED = 500
 
 
 def configure(data_dir: str | Path) -> None:
@@ -737,6 +742,7 @@ def _save(dataset_id: str, entry: dict[str, Any], value: Any) -> None:
             tmp.replace(rdir)
             entries = [e for e in _read_index(dataset_id) if e["id"] != entry["id"]]
             _write_index(dataset_id, _retain(dataset_id, entries + [entry]))
+            _deleted.discard(entry["id"])
     except Exception:
         logger.exception("could not store %s result %s for %s", entry.get("kind"), entry.get("id"), dataset_id)
         shutil.rmtree(tmp, ignore_errors=True)
@@ -770,13 +776,15 @@ def keep(
         dataset_id = dataset_id_of(target)
     if not _safe(dataset_id) or (result_id is not None and not _safe(result_id)):
         return None
+    result_id = result_id or uuid.uuid4().hex
+    note_copy(adaptor, value, result_id)
     fp = computed_on if computed_on is not None else (fingerprint(adaptor) if adaptor is not None else None)
     if computed_on is None and fp is not None:
         used = used_user_columns(adaptor, params, value, kind=kind)
         if used:
             fp = {**fp, "columns": used}
     entry = {
-        "id": result_id or uuid.uuid4().hex, "kind": kind, "key": str(key), "label": label,
+        "id": result_id, "kind": kind, "key": str(key), "label": label,
         "params": params or {}, "created_at": time.time(), "version": _version(),
         "status": "superseded" if archived else "primary",
         "fingerprint": fp,
@@ -786,6 +794,7 @@ def keep(
     if warnings:
         entry["warnings"] = [str(w) for w in warnings]
     with _lock:
+        _deleted.discard(entry["id"])  # stored again under the same id (GSEA: the run's settings)
         _handed[entry["id"]] = (dataset_id, dict(entry))
         while len(_handed) > _KEEP_HANDED:
             _handed.popitem(last=False)
@@ -835,6 +844,41 @@ def was_deleted(result_id: str | None) -> bool:
     """Whether the user deleted this result (in this process): a copy still in memory is not
     to be offered."""
     return result_id in _deleted
+
+
+def note_copy(adaptor: Any, value: Any, result_id: str) -> None:
+    """Note which stored result ``value`` is, for ``copy_id`` (one read with ``load``)."""
+    if adaptor is None:
+        return
+    try:
+        with _lock:
+            noted = _copies.setdefault(adaptor, OrderedDict())
+            noted[id(value)] = result_id
+            noted.move_to_end(id(value))
+            while len(noted) > _KEEP_NOTED:
+                noted.popitem(last=False)
+    except TypeError:  # not weak-referenceable (a test double)
+        pass
+
+
+def copy_id(adaptor: Any, value: Any) -> str | None:
+    """The stored id of a result a module holds in memory (the object it gave ``keep`` or
+    got from ``latest`` for this adaptor), or None."""
+    try:
+        with _lock:
+            noted = _copies.get(adaptor)
+            if noted is None or id(value) not in noted:
+                return None
+            noted.move_to_end(id(value))
+            return noted[id(value)]
+    except TypeError:  # not weak-referenceable (a test double)
+        return None
+
+
+def is_deleted_copy(adaptor: Any, value: Any) -> bool:
+    """Whether a result a module still holds in memory was deleted by the user: it is not to
+    be served. False for one never stored."""
+    return was_deleted(copy_id(adaptor, value))
 
 
 def _mark_stale(out: list[dict[str, Any]], adaptor: Any) -> None:
@@ -900,6 +944,7 @@ def latest(adaptor: Any, kind: str, key: str | None = None, *, current_only: boo
             continue
         got = load(dataset_id, e["id"])
         if got is not None:
+            note_copy(adaptor, got[1], e["id"])
             return got[1]
     return None
 
@@ -945,15 +990,19 @@ def delete_dataset(dataset_id: str) -> None:
 
 
 def remembered(cache: Any, lock: Any, adaptor: Any, kind: str, key: str | None = None) -> Any | None:
-    """``cache[adaptor]`` (a module's in-memory last result), else the newest
-    current stored one, put back into the cache. None for a test double."""
+    """``cache[adaptor]`` (a module's in-memory last result), else (also once that one was
+    deleted) the newest current stored one, put back into the cache. None for a test double."""
     try:
         with lock:
             value = cache.get(adaptor)
     except TypeError:  # not weak-referenceable
         return None
     if value is not None:
-        return value
+        if not is_deleted_copy(adaptor, value):
+            return value
+        with lock:
+            if cache.get(adaptor) is value:
+                del cache[adaptor]
     value = latest(adaptor, kind, key)
     if value is not None:
         with lock:

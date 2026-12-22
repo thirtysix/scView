@@ -200,7 +200,9 @@ def _put(result_id: str, stored: StoredResult) -> None:
 
 
 def recall(dataset_id: str, result_id: str) -> StoredResult | None:
-    """The stored result, or None when it is gone or belongs to another dataset."""
+    """The stored result, or None when it is gone (deleted too) or belongs to another dataset."""
+    if results_store.was_deleted(result_id):
+        return None
     with _lock:
         stored = _results.get(result_id)
         if stored is not None:
@@ -220,7 +222,8 @@ def list_results(dataset_id: str) -> list[tuple[str, StoredResult]]:
     touching the order in which they drop out); after a restart, the newest
     KEEP from the results store."""
     with _lock:
-        items = {rid: r for rid, r in _results.items() if r.dataset_id == dataset_id}
+        items = {rid: r for rid, r in _results.items()
+                 if r.dataset_id == dataset_id and not results_store.was_deleted(rid)}
     for e in results_store.entries(dataset_id, KIND):
         if len(items) >= KEEP:
             break
