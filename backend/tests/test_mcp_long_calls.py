@@ -379,10 +379,11 @@ async def test_get_dataset_past_the_wait_is_a_job_and_asking_again_joins_it(clie
     assert {k: v for k, v in done.items() if k not in drop} == {k: v for k, v in quick.items() if k not in drop}
 
     real = dataset_manager.get_or_load_dataset
-    gate, opens = asyncio.Event(), []
+    gate, asked, opens = asyncio.Event(), asyncio.Event(), []
 
     async def slow(dataset_id):
         opens.append(dataset_id)
+        asked.set()
         await asyncio.wait_for(gate.wait(), 30)
         return await real(dataset_id)
 
@@ -394,6 +395,7 @@ async def test_get_dataset_past_the_wait_is_a_job_and_asking_again_joins_it(clie
     assert first["status"] == "running" and again["job_id"] == first["job_id"]
     monkeypatch.setattr(jobs, "QUICK_SECONDS", 20.0)
     waiting = asyncio.ensure_future(_call("get_dataset", {"dataset_id": did}))
+    await asyncio.wait_for(asked.wait(), 30)
     await asyncio.sleep(0.05)
     assert opens == [did]  # three calls, one open
     gate.set()

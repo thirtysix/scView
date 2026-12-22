@@ -110,6 +110,38 @@ def test_robust_matches_r(name):
     assert np.mean((res.padj < 0.05) == (genes["FDR"] < 0.05)) > 0.99
 
 
+@pytest.mark.parametrize("name", [*CASES, "paired_robust", "milo_paired_robust"])
+def test_prior_trend_on_r_inputs(name):
+    """Fed edgeR 5.0.0's own adjusted deviances and df, the prior's trend is limma's (1e-5: the
+    fixture's digits). milo_paired was 1e-2 off, by an amount that changed with the CPU: with span 1
+    the lowess window reached the rows of no weight or not by the rounding of a sum."""
+    _C, _X, genes, _fit = _case(name)
+    df = genes["df_residual_adj"]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s2 = np.where(df < eq._EB_MIN_DF, 0.0, genes["deviance_adj"] / df)
+    f = eq.fit_f_dist_robust_unequal_df if name.endswith("_robust") else eq.fit_f_dist_unequal_df
+    np.testing.assert_allclose(f(s2, df, genes["AveLogCPM"])[0], genes["s2_prior"], rtol=1e-5)
+
+
+def test_weighted_lowess_span_1_takes_every_point(monkeypatch):
+    """Zero-weight points beyond the last weighted one widen the window, whatever the weights' sum rounds to."""
+    rng = np.random.default_rng(4)
+    x = np.sort(rng.uniform(0, 10, 60))
+    y = np.sin(x) + rng.normal(0, 0.1, 60)
+    for scale in (1.0, 0.1, 1 / 3, 1e-3):
+        w = np.where(x > 7, 0.0, rng.uniform(0.1, 1, 60)) * scale
+        h = np.maximum(x - x[0], x[-1] - x)[:, None]
+        tw = (1 - (np.abs(x[None] - x[:, None]) / h) ** 3).clip(0) ** 3 * w
+        want = []
+        for i in range(60):
+            b = np.polyfit(x, y, 1, w=np.sqrt(tw[i]))
+            want.append(np.polyval(b, x[i]))
+        np.testing.assert_allclose(eq.weighted_lowess(x, y, w, 1.0, 0.0), want, rtol=1e-7, atol=1e-8)
+        with monkeypatch.context() as m:
+            m.setattr(eq, "_KERNELS", {})
+            np.testing.assert_allclose(eq.weighted_lowess(x, y, w, 1.0, 0.0), want, rtol=1e-7, atol=1e-8)
+
+
 @pytest.mark.parametrize("name", ["two_group_robust", "outliers_robust", "milo_like_robust"])
 def test_robust_prior_on_r_inputs(name):
     """Fed edgeR 5.0.0's own adjusted deviances and df (one-way designs), the robust prior is limma
