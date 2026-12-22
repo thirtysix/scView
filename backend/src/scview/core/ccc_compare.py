@@ -477,10 +477,21 @@ def recall(dataset_id: str, result_id: str) -> CompareResult | None:
 
 def remember(adaptor, result: CompareResult) -> None:
     """Store a comparison, and keep the last one for the co-pilot as long as the loaded dataset is."""
-    label = f"Ligand-receptor change: {result.condition} {result.b} vs {result.a}"
+    label = _label(f"Ligand-receptor change: {result.condition} {result.b} vs {result.a}", result.groupby)
     future = results_store.keep(adaptor, KIND, result, result_id=result.id,
                                 key=f"{result.groupby}|{result.condition}|{result.a}|{result.b}", label=label)
     result_facts.remember_last(adaptor, KIND, result, result.id if future is not None else None, label)
+
+
+def _label(change: str, groupby: str) -> str:
+    return f"{change}, between '{groupby}' groups"
+
+
+def _title(entry: dict) -> str:
+    """A stored comparison's label; before v1.08 it lacked the grouping column, which its key
+    starts with."""
+    label, groupby = entry.get("label") or "", str(entry.get("key") or "").partition("|")[0]
+    return label if not groupby or label.endswith(" groups") else _label(label, groupby)
 
 
 def export_table(r: CompareResult) -> pd.DataFrame:
@@ -526,5 +537,5 @@ def grounding_lines(adaptor, obs: pd.DataFrame, query: str = "", view_context: d
     numbers of the newest and those the question names, stale ones listed only)."""
     return result_facts.block(
         "Cell-cell communication compared between conditions",
-        result_facts.collect(adaptor, KIND, TAG, _describe, obs), query, view_context,
+        result_facts.collect(adaptor, KIND, TAG, _describe, obs, title=_title), query, view_context,
         ["- Expression-based predictions of signalling, not measured interactions."], fill=False)

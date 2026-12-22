@@ -706,10 +706,24 @@ _FAMILY_PREFIX = {
 }
 
 
+# A stored result's id in a tag (core/result_facts.py ``tag``: its first 8 characters).
+_RESULT_ID_RX = re.compile(r"[0-9a-f]{8,32}")
+
+
+def _result_id(tag: str) -> str | None:
+    """The stored result's id a citation names ("result:milo:9deb1b31"), or None."""
+    parts = [p.strip().lower() for p in tag.split(":") if p.strip()]
+    if len(parts) < 2 or parts[0] in ("dataset", "provenance", "preprocessing", "lit", "doc", "app"):
+        return None
+    return parts[-1] if _RESULT_ID_RX.fullmatch(parts[-1]) else None
+
+
 def resolve_tag(tag: str, refs: list[str]) -> list[str]:
     """Map a citation as the model wrote it to grounding source refs. Exact first,
     then tolerant: the model often writes ``[obs:stim]`` for ``result:groups:stim``,
-    ``[dataset]`` for ``dataset:summary`` or ``[provenance]`` for the recipe."""
+    ``[dataset]`` for ``dataset:summary`` or ``[provenance]`` for the recipe. The id of a
+    result that is not among them (deleted, or too old to be listed) names nothing: never
+    another result of its kind."""
     t = re.sub(r"\s*:\s*", ":", tag.strip())
     if t in refs:
         return [t]
@@ -745,6 +759,8 @@ def resolve_tag(tag: str, refs: list[str]) -> list[str]:
             exact = [r for r in fam_refs if r.lower().split(":")[-1] == last]
             if exact:
                 return exact
+            if rid := _result_id(t):
+                return [r for r in fam_refs if r.lower().endswith(":" + rid[:8])]
         if fam in ("obs", "groups", "annotation", "celltypes") and last:
             any_col = [r for r in refs if r.lower().startswith(("result:groups:", "result:celltypes:"))
                        and r.lower().split(":")[-1] == last]
@@ -942,6 +958,8 @@ def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list
             verdict, reason = "uncertain", (
                 f"Cites {', '.join('[' + r + ']' for r in old)}, computed before the data changed: its "
                 "numbers can't be checked until it is re-run.")
+        if verdict == "supported" and not resolved and any(_result_id(u) for u in unknown):
+            verdict, reason = "uncertain", "The result it cites is not in the facts given, so it can't be checked."
         lines = o.lines or [ln.raw for ln in ev.lines][: _EVIDENCE_LINES if resolved else 0]
         max_lines = _EVIDENCE_LINES
         if verdict == "uncertain" and resolved:  # what the judge reads: the lines about it
