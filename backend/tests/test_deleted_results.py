@@ -38,7 +38,7 @@ from scview.core import (
 )
 from tests import test_milo, test_mixscape
 from tests.test_copilot_all_results import _register, _StoredAdaptor
-from tests.test_copilot_every_kind import _ask, _chromvar, _mine
+from tests.test_copilot_every_kind import _ask, _change_data, _chromvar, _mine
 
 API = "/api/v1/datasets/k"
 
@@ -114,6 +114,7 @@ async def test_the_mixscape_tab_shows_the_classes_saved_in_the_file_only(client,
 
 
 async def test_a_deleted_de_result_is_not_found_by_id(client, dataset_manager, monkeypatch):
+    de_results.clear()  # kept by dataset id: other test files use "k" too
     adaptor = _served(monkeypatch, dataset_manager, test_milo.synthetic())
     row = SimpleNamespace(gene="G0", logfoldchange=1.0, pval=0.001, pval_adj=0.001, stat=2.0)
     a, b = (de_results.remember("k", [row], adaptor=adaptor, comparison={"mode": "groups", "group_a": g})
@@ -427,6 +428,9 @@ def test_a_deleted_chromvar_run_does_not_come_back_after_a_restart(tmp_path, mon
 
     first = _chromvar(adaptor, tmp_path)["run_id"]
     adaptor = _restart(tmp_path, adaptor)
+    assert known() == (first, True, 1)
+    _change_data(adaptor.adata)  # an earlier, stale run is not named in the deleted one's place
+    first = _chromvar(adaptor, tmp_path)["run_id"]
     assert known() == (first, True, 1)
     assert results_store.delete("k", first)
     results_store.keep(adaptor, "gsea", {"n": 1})  # another kind's write keeps the mark

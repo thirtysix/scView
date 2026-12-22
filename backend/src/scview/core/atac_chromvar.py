@@ -425,17 +425,23 @@ def publish(out_dir: Path, data_dir: str | Path, dataset_id: str, summary: dict[
             del _stats_cache[k]
 
 
+def _read_file(data_dir: str | Path, dataset_id: str) -> dict[str, Any] | None:
+    path = _folder(data_dir, dataset_id) / SUMMARY
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def read_summary(data_dir: str | Path, dataset_id: str) -> dict[str, Any] | None:
     """The saved run, or None: also once the user deleted it from the results, for the tab as for
     the co-pilot (its files stay beside the peak store until the next run replaces them)."""
     from scview.core import results_store
 
-    path = _folder(data_dir, dataset_id) / SUMMARY
-    try:
-        summary = json.loads(path.read_text())
-    except (OSError, ValueError):
+    summary = _read_file(data_dir, dataset_id)
+    if summary is None or results_store.was_deleted(str(summary.get("run_id")), dataset_id):
         return None
-    return None if results_store.was_deleted(str(summary.get("run_id")), dataset_id) else summary
+    return summary
 
 
 def stale_reason(summary: dict[str, Any], fingerprint: str | None) -> str | None:
@@ -604,13 +610,12 @@ def stale_lines(adaptor, data_dir: str | Path, dataset_id: str):
     check (``stale_reason``) or by the results list's."""
     from scview.core import result_facts, results_store
 
-    summary = read_summary(data_dir, dataset_id)
+    summary = _read_file(data_dir, dataset_id)
     old = []
-    if summary is None:  # deleted, or its files are gone: an earlier run's ranking is still among the results
+    if summary is None:  # its files are gone, its ranking is still among the results
         old = [result_facts.stale_fact(TAG, e) for e in result_facts.read_entries(adaptor, RESULT_KIND)[0]
                if e.get("stale") and not e["rerun"]]
-    else:
-        rid = str(summary["run_id"])
+    elif not results_store.was_deleted(rid := str(summary["run_id"]), dataset_id):
         reason = (stale_reason(summary, adaptor.cells_fingerprint())
                   or results_store.entry_stale(dataset_id, rid, adaptor))
         if reason:
