@@ -169,16 +169,29 @@ def de_text(r, top: int = TOP_GENES) -> tuple[str, list[str], str]:
                 f"fall along the levels (linear trend, adjusted p < {SIG_PADJ:g})",
                 [f"Rising most (log2FC per step): {genes(up)}", f"Falling most (log2FC per step): {genes(down)}"],
                 f"{r.label}: {n_up} rise, {n_down} fall")
-    n_up, n_down = int((ok & (lfc >= SIG_LFC)).sum()), int((ok & (lfc <= -SIG_LFC)).sum())
-    sig = (f"{n_up} genes up and {n_down} down in {a} (adjusted p < {SIG_PADJ:g}, |log2FC| >= "
-           f"{SIG_LFC:g})" if r.pvals_adj is not None else
-           "no adjusted p-values (logistic regression gives coefficients only)")
-    lines = [f"Most up in {a} (log2FC): {genes(up)}",
-             f"Most down in {a}, i.e. up in {b} (log2FC): {genes(down)}"]
+    if np.isfinite(padj).any():
+        n_up, n_down = int((ok & (lfc >= SIG_LFC)).sum()), int((ok & (lfc <= -SIG_LFC)).sum())
+        sig = f"{n_up} genes up and {n_down} down in {a} (adjusted p < {SIG_PADJ:g}, |log2FC| >= {SIG_LFC:g})"
+        lines = [f"Most up in {a} (log2FC): {genes(up)}",
+                 f"Most down in {a}, i.e. up in {b} (log2FC): {genes(down)}"]
+        short = f"{n_up} up, {n_down} down"
+    else:  # a logistic regression: stored with NaN p values, ranked by its coefficient
+        logreg = r.method == "logreg"
+        rank = np.asarray(r.stats, dtype=np.float64) if logreg else lfc
+        name = "coefficient" if logreg else "log2FC"
+
+        def ranked(sign: int) -> str:
+            idx = np.flatnonzero(np.isfinite(rank) & (sign * rank > 0))
+            idx = idx[np.argsort(-sign * rank[idx], kind="stable")][:top]
+            return ", ".join(f"{r.genes[i]} ({rank[i]:+.2g})" for i in idx) or "none"
+
+        short = "no p values" + (" (logistic regression gives coefficients only)" if logreg else "")
+        sig = f"{short}, so no genes can be counted as significant"
+        lines = [f"Highest in {a} by {name}: {ranked(1)}", f"Lowest in {a}, i.e. higher in {b}, by {name}: {ranked(-1)}"]
     if r.n_skipped:
         lines.append(f"{r.n_skipped:,} genes were not tested (detected in too few cells of either group)")
     return (f"{r.label}: {what}{sizes}; {len(r.genes):,} genes tested; {sig}", lines,
-            f"{r.label}: {n_up} up, {n_down} down")
+            f"{r.label}: {short}")
 
 
 def _bend_lines(bend: dict) -> list[str]:

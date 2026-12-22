@@ -72,6 +72,7 @@ class Fact:
     stale: str | None = None  # why it no longer describes the data; its numbers are then never given
     # A column and its groups' own lines: given instead of ``lines`` while one is highlighted.
     by_group: tuple[str, dict[str, list[str]]] | None = None
+    columns: tuple[str, ...] = ()  # the obs columns it reads: "leiden 3" names cluster 3
 
     def body(self, view_context: dict | None = None) -> list[str]:
         hl = (view_context or {}).get("highlighted")
@@ -139,10 +140,33 @@ def _names(term: str, text: str) -> bool:
         for w in words)
 
 
+def _names_short(term: str, columns: tuple[str, ...], text: str) -> bool:
+    """Whether ``text`` names a one-character group ("3", "B"): only after "cluster", "group" or
+    its column's name, alone or in a list ("clusters 1, 3 and 5", "group A vs B"). In its own
+    case, so "is this cluster a doublet" does not name group "A"."""
+    heads = "|".join(["clusters?", "groups?", *(re.escape(_norm(c).strip()) for c in columns)])
+    unit = r"(?!\s+(?:donors?|samples?|cells?|genes?|replicates?|patients?|conditions?|markers?)\b)"
+    return re.search(rf"(?<![a-z0-9])(?i:{heads})\s*[=:#]?\s*[\"']?"
+                     rf"(?:{re.escape(term)}|\w{{1,3}}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s*[&/+]\s*|\s+(?:and|or|vs\.?|versus)\s+)"
+                     rf"\w{{1,3}})*?(?:\s*,\s*(?:and\s+|or\s+)?|\s*[&/+]\s*|\s+(?:and|or|vs\.?|versus)\s+){re.escape(term)}{unit})"
+                     r"(?![A-Za-z0-9]|\.\d)", re.sub(r"[\s_\-]+", " ", text)) is not None
+
+
 def score(fact: Fact, text: str) -> int:
     """How many of the fact's terms ``text`` names."""
     t = f" {_norm(text)} "
-    return sum(1 for term in {_norm(x).strip() for x in fact.terms if x} if len(term) >= 2 and _names(term, t))
+    n = sum(1 for term in {_norm(x).strip() for x in fact.terms if x} if len(term) >= 2 and _names(term, t))
+    return n + sum(1 for term in {x.strip() for x in fact.terms if x}
+                   if len(term) == 1 and _names_short(term, fact.columns, text or ""))
+
+
+def _highlights(fact: Fact, view_context: dict | None) -> bool:
+    """Whether the highlighted group is a one-character term of the fact (of its column, when
+    the fact names its columns)."""
+    hl = (view_context or {}).get("highlighted")
+    if not isinstance(hl, dict) or len(value := str(hl.get("value") or "")) != 1:
+        return False
+    return value in fact.terms and (not fact.columns or hl.get("column") in fact.columns)
 
 
 def _view_text(view_context: dict | None) -> str:
@@ -173,7 +197,7 @@ def choose(facts: list[Fact], query: str = "", view_context: dict | None = None,
     view = _view_text(view_context)
     ranked = []
     for i, f in enumerate(facts):
-        s = score(f, query) * 2 + score(f, view)
+        s = score(f, query) * 2 + score(f, view) + _highlights(f, view_context)
         if screen and f.result_id and f.result_id == screen:
             s += SCREEN_BONUS
         ranked.append((-s, i))
@@ -348,14 +372,16 @@ def _describe(result_id: str | None, value: Any, describe: Callable[[Any], Descr
 
 def collect(adaptor: Any, kind: str, base: str, describe: Callable[[Any], Described],
             obs: pd.DataFrame | None, *, by_label: bool = False,
-            only: Callable[[dict[str, Any]], bool] | None = None, need_fingerprint: bool = False) -> list[Fact]:
+            only: Callable[[dict[str, Any]], bool] | None = None, need_fingerprint: bool = False,
+            title: Callable[[dict[str, Any]], str] | None = None) -> list[Fact]:
     """Every stored result of ``kind``, newest first, as facts tagged ``base``: the current
     ones described, the stale ones (also one whose columns, groups or cells are gone) by
     their label. Superseded ones are left out; ``by_label``: unless their label is not one
     of the newer results' (a kind whose key does not name the whole comparison). ``only``:
     the entries that are this fact's (cell-level DE shares its kind with pseudobulk DE).
     ``need_fingerprint``: a result stored without the data's fingerprint, whose staleness
-    nobody can tell, is listed like a stale one."""
+    nobody can tell, is listed like a stale one. ``title``: an entry's title, when its stored
+    label alone does not say what was compared."""
     try:
         with _lock:
             last = (_last.get(adaptor) or {}).get(kind)
@@ -367,26 +393,31 @@ def collect(adaptor: Any, kind: str, base: str, describe: Callable[[Any], Descri
         last = None
     if only is not None:
         entries = [e for e in entries if only(e)]
+    if title is not None:
+        entries = [{**e, "label": title(e)} for e in entries]
     out: list[Fact] = []
     labels: set[str] = set()
-    pending = None  # the last run's label while its store entry is not there
+    name = "label" if by_label else "key"
+    pending = None  # what the last run compared (``name``), while its store entry is not there
     n_current = 0
 
     def fact(d: Described, label: str, rid: str | None, when: float | None) -> Fact:
         return Fact(ref=tag(base, rid), title=label, detail=d.detail, lines=d.lines, terms=d.terms,
-                    when=when, result_id=rid, by_group=d.by_group)
+                    when=when, result_id=rid, by_group=d.by_group,
+                    columns=tuple(c for c in d.columns if c))
 
     if last is not None and all(e["id"] != last.result_id for e in entries):  # not written yet, or never
         d = _describe(last.result_id, last.value, describe)
         if d.fits(obs):
             out.append(fact(d, last.label, last.result_id, None))
-            pending = last.label
-            labels.add(pending)
+            handed = results_store.unlisted(did, last.result_id) if did and last.result_id else None
+            pending = last.label if by_label else (handed or {}).get("key")
+            labels.add(last.label)
             n_current += 1
     for e in entries:
         label = e.get("label") or ""
         superseded = e.get("status") == "superseded" and (label in labels or not by_label)
-        if superseded or label == pending or (e.get("stale") and e["rerun"]):
+        if superseded or (pending is not None and e.get(name) == pending) or (e.get("stale") and e["rerun"]):
             continue  # the same comparison was run again since
         labels.add(label)
         if e.get("stale"):
