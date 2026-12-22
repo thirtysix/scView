@@ -13,6 +13,10 @@ All notable changes to scView are documented here. The format is based on
 ### Fixed
 - Milo: p values and spatial FDR come in full in the API and the CSV. They were rounded to 6 decimals, so every value
   below 0.0000005 read 0. Which neighbourhoods are significant does not change.
+- Deleting a stored result removes it everywhere at once. Milo neighbourhood selection, the Mixscape tab, enrichment and
+  overlap of a DE result, ligand-receptor and ATAC downloads and the cluster report could keep using the deleted run
+  until the dataset was reloaded. They now use the newest remaining run, or say that none was run.
+- Selecting a Milo neighbourhood always uses the run on screen, not the dataset's latest run.
 
 ## [1.7.0] - 2026-12-22
 
