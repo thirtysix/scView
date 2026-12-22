@@ -231,7 +231,10 @@ def weighted_lowess(x: np.ndarray, y: np.ndarray, w: np.ndarray, span: float, de
     xs, ys, ws = x[o], y[o], w[o]
     if n == 1:
         return y.copy()
-    target = span * ws.sum()
+    # Span 1: every point, also those of no weight beyond the last weighted one (black-box: limma's
+    # trend to 5e-7). Asked for as the whole weight, rounding of the running sum decided whether the
+    # window went on to them, so the trend moved by 1.5% between CPU types.
+    target = span * ws.sum() if span < 1.0 else np.inf
     a = _anchor_index(xs, delta)
     x0 = xs[a]
     k = _kernels().get("wlowess")

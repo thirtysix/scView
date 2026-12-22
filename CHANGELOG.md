@@ -6,6 +6,12 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- edgeR quasi-likelihood and Milo with 500 or fewer genes or neighbourhoods, some of them without residual degrees of
+  freedom (paired designs where a condition is empty): the trend of the prior variance matches limma's. It was up to 1.5%
+  off in our test case, by an amount that depended on the computer's processor. P values move by up to 0.17 orders of
+  magnitude on 18 test inputs, and no call at FDR 0.1 changes; Milo on Kang PBMC (858 and 871 neighbourhoods) is identical.
+
 ## [1.8.0] - 2026-12-22
 
 ### Changed
