@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-23
+
 ### Fixed
 - chromVAR: the Accessibility tab and MCP call a run out of date by the co-pilot's rule, also when a step changed the data
   on the same cells (a new normalisation, for example). The tab showed such a run as current.
