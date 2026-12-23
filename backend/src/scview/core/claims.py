@@ -211,6 +211,7 @@ def _clean(md: str) -> tuple[str, set[str]]:
     ticked = {t.strip() for t in _TICK_RX.findall(md)}
     s = _LIST_RX.sub("", md)
     s = s.replace("**", "").replace("`", "")
+    s = re.sub("(?<![\\d%])\u2212", "-", s)  # a model writes a true minus sign; between two numbers it is a range
     if s.lstrip().startswith("|"):
         s = " ; ".join(c.strip() for c in s.strip().strip("|").split("|"))
     s = re.sub(r"\s+([.,;:!?)])", r"\1", re.sub(r"\s+", " ", s))
@@ -483,6 +484,7 @@ class _Outcome:
     found_at: set[int] = field(default_factory=set)    # positions of matched atoms
     missing_at: dict[int, str] = field(default_factory=dict)
     conflicts: list[str] = field(default_factory=list)
+    rivals: list[Num] = field(default_factory=list)    # the claim's number behind each conflict
     lines: list[str] = field(default_factory=list)
     hard_found: int = 0
 
@@ -599,6 +601,7 @@ def _check_atoms(sc: Scan, ev: Evidence, *, second: bool = False) -> _Outcome:
             e, ln = rival
             who = f"{n.group} " if n.group else ""
             out.conflicts.append(f"says {who}{n.raw}; the fact has {e.raw}")
+            out.rivals.append(n)
             use(ln.raw)
         elif not n.soft:
             out.missing.append(n.raw)
@@ -613,6 +616,23 @@ _FUNCTION_WORDS = frozenset((
     "both each all any here there their they them we our you your i e g ie eg vs via per while "
     "where when what how not no").split())
 _WORD_RX = re.compile(r"[A-Za-z][A-Za-z'\-]*")
+
+
+def _group_line(n: Num, ev: Evidence) -> str | None:
+    """The fact line that gives ``n``'s own group this number: a number of that group, or one on a line that
+    names no other group ("TF motif candidates, cluster 1: JUND 28/98")."""
+    if n.group is None:
+        return None
+    for ln in ev.lines:
+        alone = {g for _, g in ln.scan.groups} == {n.group}
+        if any((e.group == n.group or (alone and e.group is None))
+               and _value_match(n, e) and _kw_compat(n.keyword, e.keyword) for e in ln.scan.nums):
+            return ln.raw
+    return None
+
+
+def _kind(ref: str) -> str:
+    return ":".join(ref.split(":")[:2])
 
 
 def _genes_only_and_says_more(sc: Scan, o: _Outcome) -> bool:
@@ -918,6 +938,18 @@ def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list
         ev = evidence_for(tuple(current or resolved))
         o = _check_atoms(sc, ev)
         elsewhere = False
+        excused: list[str] = []
+        if o.rivals and resolved and len(o.rivals) == len(o.conflicts):
+            # The group has that number in a fact of another kind ("cluster 0 (4,587 cells) holds most CD4 T
+            # (2,542)", citing only the labels fact): perhaps a citation left out, so uncertain, never supported.
+            # Another run of the cited kind is no excuse: that is one run's number under the other's tag.
+            kinds = {_kind(r) for r in resolved}
+            others = tuple(r for r in refs if r not in stale and _kind(r) not in kinds)
+            found_in = [_group_line(n, evidence_for(others)) if others else None for n in o.rivals]
+            if all(found_in):
+                excused = [f"{n.raw} for {n.group}" for n in o.rivals]
+                o.lines += [ln for ln in found_in if ln not in o.lines]
+                o.conflicts = []
         if resolved and o.missing and not o.conflicts and not old:
             # Right number, wrong citation? Look for the missing atoms in all the
             # facts; this can only upgrade the claim, never refute it.
@@ -939,6 +971,8 @@ def check_answer(answer: str, sources: list, context: str, vocab: Vocab) -> list
         found = ", ".join(o.found[:6])
         if o.conflicts:
             verdict, reason = "refuted", "; ".join(o.conflicts[:2]) + "."
+        elif excused:
+            verdict, reason = "uncertain", f"The fact cited does not give {', '.join(excused[:3])}; another fact does."
         elif o.hard_found and not o.missing and qualifier:
             verdict, reason = "uncertain", f"{found} match, but the {qualifier} needs a reading."
         elif o.hard_found and not o.missing and _genes_only_and_says_more(sc, o):

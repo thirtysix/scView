@@ -1142,7 +1142,9 @@ def _describe(r: dict):
 
     def text(g: dict, n: int) -> str:
         sig = [x for x in g["rows"] if x["padj"] < 0.05][:n]
-        return (f"- TF motif candidates, {g['group']}: "
+        name = str(g["group"])
+        name = f"cluster {name}" if name.isdigit() else name  # the claims check reads a bare number as a number
+        return (f"- TF motif candidates, {name}: "
                 + ("; ".join(_row_text(x) for x in sig) or "none with padj < 0.05"))
 
     column = r["column"]

@@ -376,7 +376,7 @@ def scan_stale_reason(params: dict | None) -> str | None:
     if ((params or {}).get("scan_format") or 1) >= FORMAT:
         return None
     return ("the motif hits came from a scan before scView 1.7, which corrected for the peaks' base frequencies with the "
-            "wrong sign: scan the peaks and run it again")
+            "wrong sign: run it again (it needs a new peak scan if there has been none since)")
 
 
 def save_table(t: PeakMotifTable, path: Path) -> None:

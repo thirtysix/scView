@@ -731,17 +731,26 @@ _X_FLOOR = 1e-12
 _SPAN_SMALL_N = 500
 
 
+# Bounds of the trend's weights, as multiples of their 75% quantile over all values, those left out (weight 0)
+# included. Black-box: limma 4.0.1's fitFDistUnequalDF1 perturbed one value at a time gives its smoother's
+# weights; 59 inputs. With over 75% of the values left out the quantile is 0 and the kept ones weigh the same.
+_WEIGHT_Q, _WEIGHT_LO, _WEIGHT_HI = 0.75, 1e-8, 100.0
+
+
 def _log_scale_base(x: np.ndarray, df1: np.ndarray, keep: np.ndarray, weights: np.ndarray,
                     covariate: np.ndarray | None, span: float | None) -> np.ndarray:
     """Per value, the weighted mean (or, with a covariate, the weighted lowess trend) of
     e = log x - digamma(df1/2) + log(df1/2), whose expectation is log s0^2 - digamma(d0/2) + log(d0/2)
     (Smyth 2004, section 6.2). The weights are 1/trigamma(df1/2), the inverse of e's chi-square
-    variance, times the prior weights; values not kept weigh 0."""
+    variance, times the prior weights; values not kept weigh 0. For the trend they are bounded
+    (``_WEIGHT_Q``), for the mean they are not."""
     half = np.where(keep, df1, 1.0) / 2.0
     e = np.where(keep, np.log(x) - special.digamma(half) + np.log(half), 0.0)
     w = np.where(keep, weights / special.polygamma(1, half), 0.0)
     if covariate is None:
         return np.full(len(x), float(np.sum(w * e) / np.sum(w)))
+    typical = float(np.quantile(w, _WEIGHT_Q))
+    w = np.where(w > 0, np.clip(w, _WEIGHT_LO * typical, _WEIGHT_HI * typical) if typical > 0 else 1.0, 0.0)
     cov = np.asarray(covariate, dtype=np.float64)
     if span is None:
         span = choose_lowess_span(len(x), small_n=_SPAN_SMALL_N)

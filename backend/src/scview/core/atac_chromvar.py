@@ -451,6 +451,15 @@ def stale_reason(summary: dict[str, Any], fingerprint: str | None) -> str | None
     return atac_motifs.scan_stale_reason(summary)
 
 
+def out_of_date(adaptor, dataset_id: str, summary: dict[str, Any]) -> str | None:
+    """Why the saved run no longer describes the data, or None: by its own check (``stale_reason``) or by the
+    results list's (a step that changed the data ran since). The one rule, for the tab, MCP and the co-pilot."""
+    from scview.core import results_store
+
+    return (stale_reason(summary, adaptor.cells_fingerprint())
+            or results_store.entry_stale(dataset_id, str(summary["run_id"]), adaptor))
+
+
 def _alignment(data_dir: str | Path, dataset_id: str, obs_names: Iterable) -> np.ndarray:
     """The run's position of each of the dataset's cells; ``ChromVarError`` when one is not in the run."""
     with ModalityStore(_folder(data_dir, dataset_id) / f"{STORE}.h5") as store:
@@ -606,8 +615,7 @@ def grounding_lines(data_dir: str | Path, dataset_id: str, fingerprint: str | No
 
 def stale_lines(adaptor, data_dir: str | Path, dataset_id: str):
     """For the co-pilot: the chromVAR run that no longer describes the data, listed without numbers. A dataset
-    holds one run (the next replaces its files), so the current one keeps the bare tag. Stale by the run's own
-    check (``stale_reason``) or by the results list's."""
+    holds one run (the next replaces its files), so the current one keeps the bare tag. Stale by ``out_of_date``."""
     from scview.core import result_facts, results_store
 
     summary = _read_file(data_dir, dataset_id)
@@ -616,8 +624,7 @@ def stale_lines(adaptor, data_dir: str | Path, dataset_id: str):
         old = [result_facts.stale_fact(TAG, e) for e in result_facts.read_entries(adaptor, RESULT_KIND)[0]
                if e.get("stale") and not e["rerun"]]
     elif not results_store.was_deleted(rid := str(summary["run_id"]), dataset_id):
-        reason = (stale_reason(summary, adaptor.cells_fingerprint())
-                  or results_store.entry_stale(dataset_id, rid, adaptor))
+        reason = out_of_date(adaptor, dataset_id, summary)
         if reason:
             old = [result_facts.stale_fact(TAG, {
                 "id": rid, "label": f"chromVAR motif variability ({summary['n_cells']:,} cells)",

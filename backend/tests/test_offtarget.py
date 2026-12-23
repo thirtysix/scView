@@ -345,3 +345,10 @@ def test_cell_type_enrichment_needs_specificity():
     assert ot._verdict(tissue, {"category": "enriched", "tau": 0.8}) == "restricted"
     assert ot._verdict({"category": "group_enriched", "tau": 0.7}, {"category": "enhanced", "tau": 0.3}) == "restricted"
     assert ot._verdict(None, {"category": "enriched", "tau": 0.9}) == "restricted"
+
+
+def test_the_downloads_are_the_pinned_releases_own():
+    """www.proteinatlas.org serves the newest release: since 26.0 (2026-11-10) its files fail the pinned sums and
+    a new install had no off-target check."""
+    host = f"https://v{ot.HPA_VERSION.split('.')[0]}.proteinatlas.org/"
+    assert all(f.url.startswith(host) for f in ot.FILES.values())

@@ -54,6 +54,11 @@ MAX_FULL = 3  # results of one kind with their numbers in the context
 MAX_LISTED = 12  # results of one kind with an index line
 MAX_STALE = 5  # out-of-date results of one kind with a line
 ID_CHARS = 8  # of the result id, in its tag
+# A question about several results of a kind ("each of the two Milo runs", "every result"): the next newest
+# are given with their numbers too, also for a kind kept short (``fill`` False)
+_SEVERAL_RX = re.compile(
+    r"\b(?:runs|results|checks|comparisons|analyses|clusterings|(?:each|both|all) of (?:them|those|these)|"
+    r"(?:each|every|per) (?:[\w'-]+ ){0,2}(?:run|result|check|comparison|clustering|column|analysis))\b", re.I)
 SCREEN_BONUS = 100  # the result on screen outranks any word match
 
 
@@ -240,7 +245,8 @@ def block(heading: str, facts: list[Fact], query: str = "", view_context: dict |
     """The context lines for one kind's results and a ``(ref, detail, evidence, stale)`` per
     result for its ChatSource. One result: its numbers under ``heading``. Several: an
     index line each (newest first), then the numbers of the ones ``choose`` picks (without
-    ``fill``, a shorter context: only the newest and those named or on screen). Stale
+    ``fill``, a shorter context: only the newest and those named or on screen, unless the
+    question asks about several, ``_SEVERAL_RX``). Stale
     results come last, listed only, and are never among those ``choose`` picks from."""
     notes = notes or []
     old_lines, old_cites = _stale_lines([f for f in facts if f.stale])
@@ -252,7 +258,7 @@ def block(heading: str, facts: list[Fact], query: str = "", view_context: dict |
         lines = [f"\n## {heading}", f"- {f.detail} [{f.ref}].", *f.body(view_context), *notes]
         return [*lines, *old_lines], [(f.ref, f.detail, "\n".join(lines[1:]), False), *old_cites]
     listed = facts[:MAX_LISTED]
-    full = set(choose(listed, query, view_context, fill=fill))
+    full = set(choose(listed, query, view_context, fill=fill or bool(_SEVERAL_RX.search(query or ""))))
     lines = [f"\n## {heading}: {len(facts)} results, newest first (cite each by its own tag)"]
     for i, f in enumerate(listed):
         shown = "numbers below" if i in full else "listed only, its numbers are not in this context"

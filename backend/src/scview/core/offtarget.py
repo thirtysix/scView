@@ -178,11 +178,13 @@ class HpaFile:
         return self.url.rsplit("/", 1)[-1]
 
 
+# The release's own host: www.proteinatlas.org serves the newest release (26.0 since 2026-11-10), whose files
+# do not match these sums.
 FILES: dict[str, HpaFile] = {
     "tissue": HpaFile(
         kind="tissue",
         label="HPA tissue RNA consensus",
-        url="https://www.proteinatlas.org/download/tsv/rna_tissue_consensus.tsv.zip",
+        url="https://v25.proteinatlas.org/download/tsv/rna_tissue_consensus.tsv.zip",
         sha256="b001903da23f802c8dfbd1b6b3a8c20b831fedd4932f4bb721b06622d83ae60b",  # 5,293,680 bytes
         label_column="Tissue",
         value_column="nTPM",
@@ -192,7 +194,7 @@ FILES: dict[str, HpaFile] = {
     "cell_type": HpaFile(
         kind="cell_type",
         label="HPA single-cell type RNA",
-        url="https://www.proteinatlas.org/download/tsv/rna_single_cell_type.tsv.zip",
+        url="https://v25.proteinatlas.org/download/tsv/rna_single_cell_type.tsv.zip",
         sha256="2ddd3d90fb050a8efea508792ba7741c510fb5aa3d89f352aab99794ec2c9d64",  # 16,346,850 bytes
         label_column="Cell type",
         value_column="nCPM",
@@ -388,7 +390,7 @@ def load_table(kind: str, dest: Path | None = None, *, auto_download: bool | Non
                 logger.warning("Could not install %s: %s", spec.label, e)
                 raise HpaUnavailable(
                     f"The {spec.label} table is not downloaded yet and fetching it failed ({e}). scView "
-                    "fetches it once from www.proteinatlas.org; check the internet connection and try "
+                    "fetches it once from v25.proteinatlas.org; check the internet connection and try "
                     "again.") from e
         mtime = path.stat().st_mtime
         hit = _loaded.get((kind, str(path)))

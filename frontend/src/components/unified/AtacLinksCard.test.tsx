@@ -133,4 +133,13 @@ describe("AtacLinksCard", () => {
     expect(await screen.findByText(/no variable genes yet/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Find links" })).toBeDisabled();
   });
+
+  it("asks again after a failed download of the gene positions", async () => {
+    api.getLinksEstimate.mockRejectedValueOnce(new Error("Could not download GENCODE v44 gene positions. Check the network and try again."));
+    render(<AtacLinksCard datasetId="d" state={STATE} columns={[]} onLocus={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("atac-links-estimate")).toBeInTheDocument();
+    expect(screen.queryByText(/Could not download/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Find links" })).toBeEnabled();
+  });
 });
