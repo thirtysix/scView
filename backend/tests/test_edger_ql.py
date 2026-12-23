@@ -123,6 +123,28 @@ def test_prior_trend_on_r_inputs(name):
     np.testing.assert_allclose(f(s2, df, genes["AveLogCPM"])[0], genes["s2_prior"], rtol=1e-5)
 
 
+def _cap_cases() -> dict[str, np.ndarray]:
+    t = np.genfromtxt(FIX / "unequal_df_cap.tsv", names=True, dtype=None, encoding="utf-8")
+    return {str(c): t[t["case"] == c] for c in np.unique(t["case"])}
+
+
+@pytest.mark.parametrize("case", ["cov_60_0.76", "nocov_60_0.76", "pwwide_60_0", "robust_60_0.76", "robust_60_0.9"])
+def test_prior_with_most_values_without_df(case):
+    """The trend's weights stay within 1e-8 to 100 times their 75% quantile, so with over 75% of the values
+    left out (Milo, most neighbourhoods in one condition) the rest weigh the same: limma 4.0.1's scale and
+    df. The scale was up to 2.4 times limma's here before v1.09. Without a covariate nothing is bounded."""
+    t = _cap_cases()[case]
+    cov = None if case.startswith("nocov") else t["cov"]
+    if case.startswith("robust"):
+        scale, d0, each = eq.fit_f_dist_robust_unequal_df(t["x"], t["df"], cov)
+        if np.isfinite(t["shr"]).all():
+            np.testing.assert_allclose(each, t["shr"], rtol=1e-4)
+    else:
+        scale, d0 = eq.fit_f_dist_unequal_df(t["x"], t["df"], cov, prior_weights=t["pw"])
+    np.testing.assert_allclose(scale, t["scale"], rtol=1e-4)
+    assert d0 == pytest.approx(t["df2"][0], rel=1e-4)
+
+
 def test_weighted_lowess_span_1_takes_every_point(monkeypatch):
     """Zero-weight points beyond the last weighted one widen the window, whatever the weights' sum rounds to."""
     rng = np.random.default_rng(4)

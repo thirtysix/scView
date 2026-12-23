@@ -144,3 +144,14 @@ steps <- do.call(rbind, lapply(c(1:6, 200), function(k) {
   mu <- mglmLevenberg(Y, model.matrix(~donor + cond), dispersion = 0.05, offset = log(lib), maxit = k)$fitted.values
   data.frame(maxit = k, row = seq_len(nrow(Y)), y = Y, mu = format(mu, digits = 15)) }))
 write.table(steps, "levenberg.tsv", sep = "\t", row.names = FALSE, quote = FALSE)
+
+# unequal_df_cap.tsv (limma 4.0.1, R 4.6.2): the prior alone where the trend's weights are bounded. Five of the
+# inputs of this loop: prior weights over 7 decades, and 76-90% of the values without df.
+suppressPackageStartupMessages(library(limma))
+set.seed(21); meta<-NULL; id<-0
+for(n in c(60,300,900)) for(fr in c(0,.5,.74,.76,.9)) for(mode in c("cov","nocov","pw","pwwide","robust")){ id<-id+1
+ df<-runif(n,.5,12); df[runif(n)<fr]<-10^runif(1,-8,-3); if(id%%4==0) df[sample(n,3)]<-c(60,300,2000); cov<-rnorm(n,8,2)
+ x<-exp(.2*sin(cov))*rf(n,pmax(df,1),c(4,20,1e6)[1+id%%3]); x[df<.01]<-0; if(mode=="robust") x[which(df>1)[1:3]]<-x[which(df>1)[1:3]]*30
+ pw<-if(mode=="pw") runif(n,.01,1) else if(mode=="pwwide") 10^runif(n,-4,3) else NULL
+ r<-fitFDistUnequalDF1(x,df,covariate=if(mode!="nocov") cov,prior.weights=pw,robust=mode=="robust"); 
+ write.table(format(cbind(x,df,cov,pw=if(is.null(pw))1 else pw,scale=r$scale,df2=r$df2,shr=if(is.null(r$df2.shrunk)) NaN else r$df2.shrunk),digits=16),sprintf("/w/r_%03d_%s_%d_%g.txt",id,mode,n,fr),row.names=F,quote=F)}
