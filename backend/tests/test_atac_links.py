@@ -9,6 +9,7 @@ from pathlib import Path
 
 import anndata as ad
 import h5py
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
@@ -507,6 +508,27 @@ async def test_no_variable_genes_says_so(client, seeded):
     assert r.status_code == 422 and "variable genes" in r.json()["detail"]
     r = await client.post(f"{API}/datasets/nohv/atac/links", json={"genes": "all"})
     assert [e for e, _ in _events(r.text)][-1] == "complete"
+
+
+async def test_a_failed_gene_table_download_is_a_503_and_works_the_next_time(client, seeded, monkeypatch):
+    """The estimate fetches the gene positions of a genome on its first use: a network failure is not the
+    request's fault (it was a 422), and the same request works once the network does."""
+    did, _a = _register_world(seeded)
+    table = gene_annotation._table_path(seeded.data_dir, "GRCh38")
+    kept = table.read_bytes()
+    table.unlink()
+    gene_annotation.clear_cache()
+
+    def offline(*_a, **_k):
+        raise httpx.ConnectError("no route to host")
+
+    with monkeypatch.context() as m:
+        m.setattr(gene_annotation.httpx, "Client", offline)
+        for path in ("links/estimate", "links"):
+            r = await client.post(f"{API}/datasets/{did}/atac/{path}", json={})
+            assert r.status_code == 503 and "try again" in r.json()["detail"], r.text
+    table.write_bytes(kept)
+    assert (await client.post(f"{API}/datasets/{did}/atac/links/estimate", json={})).status_code == 200
 
 
 async def test_one_run_at_a_time(client, seeded):

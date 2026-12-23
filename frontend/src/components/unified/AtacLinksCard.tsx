@@ -67,6 +67,7 @@ export function AtacLinksCard({
   const [values, setValues] = useState<string[]>([]);
   const [estimate, setEstimate] = useState<LinksEstimate | null>(null);
   const [estimateError, setEstimateError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [runs, setRuns] = useState<LinksRun[]>([]);
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("p");
@@ -123,7 +124,7 @@ export function AtacLinksCard({
       clearTimeout(handle);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- estimateKey stands for the choices
-  }, [datasetId, estimateKey, listEmpty, noCells]);
+  }, [datasetId, estimateKey, listEmpty, noCells, attempt]);
 
   // The page in view: the table's search and sort are the backend's, over every link.
   const linksId = links?.id;
@@ -264,6 +265,11 @@ export function AtacLinksCard({
         </p>
       )}
       <RequestError message={estimateError} />
+      {estimateError && (  // a failed download of the gene positions can work the next time
+        <button type="button" onClick={() => setAttempt((n) => n + 1)} className="text-[11px] text-primary hover:underline">
+          Try again
+        </button>
+      )}
       <AtacRunStatus datasetId={datasetId} kind="links" />
       <RequestError message={error} />
       {runs.length > 1 && (

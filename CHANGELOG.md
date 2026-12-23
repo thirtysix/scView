@@ -7,6 +7,11 @@ All notable changes to scView are documented here. The format is based on
 ## [Unreleased]
 
 ### Fixed
+- chromVAR: the Accessibility tab and MCP call a run out of date by the co-pilot's rule, also when a step changed the data
+  on the same cells (a new normalisation, for example). The tab showed such a run as current.
+- Peak-gene links: a failed download of the gene positions is reported as a temporary failure (503, was 422), and the card
+  has a "Try again" button. Find links stayed off until another choice was made.
+- The note on motif results from before 1.7 no longer asks for a peak scan that has been done.
 - edgeR quasi-likelihood and Milo with 500 or fewer genes or neighbourhoods, some of them without residual degrees of
   freedom (paired designs where a condition is empty): the trend of the prior variance matches limma's. It was up to 1.5%
   off in our test case, by an amount that depended on the computer's processor. P values move by up to 0.17 orders of

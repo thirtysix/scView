@@ -134,10 +134,11 @@ def _http(e: atac.AtacError | cv.ChromVarError) -> HTTPException:
     return HTTPException(status_code=e.status, detail=str(e))
 
 
-def _chromvar_state(summary: dict[str, Any], fingerprint: str | None) -> dict[str, Any]:
+def _chromvar_state(adaptor, dataset_id: str, summary: dict[str, Any]) -> dict[str, Any]:
+    """The saved run for the tab. In a worker thread: the check may hash the cells and label columns."""
     keep = ("run_id", "n_cells", "n_peaks_used", "n_peaks_no_counts", "n_peaks_left_out", "n_peaks_nonstandard", "seed", "iterations", "w", "bs",
             "genome", "seconds", "peak_mb", "created_at", "method")
-    reason = cv.stale_reason(summary, fingerprint)
+    reason = cv.out_of_date(adaptor, dataset_id, summary)
     return {**{k: summary.get(k) for k in keep}, "stale": reason is not None, "stale_reason": reason,
             "ranking": cv.ranking(summary, 100), "caveats": cv.CAVEATS, "citation": cv.CITATION}
 
@@ -174,7 +175,7 @@ async def state(
             "files": {"genome": genome_seq.status(dm.data_dir, genome), "genome_auto": settings.GENOME_AUTO_DOWNLOAD,
                       "jaspar": {"name": jaspar.name, "url": jaspar.url, "size": jaspar.size,
                                  "downloaded": am.jaspar_path(dm.data_dir).is_file()}, "jaspar_auto": settings.TF_MOTIFS_AUTO_DOWNLOAD},
-            "chromvar": _chromvar_state(summary, adaptor.cells_fingerprint()) if summary else None,
+            "chromvar": _chromvar_state(adaptor, dataset_id, summary) if summary else None,
             "chromvar_estimate": {"n_cells": n_cells, "estimate_seconds": round(cv.estimate_seconds(nnz, cv.N_ITERATIONS, mean_hits)),
                                   "estimate_bytes": cv.estimate_bytes(n_cells, peaks.n_peaks, 879, cv.N_ITERATIONS, mean_hits),
                                   "disk_bytes": cv.estimate_disk_bytes(n_cells, 879), "iterations": cv.N_ITERATIONS},
@@ -472,8 +473,9 @@ async def run_chromvar(dataset_id: str, body: ChromVarRequest, dm: DatasetManage
         await atac_api._save(dm, dataset_id, fingerprint, (), (), "chromVAR",  # noqa: SLF001
                              lambda data: cv.record(data, summary, resources))
         await asyncio.to_thread(cv.publish, out_dir, dm.data_dir, dataset_id, summary)
-        cv.keep(await _adaptor(dm, dataset_id), summary)
-        return {**_chromvar_state(summary, fingerprint), "resources": res}
+        now = await _adaptor(dm, dataset_id)
+        cv.keep(now, summary)
+        return {**await asyncio.to_thread(_chromvar_state, now, dataset_id, summary), "resources": res}
 
     start = {"n_cells": int(rows.size), "n_peaks": peaks.n_peaks, "seed": body.seed, "iterations": cv.N_ITERATIONS,
              "estimate_seconds": round(cv.estimate_seconds(nnz, cv.N_ITERATIONS, mean_hits)), "estimate_bytes": need,
@@ -490,7 +492,7 @@ async def get_chromvar(dataset_id: str, dm: DatasetManager = Depends(get_dataset
     summary = await asyncio.to_thread(cv.read_summary, dm.data_dir, dataset_id)
     if summary is None:
         return None
-    return _chromvar_state(summary, await asyncio.to_thread(adaptor.cells_fingerprint))
+    return await asyncio.to_thread(_chromvar_state, adaptor, dataset_id, summary)
 
 
 def _summary_or_404(dm: DatasetManager, dataset_id: str) -> dict[str, Any]:

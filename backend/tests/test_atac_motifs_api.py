@@ -323,6 +323,28 @@ async def test_chromvar_stale_after_the_cells_change(client, dataset_manager, an
     assert cv.grounding_lines(dataset_manager.data_dir, did, adaptor.cells_fingerprint()) == ([], "")
 
 
+async def test_chromvar_reads_the_same_in_the_tab_and_the_copilot_after_a_data_step(client, dataset_manager, annotated, inputs):
+    """A step that changed the data after the run, on the same cells: the co-pilot called the run stale and the
+    tab did not. Both use ``out_of_date`` now."""
+    did, *_ = _register_multiome(dataset_manager)
+    url = f"{API}/datasets/{did}/atac/motifs"
+    await _scan(client, did)
+    await client.post(f"{url}/chromvar", json={})
+    results_store.flush()
+    adaptor = dataset_manager._datasets[did]
+
+    async def seen() -> list:
+        lines, _ = cv.grounding_lines(dataset_manager.data_dir, did, adaptor.cells_fingerprint(), adaptor)
+        tab, route = (await client.get(url)).json()["chromvar"], (await client.get(f"{url}/chromvar")).json()
+        assert tab["stale_reason"] == route["stale_reason"]
+        return [tab["stale"], route["stale"], not lines, bool(cv.stale_lines(adaptor, dataset_manager.data_dir, did)[1])]
+
+    assert await seen() == [False] * 4
+    provenance.record_step(adaptor.adata, step="normalization", tool="t", params={})
+    assert await seen() == [True] * 4
+    assert "normalisation rerun" in (await client.get(url)).json()["chromvar"]["stale_reason"]
+
+
 async def test_a_client_going_away_stops_chromvar_and_keeps_nothing(dataset_manager, annotated, inputs):
     """The stop flag ends the child; ``_events``' closers remove what it wrote."""
     did, *_ = _register_multiome(dataset_manager)

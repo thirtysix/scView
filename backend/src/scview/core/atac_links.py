@@ -493,7 +493,7 @@ def gene_positions(adata, names: list[str], genome: str | None, data_dir: str | 
     try:
         table = gene_annotation.load(genome, data_dir, auto_download=auto_download)
     except gene_annotation.AnnotationError as e:
-        raise AtacError(str(e), 422) from e
+        raise AtacError(str(e), e.status) from e
     known = atac._dataset_genes(adata).drop_duplicates("name").set_index("name")["gene_id"]
     return place_genes(names, known.to_dict(), table)
 

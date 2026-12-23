@@ -63,7 +63,15 @@ _cache: dict[tuple[str, str], pd.DataFrame] = {}
 
 
 class AnnotationError(RuntimeError):
-    """The sentence says which genome, and what to do."""
+    """The sentence says which genome, and what to do. ``status``: a route's HTTP status for it."""
+
+    status = 422
+
+
+class DownloadError(AnnotationError):
+    """The gene table could not be fetched now; the same request can work later."""
+
+    status = 503
 
 
 def canonical_genome(name: str | None) -> str:
@@ -130,11 +138,11 @@ def _fetch(release: Release, data_dir: str | Path) -> None:
                 for chunk in resp.iter_bytes():
                     size += len(chunk)
                     if size > MAX_DOWNLOAD_BYTES:
-                        raise AnnotationError(f"The {release.source} download is larger than expected.")
+                        raise DownloadError(f"The {release.source} download is larger than expected.")
                     digest.update(chunk)
                     fh.write(chunk)
         if digest.hexdigest() != release.sha256:
-            raise AnnotationError(f"The {release.source} download is not the release scView expects.")
+            raise DownloadError(f"The {release.source} download is not the release scView expects.")
         gz = folder / f".{release.genome}.part.gtf.gz"
         part.replace(gz)
         try:
@@ -142,7 +150,7 @@ def _fetch(release: Release, data_dir: str | Path) -> None:
         finally:
             gz.unlink(missing_ok=True)
     except httpx.HTTPError as e:
-        raise AnnotationError(
+        raise DownloadError(
             f"Could not download {release.source} gene positions ({e}). Check the network and try again."
         ) from e
     finally:
