@@ -586,3 +586,23 @@ async def test_api_prepare_streams_the_result_or_the_error(client, test_settings
     assert "event: result" in r.text and "event: complete" in r.text and '"assembly": "mm10"' in r.text
     r = await client.post(f"{API}/tf-motifs/prepare", json={"species": "human", "assembly": "mm10"})
     assert r.status_code == 422
+
+
+def test_the_fact_names_a_numbered_cluster_so_a_true_answer_is_not_refuted():
+    """Live answer 2026-12-23: "Cluster 1: JUND 28/98" was refuted with the labels fact's cell count (2,151) of
+    cluster 1, because the TF fact's own line read "candidates, 1:", a number and no cluster."""
+    from types import SimpleNamespace
+
+    from scview.core.claims import Vocab, check_answer
+
+    row = {"motif": "JUND", "motif_id": "MA0491.3", "k": 28, "n": 98, "padj": 0.011}
+    d = tm._describe({"column": "leiden", "assembly": "hg38", "N": 11521,
+                             "groups": [{"group": "1", "rows": [row]}, {"group": "B", "rows": []}]})
+    assert d.lines[0].startswith("- TF motif candidates, cluster 1: JUND") and "candidates, B: none" in d.lines[1]
+    fact = SimpleNamespace(ref="result:tfmotifs:1", evidence="\n".join(d.lines), detail="")
+    labels = SimpleNamespace(ref="result:labels:cell_type", detail="", evidence="- **Mono** (4,225 cells): clusters 1 (2,151)")
+    vocab = Vocab(genes=frozenset({"JUND"}), groups=["Mono", "B"], numeric_groups=frozenset({"1"}))
+    context = fact.evidence + "\n" + labels.evidence
+    for tag in ("result:tfmotifs:1", "result:labels:cell_type"):
+        (c,) = check_answer(f"**Cluster 1**: `JUND` 28/98 markers, padj 0.011 [{tag}].", [fact, labels], context, vocab)
+        assert c.verdict != "refuted", c.reason

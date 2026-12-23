@@ -63,6 +63,7 @@ DEFAULT_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
 
 # How much result detail to put in the prompt (keep the context bounded).
 _MAX_MARKER_GENES = 8
+MAX_ANSWER_TOKENS = 2048  # one line per stored result can pass 1,024: the answer ended mid-sentence
 _MAX_CATEGORICAL_UNIQUE = 30
 _MAX_CATEGORICAL_COLUMNS = 8
 
@@ -2410,7 +2411,7 @@ async def answer_query(
             **chat_extra(model),
             messages=messages,
             temperature=0.2,
-            max_tokens=1024 + reply_room(model),
+            max_tokens=MAX_ANSWER_TOKENS + reply_room(model),
         )
         answer = (response.choices[0].message.content or "").strip()
         if not answer:
@@ -2518,7 +2519,7 @@ async def stream_answer(
             **chat_extra(model),
             messages=_build_messages(query, context, history),
             temperature=0.2,
-            max_tokens=1024 + reply_room(model),
+            max_tokens=MAX_ANSWER_TOKENS + reply_room(model),
             stream=True,
         )
         async for chunk in stream:

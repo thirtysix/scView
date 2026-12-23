@@ -148,6 +148,10 @@ def test_every_run_of_a_kind_has_its_own_tag_then_is_listed_as_stale(kind, tmp_p
         assert f"- [{mine[1].ref}] {title}" in context and marker.format(0) not in context
         asked, _ = _ask(adaptor, view_context={"on_screen": {"kind": "x", "id": ids[1]}})
         assert marker.format(0) in asked and marker.format(1) in asked
+        for q in ("What did each of the two find?", "List every result I have.", "What did the runs find?",
+                  "Which were lost, per clustering?"):
+            asked, _ = _ask(adaptor, q)
+            assert marker.format(0) in asked and marker.format(1) in asked, q
     # A bare or an id tag finds this kind's results and no other's.
     refs = [s.ref for s in sources]
     assert resolve_tag(base, refs) == [s.ref for s in mine]

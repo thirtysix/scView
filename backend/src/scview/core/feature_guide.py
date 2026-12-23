@@ -118,7 +118,8 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
     ("Unified View > Transcripts", "Xenium transcripts",
      "attach a run's transcripts.parquet, then coloured dots per gene over the tissue, up to 8 genes; q >= 20, no "
      "control features; checked against the count matrix"),
-    ("Unified View > Markers", "", "marker table per group"),
+    ("Unified View > Markers", "off-target",
+     "marker table per group; off-target check against the Human Protein Atlas; markers re-tested on held-out counts"),
     ("Unified View > Expression", "", "gene overlay, several genes, gene vs gene"),
     ("Unified View > Protein", "CITE-seq, CLR or DSB", "CITE-seq proteins; CLR or DSB normalisation"),
     ("Unified View > Protein > Joint RNA + protein (WNN)", "",
@@ -139,7 +140,7 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "ident.2), chrM and unplaced scaffolds left out by default, logistic regression with a depth covariate (Seurat's LR, the default) or Wilcoxon on TF-IDF, with "
      "nearest gene, distance to TSS, class; CSV. log2FC is Signac's FoldChange (FindMarkers' avg_log2FC) by default; "
      "the older mean TF-IDF + 1 formula, about 4x smaller, is a choice and names results made before v0.79"),
-    ("Unified View > Gene Sets", "AUCell, ssGSEA, GSVA",
+    ("Unified View > Gene Sets", "AUCell, GSVA",
      "browse MSigDB sets; score them with AUCell, ssGSEA or GSVA"),
     ("Unified View > Compare", "saved scores",
      "the plot coloured by 2-12 columns side by side: groupings, and under Scores every gene-set score, "
@@ -177,7 +178,7 @@ FEATURES: tuple[tuple[str, str, str], ...] = (
      "interactions gained, lost or changed between two conditions"),
     ("Unified View > Report", "", "one page of evidence per cluster or gene"),
     ("Unified View > Programs", "NMF", "consensus NMF gene programs"),
-    ("Unified View > Copy number", "CNV", "inferred copy-number score per cell"),
+    ("Unified View > Copy number", "", "inferred copy-number score per cell"),
     ("Unified View > Clonotypes", "TCR/BCR", "TCR/BCR repertoire"),
     ("Unified View > Perturbation", "CRISPR, Mixscape", "CRISPR guide calls, Mixscape"),
     ("Unified View > Perturbation > Within (replicate / batch)", "",

@@ -21,6 +21,17 @@ All notable changes to scView are documented here. The format is based on
   off in our test case, by an amount that depended on the computer's processor. P values move by up to 0.17 orders of
   magnitude on 18 test inputs, and no call at FDR 0.1 changes; Milo on Kang PBMC (858 and 871 neighbourhoods) is identical.
 
+- Off-target check on a new install: the Human Protein Atlas tables download again. Its version 26 replaced the files at the
+  old address, so the check on their contents failed; they now come from the version 25 site.
+- Co-pilot: a question about several results of a kind ("each of the two Milo runs", "per clustering", "every result") gets
+  the numbers of up to three of them. For six kinds it gave only the newest one's and said the others exist.
+- Co-pilot: long answers, such as a list of every stored result, are no longer cut off mid-sentence.
+- Co-pilot: the feature guide lists the off-target check. Asked about it with no stored run, the co-pilot said scView has
+  no such feature.
+- Co-pilot claims check: a true sentence is no longer marked "refuted" when a negative number is written with a minus sign
+  instead of a hyphen, or when a group's number stands in a result the sentence does not cite (upstream TF candidates of a numbered cluster,
+  for example).
+
 ## [1.8.0] - 2026-12-22
 
 ### Changed
