@@ -540,3 +540,31 @@ def test_a_true_minus_sign_is_a_minus():
     assert c.verdict == "supported", c.reason
     (c,) = check_answer(text.format("+"), [_src("result:milo:1", ev)], ev, vocab)
     assert c.verdict != "supported"
+
+
+def test_a_number_of_another_run_of_the_kind_is_still_refuted():
+    """Review 2026-12-23: run B's numbers under run A's tag passed as supported."""
+    a = _src("result:milo:aaaaaaaa", "- Monocyte: 134 up, 137 down of 271 neighbourhoods (median log2FC -3.98)")
+    b = _src("result:milo:bbbbbbbb", "- Monocyte: 45 up, 226 down of 271 neighbourhoods (median log2FC -1.25)")
+    vocab = Vocab(genes=GENES, groups=["Monocyte"])
+    for nums in ("45 up, 226 down of 271 neighbourhoods, median log2FC -1.25",
+                 "134 up, 137 down of 271 neighbourhoods, median log2FC -1.25"):
+        (c,) = check_answer(f"Monocyte: {nums} [result:milo:aaaaaaaa].", [a, b], a.evidence + "\n" + b.evidence, vocab)
+        assert c.verdict == "refuted", nums
+
+
+def test_a_number_the_cited_fact_contradicts_is_never_supported_by_another_fact():
+    sizes = _src("result:groups:leiden", "- **leiden**: 0 (4,587), 1 (2,281)")
+    labels = _src("result:labels:cluster", "- **CD4 Naive T** (2,600 cells): cluster 0 (2,542)")
+    vocab = Vocab(genes=GENES, groups=["CD4 Naive T"], numeric_groups=frozenset({"0", "1"}))
+    for text in ("Cluster 0 has 2,542 cells", "Cluster 0 has 2,542 cells and cluster 1 has 2,281 cells"):
+        (c,) = check_answer(f"{text} [result:groups:leiden].", [sizes, labels],
+                            sizes.evidence + "\n" + labels.evidence, vocab)
+        assert c.verdict == "uncertain" and "does not give 2,542 for 0" in c.reason
+
+
+def test_a_minus_sign_between_two_numbers_is_a_range():
+    ev = "- Monocyte: doublets 35% to 50% of cells"
+    vocab = Vocab(genes=GENES, groups=["Monocyte"])
+    (c,) = check_answer("Monocyte 35%\u221250% [result:qc:x].", [_src("result:qc:x", ev)], ev, vocab)
+    assert c.verdict == "supported", c.reason

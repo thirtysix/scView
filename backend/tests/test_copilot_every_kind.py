@@ -148,7 +148,7 @@ def test_every_run_of_a_kind_has_its_own_tag_then_is_listed_as_stale(kind, tmp_p
         assert f"- [{mine[1].ref}] {title}" in context and marker.format(0) not in context
         asked, _ = _ask(adaptor, view_context={"on_screen": {"kind": "x", "id": ids[1]}})
         assert marker.format(0) in asked and marker.format(1) in asked
-        for q in ("What did each of the two find?", "List every result I have.", "What did the runs find?",
+        for q in ("What did each of them find?", "List every result I have.", "What did the runs find?",
                   "Which were lost, per clustering?"):
             asked, _ = _ask(adaptor, q)
             assert marker.format(0) in asked and marker.format(1) in asked, q
@@ -326,3 +326,14 @@ def test_a_stale_motif_enrichment_of_an_old_scan_is_listed(tmp_path):
 ])
 def test_a_question_naming_the_result_gets_its_facet(question, facet):
     assert facet in named_result_facets(question)
+
+
+def test_only_a_question_about_several_results_fills_the_context():
+    from scview.core.result_facts import _SEVERAL_RX
+
+    for q in ("What did each of the two Milo runs find?", "List every analysis result I have", "lost, per clustering?",
+              "Which did the merge checks suggest, for each clustering checked?", "Compare the two pseudobulk results"):
+        assert _SEVERAL_RX.search(q), q
+    for q in ("What is the difference between the two conditions?", "Are all my cells good quality?",
+              "Is there a doublet problem in every cluster?", "Which TFs are active in all monocytes?"):
+        assert not _SEVERAL_RX.search(q), q

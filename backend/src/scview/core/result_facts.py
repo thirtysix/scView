@@ -56,8 +56,9 @@ MAX_STALE = 5  # out-of-date results of one kind with a line
 ID_CHARS = 8  # of the result id, in its tag
 # A question about several results of a kind ("each of the two Milo runs", "every result"): the next newest
 # are given with their numbers too, also for a kind kept short (``fill`` False)
-_SEVERAL_RX = re.compile(r"\b(?:each|both|all|every|two|three|several|runs|results|checks|comparisons|"
-                         r"per (?:clustering|run|column|comparison|check|result))\b", re.I)
+_SEVERAL_RX = re.compile(
+    r"\b(?:runs|results|checks|comparisons|analyses|clusterings|(?:each|both|all) of (?:them|those|these)|"
+    r"(?:each|every|per) (?:[\w'-]+ ){0,2}(?:run|result|check|comparison|clustering|column|analysis))\b", re.I)
 SCREEN_BONUS = 100  # the result on screen outranks any word match
 
 
