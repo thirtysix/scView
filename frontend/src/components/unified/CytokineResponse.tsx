@@ -9,6 +9,7 @@ import { useDatasetStore } from "@/stores/datasetStore";
 import { getCytokineActivity, type CytokineRequest, type CytokineResult } from "@/api/cytokines";
 import { comparisonText, cytokineHeatmap, donorText } from "@/lib/cytokines";
 import { plotConfig } from "@/lib/plotConfig";
+import { prettyObsLabel } from "@/lib/formatting";
 import { errorMessage } from "@/lib/errorMessage";
 
 interface Props {
@@ -61,10 +62,12 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
   const donorColumns = useMemo(() => {
     const nCells = dataset?.n_cells ?? 0;
     return (dataset?.obs_columns ?? []).filter(
-      (c) => c.dtype !== "float" && c.n_unique >= 4 && c.n_unique <= 1000 && !(nCells > 0 && c.n_unique / nCells >= 0.5),
+      (c) => c.dtype !== "float" && c.n_unique >= 3 && c.n_unique <= 1000 && !(nCells > 0 && c.n_unique / nCells >= 0.5),
     );
   }, [dataset]);
   const groupby = groupColumns.some((c) => c.name === groupByColumn) ? groupByColumn : "";
+  const donorOptions = donorColumns.filter((c) => c.name !== condition && c.name !== groupby);
+  const donorKey = donorOptions.some((c) => c.name === sampleKey) ? sampleKey : ""; // one no longer offered is not sent
   const condValues = conditionColumns.find((c) => c.name === condition)?.values ?? [];
 
   // A new dataset: start over.
@@ -89,7 +92,7 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
       mode === "groups"
         ? { mode, groupby, reference }
         : { mode, groupby: groupby === condition ? "" : groupby, condition, a, b,
-            ...(sampleKey ? { sample_key: sampleKey } : {}) };
+            ...(donorKey ? { sample_key: donorKey } : {}) };
     setLoading(true);
     setError(null);
     try {
@@ -193,15 +196,13 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
             </label>
             <label className="col-span-2 text-[11px] font-medium text-slate-500">
               <Help id="cytokine.donors">Donors or samples</Help>
-              <select value={sampleKey} onChange={(e) => setSampleKey(e.target.value)} className={`mt-1 ${selectCls}`}>
+              <select value={donorKey} onChange={(e) => setSampleKey(e.target.value)} className={`mt-1 ${selectCls}`}>
                 <option value="">Detected automatically</option>
-                {donorColumns
-                  .filter((c) => c.name !== condition && c.name !== groupby)
-                  .map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name} ({c.n_unique})
-                    </option>
-                  ))}
+                {donorOptions.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name} ({c.n_unique})
+                  </option>
+                ))}
               </select>
             </label>
           </>
@@ -286,10 +287,10 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
                     <span className="text-slate-600">
                       {strong.length
                         ? strong.map((c, i) => (
-                            <span key={c.cytokine} className={c.holds === false ? "text-slate-400" : undefined}>
+                            <span key={c.cytokine} className={c.across && c.across !== "holds" ? "text-slate-400" : undefined}>
                               {i > 0 ? ", " : ""}
                               {c.cytokine} (z {c.z.toFixed(1)}
-                              {donorText(c)})
+                              {donorText(c, prettyObsLabel(result.donors?.key ?? ""))})
                             </span>
                           ))
                         : <span className="text-slate-400">none with z ≥ 2</span>}
@@ -302,7 +303,7 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
 
           {result.donor_note && (
             <p
-              className={`text-[11px] ${result.donors?.tested ? "text-slate-500" : "text-amber-700"}`}
+              className={`text-[11px] ${result.donors?.tested && !result.donors.repeated ? "text-slate-500" : "text-amber-700"}`}
               data-testid="cytokine-donors"
             >
               {result.donor_note}

@@ -603,3 +603,8 @@ def test_a_person_as_a_covariate_reads_blocked_not_unpaired():
     assert r.design == "blocked on donor_id" and q.design == "paired"
     np.testing.assert_allclose(r.log_fc, q.log_fc, rtol=1e-6)
     assert "blocked on donor_id" in milo._describe(r).detail
+    # Some samples in both conditions, not all: no note that calls the blocked design unpaired.
+    a.obs["library"] = [lib if d != "d1" else "L1" for lib, d in zip(a.obs["library"], a.obs["donor_id"])]
+    part = milo.plan(a, "cond", "library", conditions=["A", "B"], covariates=["donor_id"])
+    assert part.design == "blocked on donor_id" and not any("unpaired" in n for n in part.notes)
+    assert any("unpaired" in n for n in milo.plan(a, "cond", "library", conditions=["A", "B"]).notes)

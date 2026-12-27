@@ -116,11 +116,16 @@ def _milode(entry: dict, r: Any) -> pd.DataFrame:
 
 
 def _cytokine(entry: dict, value: dict) -> pd.DataFrame:
+    from scview.core.cytokine_activity import verdict
+
     r = value["result"]
+    d = r.get("donors")  # the test across donors (conditions mode, since 1.10)
     rows = []
     for i, g in enumerate(r["groups"]):
         for j, c in enumerate(r["cytokines"]):
-            rows.append({"group": g, "cytokine": c, "z": r["z"][i][j], "pval": r["p"][i][j], "coef": r["coef"][i][j]})
+            rows.append({"group": g, "cytokine": c, "z": r["z"][i][j], "pval": r["p"][i][j], "coef": r["coef"][i][j],
+                         **({"donor_column": d["key"], "donor_pval": d["p"][i][j], "donor_fdr": d["fdr"][i][j],
+                             "across_donors": verdict(d, i, j, r["z"][i][j])} if d else {})})
     return pd.DataFrame(rows)
 
 

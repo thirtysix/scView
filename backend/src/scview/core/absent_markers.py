@@ -324,7 +324,8 @@ def check(labels: dict[str, str], cell_groups: Sequence[str] | np.ndarray, read:
 
 def _cluster_shares(values: np.ndarray, codes: np.ndarray, clusters) -> dict[int, list[tuple[str, int, np.ndarray]]]:
     """{group: [(cluster, cells, share detecting each gene)]}, largest cluster first."""
-    cl, names = pd.factorize(np.asarray(clusters).astype(str), sort=True)
+    s = pd.Series(np.asarray(clusters, dtype=object))
+    cl, names = pd.factorize(s.where(s.isna(), s.astype(str)), sort=True)  # a cell without a cluster: -1
     cl = np.where(codes >= 0, cl, -1)
     shares, sizes = group_shares(values, cl, len(names))
     out: dict[int, list[tuple[str, int, np.ndarray]]] = {}
@@ -340,23 +341,30 @@ MAX_CLUSTERS = 200  # more values than this is not a clustering
 
 def cluster_column(adata, column: str) -> str | None:
     """The column whose groups ``column``'s labels were given to: every group carries one label, and some label
-    has several groups. The one its qualifier record names, else a clustering by name, else the coarsest. None
-    when no column nests in the labels (per-cell labels, or one label per cluster)."""
-    from scview.core import label_qualifiers
+    has several groups. The one its qualifier record names, else a clustering by name, else the coarsest that
+    is no donor or sample column. Cells without a label or without a group do not count against a column that
+    covers half of the labelled cells. None when no column nests in the labels (per-cell labels, or one label
+    per cluster)."""
+    from scview.core import label_qualifiers, replicates
 
-    lab = adata.obs[column].astype(str)
-    n_labels = lab.nunique()
-    skip = {column, label_qualifiers.column_name(column)}
+    lab = adata.obs[column]
+    has = lab.notna().to_numpy()
+    lab = lab.astype(str).to_numpy()
+    n_labels = pd.unique(lab[has]).size
+    skip = {column, label_qualifiers.column_name(column), *replicates.donor_candidates(adata.obs)}
     fits: list[tuple[int, str]] = []
     for name in map(str, adata.obs.columns):
         s = adata.obs[name]
         if name in skip or isinstance(s, pd.DataFrame) or pd.api.types.is_float_dtype(s):
             continue
         n = s.nunique(dropna=True)
-        if not n_labels < n <= MAX_CLUSTERS or s.isna().any():
+        if not n_labels < n <= MAX_CLUSTERS:
             continue
-        pairs = pd.DataFrame({"c": s.astype(str).to_numpy(), "l": lab.to_numpy()}).drop_duplicates()
-        if not pairs["c"].duplicated().any():
+        both = has & s.notna().to_numpy()
+        if 2 * both.sum() < has.sum():
+            continue
+        pairs = pd.DataFrame({"c": s.astype(str).to_numpy()[both], "l": lab[both]}).drop_duplicates()
+        if len(pairs) > pairs["l"].nunique() and not pairs["c"].duplicated().any():
             fits.append((n, name))
     if not fits:
         return None
@@ -422,10 +430,11 @@ def summary(entry: dict[str, Any] | None) -> str:
         return f"not judged: {entry['skipped']}"
     inside = entry.get("clusters") or []
     if inside:  # right as a whole, not in every cluster that carries the label
-        shown = "; ".join(f"cluster {c['cluster']} ({c['n_cells']:,} of the {entry['n_cells']:,} cells): " + ", ".join(
+        name = entry.get("cluster_column")
+        shown = "; ".join(f"{name or 'cluster'} {c['cluster']} ({c['n_cells']:,} of the {entry['n_cells']:,} cells): " + ", ".join(
             f"{x['gene']} in {round(100 * x['share'])}%" for x in c["genes"]) for c in inside[:3])
-        more = f"; and {len(inside) - 3} more clusters" if len(inside) > 3 else ""
-        return f"not in every cluster it covers: {shown}{more} ({type_text(entry)} lack these)"
+        more = f"; and {len(inside) - 3} more" if len(inside) > 3 else ""
+        return f"not absent in every group it covers: {shown}{more} ({type_text(entry)} lack these)"
     top = max(entry.get("genes", []), key=lambda x: x["share"])
     if top["share"] >= NEAR_SHARE:  # under the bar, but not absent: say so rather than "as expected"
         return (f"{top['gene']} in {round(100 * top['share'])}% of cells, under the {round(100 * MIN_SHARE)}% bar "
@@ -444,7 +453,7 @@ def for_column(adata, column: str, groups: list[str], species: str, ontology=Non
     read, names = got
     within = cluster_column(adata, column)
     found = check({g: g for g in groups}, adata.obs[column].astype(str).to_numpy(), read, names, species,
-                  ontology, clusters=None if within is None else adata.obs[within].astype(str).to_numpy())
+                  ontology, clusters=None if within is None else adata.obs[within].astype(object).to_numpy())
     for e in found.values():
         if e.get("clusters"):
             e["cluster_column"] = within

@@ -186,6 +186,8 @@ async def tf_pathway_activity_de(
 def _cytokine_reply(d: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any]:
     groups, cytokines = d.get("groups") or [], d.get("cytokines") or []
     z, p = d.get("z") or [], d.get("p") or []
+    from scview.core.cytokine_activity import verdict
+
     across = d.get("donors")  # the test across donors (conditions mode)
     recs = []
     for gi, g in enumerate(groups):
@@ -195,7 +197,7 @@ def _cytokine_reply(d: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any
                 recs.append({"group": g, "cytokine": c, "z": zz,
                              "p": p[gi][j] if gi < len(p) and j < len(p[gi]) else None,
                              **({"donor_p": across["p"][gi][j], "donor_fdr": across["fdr"][gi][j],
-                                 "donors_agree": (across["agree"][gi] or [None] * len(cytokines))[j]}
+                                 "across_donors": verdict(across, gi, j, zz)}
                                 if across else {})})
     recs.sort(key=lambda r: -(r["z"] if r["z"] is not None else -np.inf))
     out = {"dataset_id": dataset_id,
@@ -205,12 +207,12 @@ def _cytokine_reply(d: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any
            "n_groups": len(groups),
            "top_per_group": [{"group": t.get("group"),
                               "cytokines": [f"{c.get('cytokine')} z {num(c.get('z'))} p {num(c.get('p'))}"
-                                            + (f" donor_fdr {num(c['donor_fdr'])}"
+                                            + (f" donor_fdr {num(c['donor_fdr'])}" + (f" ({c['across']})" if c.get("across") else "")
                                                if c.get("donor_fdr") is not None else "")
                                             for c in (t.get("cytokines") or [])[:5]]}
                              for t in (d.get("top") or [])[:n]],
            "strongest": table(recs, ["group", "cytokine", "z", "p",
-                                      *(["donor_p", "donor_fdr", "donors_agree"] if across else [])], n)}
+                                      *(["donor_p", "donor_fdr", "across_donors"] if across else [])], n)}
     if d.get("donor_note"):
         out["donor_note"] = d["donor_note"]
     if across:
@@ -222,7 +224,7 @@ def _cytokine_reply(d: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any
     out["note"] = ("z: ridge regression of the group's profile on CytoSig's signatures, against permutations "
                    "(positive = the profile looks like a response to that cytokine); p: gene-shuffle p on all "
                    "cells pooled, small for almost any large difference: in conditions mode judge by donor_fdr (the "
-                   "test across donors; donors_agree = pairs moving the mean's way). groups mode: "
+                   "test across donors) and across_donors: holds, not shown, or opposite (the donors go the other way). groups mode: "
                    "each group vs the rest (or all cells); conditions mode: test minus baseline within each group. "
                    "A response signature, not the cytokine's own expression.")
     return out

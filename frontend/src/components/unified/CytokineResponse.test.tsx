@@ -186,8 +186,8 @@ describe("CytokineResponse", () => {
 
   it("says which cytokines hold across donors, sends the donor column, and warns without a test", async () => {
     const top = [{ group: "CD14 Mono", cytokines: [
-      { cytokine: "IFN1", z: 41.9, p: 0.001, donor_fdr: 5.2e-8, holds: true, agree: 8 },
-      { cytokine: "IFNG", z: 25.5, p: 0.001, donor_fdr: 0.31, holds: false, agree: 5 },
+      { cytokine: "IFN1", z: 41.9, p: 0.001, donor_fdr: 5.2e-8, across: "holds" as const, agree: 8 },
+      { cytokine: "IFNG", z: 25.5, p: 0.001, donor_fdr: 0.31, across: "not shown" as const, agree: 5 },
     ] }];
     const donors = { key: "Donor", tested: true, groups: [], t: [], p: [], fdr: [], difference: [], agree: [], alpha: 0.05 };
     getCytokineActivity.mockResolvedValue({ ...RESULT, top, donors, donor_note: "Tested across 'Donor' values." });
@@ -196,7 +196,7 @@ describe("CytokineResponse", () => {
     fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
     fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
     const list = await screen.findByTestId("cytokine-top");
-    expect(list.textContent).toContain("IFN1 (z 41.9, donor FDR 5e-8), IFNG (z 25.5, not across donors: FDR 0.310)");
+    expect(list.textContent).toContain("IFN1 (z 41.9, FDR 5e-8 across Donor), IFNG (z 25.5, not shown across Donor: FDR 0.310)");
     expect(screen.getByTestId("cytokine-donors").className).not.toContain("amber");
     expect(getCytokineActivity.mock.calls[0]![1]).not.toHaveProperty("sample_key");
     unmount();
@@ -207,6 +207,25 @@ describe("CytokineResponse", () => {
     fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
     fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
     expect((await screen.findByTestId("cytokine-donors")).className).toContain("amber");
+  });
+
+  it("offers a 3-donor column, and drops the choice once it is the condition", async () => {
+    const ds = useDatasetStore.getState().currentDataset!;
+    useDatasetStore.setState({ currentDataset: { ...ds, obs_columns: [
+      ...ds.obs_columns, { name: "mouse", dtype: "category", n_unique: 3, values: ["m1", "m2", "m3"] }] } });
+    render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
+    const go = () => fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
+    fireEvent.click(screen.getByLabelText("Two conditions"));
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    fireEvent.change(screen.getByLabelText("Donors or samples"), { target: { value: "mouse" } });
+    go();
+    await waitFor(() => expect(getCytokineActivity).toHaveBeenCalledTimes(1));
+    expect(getCytokineActivity.mock.calls[0]![1]).toMatchObject({ sample_key: "mouse" });
+    await screen.findByTestId("cytokine-top");
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "mouse" } });
+    go();
+    await waitFor(() => expect(getCytokineActivity).toHaveBeenCalledTimes(2));
+    expect(getCytokineActivity.mock.calls[1]![1]).not.toHaveProperty("sample_key");
   });
 
   it("opens from the activity subtab", async () => {

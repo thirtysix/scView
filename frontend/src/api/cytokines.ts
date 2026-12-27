@@ -35,6 +35,8 @@ export interface CytokineDonors {
   /** Pairs moving the mean's way, per cytokine; null for a group not paired. */
   agree: (number[] | null)[];
   alpha: number;
+  /** Why the values are not independent replicates; no verdict is then given. */
+  repeated?: string;
 }
 
 export interface CytokineTop {
@@ -45,8 +47,8 @@ export interface CytokineTop {
     z: number;
     p: number;
     donor_fdr?: number | null;
-    /** The donors bear it out (FDR < 0.05, same direction); null = not tested. */
-    holds?: boolean | null;
+    /** The test across donors: FDR < 0.05 the same way, the other way, or neither; null = not judged. */
+    across?: "holds" | "opposite" | "not shown" | null;
     agree?: number;
   }[];
 }

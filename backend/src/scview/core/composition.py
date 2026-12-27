@@ -905,6 +905,7 @@ def composition_test(
     if (design == "unpaired" and rep and rep.get("blocked") and rep.get("within")
             and rep["donor_key"] in (result.covariates or [])):
         result.design = f"blocked on {rep['donor_key']}"
+        result.notes = [n for n in result.notes if "treated as independent (unpaired)" not in n]
         result.pairing = {**result.pairing, "blocked_on": rep["donor_key"]}
     result.test = ("moderated t (linear trend)" if level_x is not None
                    else "moderated t" if len(chosen) == 2 else "moderated F")

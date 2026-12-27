@@ -132,6 +132,23 @@ def _signature_share(adaptor, settings: Settings) -> float:
     return min(1.0, s if getattr(choice.M, "format", None) == "csc" else s * CYTOKINE_SAMPLE_MARGIN)
 
 
+# The donor-split sums (profiles x genes, float64) and what ``score`` makes of them: 459 MB on top of 150 MB of sums
+# at 3,900 profiles x 4,800 genes (review of 1.10), 4.06 x.
+DONOR_SUMS = 4.5
+SIGNATURE_GENES = 4900
+SMALL_SPLIT = 64 * 1024 * 1024  # below this, and nothing else read, nothing is reserved
+
+
+def _donors(req: CytokineRequest, obs) -> tuple[str, int]:
+    """(the donor column a comparison uses, "" for none; the group x condition x donor profiles it makes)."""
+    group = req.groupby or None
+    key = req.sample_key or ca.donor_column(obs, req.condition, group, req.a, req.b)
+    if not key:
+        return "", 0
+    donors = ca.design_donors(ca.design_conditions(obs, group, req.condition, req.a, req.b), obs, key)
+    return key, len(donors.combos) if donors is not None else 0
+
+
 def _need(adaptor, settings: Settings) -> int:
     L = activity.lognorm_bytes(adaptor)
     if not L:
@@ -153,7 +170,12 @@ async def cytokine_activity(
         raise HTTPException(status_code=404, detail=f"Dataset '{dataset_id}' not found.")
     adata = adaptor.adata
     _check(body, adata.obs)
-    key = tuple(body.model_dump().values())
+    # The donor column is part of the request once known: a column added or renamed since is a new request.
+    sample_key, n_profiles = (await asyncio.to_thread(_donors, body, adata.obs) if body.mode == "conditions"
+                              else ("", 0))
+    key = tuple(body.model_dump(exclude={"sample_key"}).values())
+    if body.mode == "conditions":
+        key = (*key, sample_key)
     stored = ca.recall(adaptor, key)
     if stored is not None:
         ca.remember(adaptor, key, stored)  # the co-pilot's fact follows what is shown
@@ -170,13 +192,11 @@ async def cytokine_activity(
                                        auto_download=settings.ORTHOLOGS_AUTO_DOWNLOAD)
             except orthologs.OrthologsUnavailable as e:
                 why = str(e)
-        donors, missing = None, None
+        donors, missing, repeated = None, None, None
         if body.mode == "groups":
             design = ca.design_groups(adata.obs, body.groupby)
         else:
             design = ca.design_conditions(adata.obs, body.groupby or None, body.condition, body.a, body.b)
-            sample_key = body.sample_key or ca.donor_column(adata.obs, body.condition, body.groupby or None,
-                                                            body.a, body.b)
             if sample_key:
                 donors = ca.design_donors(design, adata.obs, sample_key)
                 if donors is None:
@@ -198,13 +218,17 @@ async def cytokine_activity(
             M, genes, source = activity.lognorm_matrix(adata, read=True)  # room held below
             match = ca.match_genes(sig, genes, species, table, why)
             sums, sizes = ca.group_sums(M, match.positions, codes, k)
+        if donors is not None and body.sample_key:  # a detected column is never one of repeated samples
+            repeated = ca.repeated_samples(adata.obs, sample_key, body.condition, body.groupby or None,
+                                           body.a, body.b)
         res = ca.score(match, design, sums, sizes, reference=body.reference,
-                       n_perm=body.n_permutations, donors=donors)
+                       n_perm=body.n_permutations, donors=donors, repeated=repeated)
         out = {
             **res, "mode": body.mode, "groupby": body.groupby or None, "reference": body.reference,
             "condition": body.condition or None, "a": body.a or None, "b": body.b or None, **_sides(body),
             "species": species, "mapped_by": match.mapped_by, "matrix_source": source,
             "citation": ca.CITATION, "source_url": ca.URL, "licence": ca.LICENCE,
+            **({"sample_key": sample_key or None} if body.mode == "conditions" else {}),
             **({"donors_missing": missing} if missing else {}),
         }
         out["donor_note"] = ca.donor_note(out)
@@ -214,8 +238,9 @@ async def cytokine_activity(
     try:
         # A backed dataset's matrix is read whole (the gene store of a large one is not).
         need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(_need, adaptor, settings)
-        if need and body.mode == "conditions":  # the donor-split sums, and their float64 copy without empty genes
-            need += 2 * 8 * ca.MAX_DONOR_PROFILES * 4900
+        split = int(DONOR_SUMS * 8 * SIGNATURE_GENES * n_profiles)
+        if need or split > SMALL_SPLIT:
+            need += split
         async with working_copy.reading(dm, dataset_id, need,
                                         working_copy.subject(dm, dataset_id, need, "Cytokine response"),
                                         kind="cytokines") as held:

@@ -556,7 +556,7 @@ def plan(adata, condition_key: str, sample_key: str | None, *,
     if design == "unpaired":
         design = blocked_design(obs, sample_key, [keep & (cond == k).to_numpy() for k in chosen], covariates)
     notes: list[str] = []
-    if paired is None and not complete and any(
+    if design == "unpaired" and paired is None and not complete and any(
             len(set(s_cond[s_donor == d])) > 1 for d in donors):
         notes.append(f"Some '{sample_key}' values occur in both conditions but not all do, so "
                      "the samples are treated as independent (unpaired).")

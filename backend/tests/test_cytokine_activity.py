@@ -429,9 +429,8 @@ def test_a_response_in_every_donor_holds_and_one_donors_alone_does_not():
     assert every["p"][0][IFN1] < 0.01 and one["p"][0][IFN1] < 0.01
     assert every["donors"]["fdr"][0][IFN1] < 0.01 and every["donors"]["agree"][0][IFN1] == 6
     assert one["donors"]["fdr"][0][IFN1] > 0.05
-    top = {r["top"][0]["cytokines"][0]["cytokine"]: r["top"][0]["cytokines"][0]["holds"] for r in (every,)}
-    assert top == {"IFN1": True}
-    assert next(c for c in one["top"][0]["cytokines"] if c["cytokine"] == "IFN1")["holds"] is False
+    assert [(c["cytokine"], c["across"]) for c in every["top"][0]["cytokines"][:1]] == [("IFN1", "holds")]
+    assert next(c for c in one["top"][0]["cytokines"] if c["cytokine"] == "IFN1")["across"] == "not shown"
     g = every["donors"]["groups"][0]
     assert (g["design"], g["n_pairs"], g["left_out"]) == ("paired", 6, 0)
     assert "paired t-test" in ca.donor_note(every)
@@ -466,7 +465,7 @@ def test_too_few_donors_or_none_is_said():
     few = _donor_score(_with_donors(lambda d: 1.0, n_donors=2))
     assert not few["donors"]["tested"] and few["donors"]["fdr"][0][IFN1] is None
     assert "too few 'donor_id' values (2 vs 2" in ca.donor_note(few)
-    assert few["top"][0]["cytokines"][0]["holds"] is None
+    assert few["top"][0]["cytokines"][0]["across"] is None
     assert "Run it again" in ca.donor_note({"mode": "conditions"})  # stored before the test existed
     assert ca.donor_note({"mode": "groups"}) is None
 
@@ -479,7 +478,7 @@ async def test_the_route_finds_the_donors_and_the_copilot_says_what_holds(client
     assert res["donors"]["key"] == "donor_id" and res["donor_note"].startswith("Tested across 'donor_id'")
     adaptor = await dataset_manager.get_or_load_dataset(did)
     text = "\n".join(ca.grounding_lines(adaptor)[0])
-    assert "does not hold across donors" in text and "Replicates: Tested across 'donor_id'" in text
+    assert "not shown across 'donor_id' values" in text and "Replicates: Tested across 'donor_id'" in text
     bad = await client.post(url, json={**body, "sample_key": "stim"})
     assert bad.status_code == 400 and "must differ" in bad.json()["detail"]
     assert (await client.post(url, json={**body, "sample_key": "nope"})).status_code == 404
@@ -488,3 +487,76 @@ async def test_the_route_finds_the_donors_and_the_copilot_says_what_holds(client
     did2 = _register(dataset_manager, nodonor, "nodonor")
     res2 = (await client.post(f"{API}/datasets/{did2}/cytokines/activity", json=body)).json()
     assert "donors" not in res2 and res2["donor_note"].startswith("No donor or sample column")
+
+
+def test_donors_that_go_the_other_way_are_called_opposite():
+    """Cell numbers that differ by donor and condition turn the pooled z round (Simpson's paradox)."""
+    rng = np.random.default_rng(3)
+    w = SIG["IFN1"].reindex(GENES).fillna(0).to_numpy()
+    base = 3.0 * rng.gamma(4.0, 0.25, size=len(GENES))
+    X, donor, stim = [], [], []
+    for d in range(6):
+        level = 2.0 if d < 3 else 0.0  # the donors high in IFN1 genes have most of the STIM cells
+        for s, shift, n in (("STIM", -0.5, 120 if d < 3 else 12), ("CTRL", 0.0, 12 if d < 3 else 120)):
+            X.append(rng.poisson(base * np.exp((level + shift) * w), size=(n, len(GENES))))
+            donor += [f"P{d}"] * n
+            stim += [s] * n
+    a = ad.AnnData(sp.csr_matrix(np.vstack(X).astype(np.float32)))
+    a.var_names, a.obs_names = GENES, [f"c{i}" for i in range(a.n_obs)]
+    a.obs["donor_id"], a.obs["stim"] = pd.Categorical(donor), pd.Categorical(stim)
+    sc.pp.normalize_total(a, target_sum=1e4)
+    sc.pp.log1p(a)
+    r = _donor_score(a)
+    assert r["z"][0][IFN1] > 2 and r["donors"]["difference"][0][IFN1] < 0
+    c = next(c for c in r["top"][0]["cytokines"] if c["cytokine"] == "IFN1")
+    assert c["across"] == "opposite" and "the opposite response across 'donor_id'" in ca._across(c, "donor_id")
+
+
+def test_samples_of_one_person_are_not_replicates():
+    """STIM is one patient with three samples: the person column is taken, and a sample column asked for by
+    name gets no verdict."""
+    a = _with_donors(lambda d: 2.0, paired=False)
+    a.obs["sample_id"] = a.obs["donor_id"].astype(str)
+    a.obs["donor_id"] = pd.Categorical(np.where(a.obs["stim"] == "STIM", "P0", a.obs["donor_id"].astype(str)))
+    assert ca.donor_column(a.obs, "stim", None, "STIM", "CTRL") == "donor_id"
+    why = ca.repeated_samples(a.obs, "sample_id", "stim", None, "STIM", "CTRL")
+    assert "not independent" in why
+    r = _donor_score(a, "sample_id", repeated=why)
+    assert r["donors"]["tested"] and {c["across"] for c in r["top"][0]["cytokines"]} == {None}
+    assert "No verdict is given: Samples are not independent" in ca.donor_note(r)
+    assert not _donor_score(a)["donors"]["tested"]  # 1 v 3 people
+
+
+def test_a_few_shared_donors_do_not_make_the_test_paired():
+    """20 donors a side of which 3 are in both: Welch over all, not a paired test on 3."""
+    a = _with_donors(lambda d: 1.0, paired=False, n_donors=40, n_per=12)
+    ids = a.obs["donor_id"].astype(str).replace({"P20": "P0", "P21": "P1", "P22": "P2"})
+    a.obs["donor_id"] = pd.Categorical(ids)
+    r = _donor_score(a)
+    g = r["donors"]["groups"][0]
+    assert (g["design"], g["n_a"], g["n_b"], g["n_on_both"]) == ("unpaired", 20, 20, 3)
+    assert r["donors"]["fdr"][0][IFN1] < 1e-6 and "too few of them to pair" in ca.donor_note(r)
+
+
+async def test_a_donor_column_made_later_is_used_and_exported(client, dataset_manager, signature):
+    a = _with_donors(lambda d: 1.0)
+    a.obs["who"] = a.obs.pop("donor_id")
+    did = _register(dataset_manager, a, "later")
+    url = f"{API}/datasets/{did}/cytokines/activity"
+    body = {"mode": "conditions", "condition": "stim", "a": "STIM", "b": "CTRL", "n_permutations": 200}
+    first = (await client.post(url, json=body)).json()
+    assert first["donor_note"].startswith("No donor") and first["sample_key"] is None
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    adaptor.adata.obs["donor_id"] = adaptor.adata.obs["who"]
+    again = (await client.post(url, json=body)).json()
+    assert not again["reused"] and again["sample_key"] == "donor_id" and again["donors"]["tested"]
+    assert (await client.post(url, json=body)).json()["reused"]
+
+    from scview.core.results_export import _cytokine
+
+    df = _cytokine({}, {"result": again}).set_index("cytokine")
+    assert df.loc["IFN1", "across_donors"] == "holds" and df.loc["IFN1", "donor_column"] == "donor_id"
+    assert "donor_fdr" not in _cytokine({}, {"result": first})
+    # A run stored before 1.10 gives way to the same comparison run since.
+    old = {k: v for k, v in first.items() if k not in ("donor_note", "donors_missing", "sample_key")}
+    assert ca._comparison(old) == ca._comparison(again)

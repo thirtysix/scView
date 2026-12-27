@@ -336,8 +336,20 @@ def test_a_wrong_cluster_pooled_under_a_right_label_is_named():
     assert why is None and not nk["contradicted"] and nk["cluster_column"] == "leiden"
     assert [(c["cluster"], c["n_cells"]) for c in nk["clusters"]] == [("7", 100)]
     assert nk["clusters"][0]["genes"] == [{"gene": "CD3D", "share": 0.8}]
-    assert am.summary(nk).startswith("not in every cluster it covers: cluster 7 (100 of the 500 cells): CD3D in 80%")
+    assert am.summary(nk).startswith("not absent in every group it covers: leiden 7 (100 of the 500 cells): CD3D in 80%")
     assert "clusters" not in found["B cells"]
+    # One cell without a cluster or a label does not switch the check off.
+    for col in ("leiden", "label"):
+        b = a.copy()
+        b.obs.loc["c0", col] = np.nan
+        assert am.cluster_column(b, "label") == "leiden"
+        got = am.for_column(b, "label", ["B cells", "NK cells"], "human")[0]["NK cells"]
+        assert [c["cluster"] for c in got["clusters"]] == ["7"]
+    # A sample column that nests by chance is not taken for clusters.
+    b = a.copy()
+    b.obs["sample_id"] = b.obs.pop("leiden").astype(str)
+    b.obs = b.obs.drop(columns=["sample"])
+    assert am.cluster_column(b, "label") is None
     # Per-cell labels: no column nests, and nothing changes.
     a.obs["label"] = np.where(np.arange(a.n_obs) % 3 == 0, "NK cells", "B cells")
     assert am.cluster_column(a, "label") is None

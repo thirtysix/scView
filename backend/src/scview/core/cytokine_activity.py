@@ -27,7 +27,7 @@ beyond chance, over all cells pooled; they say nothing about whether another set
 show it (QA round 14: 6 donors, z 20-30, every p at the floor). So ``conditions`` also tests the
 replicates (``donor_test``): each donor's (or sample's) own profile gets the same ridge coefficients,
 left unscaled so they stay linear in the profile, and a t-test compares them between the conditions
-(paired when the donors are in both, else Welch).
+(paired when at least half of them are in both, else Welch).
 
 The signature file (``signature.centroid``) is fetched once, on first use, into
 ``DATA_DIR/networks/cytosig`` from a pinned commit of the CytoSig repository and
@@ -413,12 +413,29 @@ class DonorDesign:
 
 def donor_column(obs: pd.DataFrame, condition: str, groupby: str | None, a: str, b: str) -> str | None:
     """The replicate column a comparison uses when none is named: the best donor or sample column
-    (``replicates.donor_candidates``) with two values or more in each condition."""
+    (``replicates.donor_candidates``) with two values or more in each condition; the person column
+    instead when some person gave several of its samples (they are not independent replicates)."""
     from scview.core import replicates
 
-    cands = replicates.donor_candidates(obs, [c for c in (condition, groupby) if c])
+    skip = [c for c in (condition, groupby) if c]
+    sides = _sides(obs, condition, a, b)
+    key = replicates.pick_donor(obs, replicates.donor_candidates(obs, skip), sides)
+    rep = replicates.repeated_donors(obs, key, sides, exclude=skip) if key else None
+    return rep["donor_key"] if rep else key
+
+
+def _sides(obs: pd.DataFrame, condition: str, a: str, b: str) -> list[np.ndarray]:
     cond = obs[condition].astype(str).where(obs[condition].notna())
-    return replicates.pick_donor(obs, cands, [(cond == v).to_numpy() for v in (a, b)])
+    return [(cond == v).to_numpy() for v in (a, b)]
+
+
+def repeated_samples(obs: pd.DataFrame, key: str, condition: str, groupby: str | None, a: str, b: str) -> str | None:
+    """Why the values of a chosen ``key`` are not independent (several samples of one person), or None."""
+    from scview.core import replicates
+
+    rep = replicates.repeated_donors(obs, key, _sides(obs, condition, a, b),
+                                     exclude=[c for c in (condition, groupby) if c])
+    return rep["message"] if rep else None
 
 
 def design_donors(design: Design, obs: pd.DataFrame, key: str) -> DonorDesign | None:
@@ -465,9 +482,10 @@ def donor_test(X: np.ndarray, design: Design, dd: DonorDesign, sums: np.ndarray,
 
     ``X``: signature genes x cytokines; ``sums`` / ``sizes``: per row of ``dd.combos``. A donor counts
     in a condition with ``min_cells`` cells of the group there. Donors in both conditions are compared
-    within themselves when there are ``MIN_DONORS`` of them (a donor in one condition only is then left
-    out, and counted in ``left_out``); otherwise the donors' values are compared between the conditions
-    (Welch). FDR over every group x cytokine tested."""
+    within themselves when there are ``MIN_DONORS`` of them and they are at least half of the smaller side
+    (a donor in one condition only is then left out, and counted in ``left_out``); otherwise the donors'
+    values are compared between the conditions (Welch; the few in both count as independent, which makes
+    the test cautious when a donor's two values go together). FDR over every group x cytokine tested."""
     Xs = standardise(np.asarray(X, dtype=np.float64))
     T = np.linalg.solve(Xs.T @ Xs + LAMBDA * np.eye(Xs.shape[1]), Xs.T)  # blind to a profile's level
     ok = (sizes >= min_cells) & (dd.combos[:, 1] >= 0)
@@ -486,7 +504,7 @@ def donor_test(X: np.ndarray, design: Design, dd: DonorDesign, sums: np.ndarray,
         info: dict[str, Any] = {"group": design.groups[g], "n_a": n[0], "n_b": n[1], "design": None}
         agree.append(None)
         groups.append(info)
-        if len(both) >= MIN_DONORS:
+        if len(both) >= MIN_DONORS and 2 * len(both) >= min(n):
             d = act[[side[0][x] for x in both]] - act[[side[1][x] for x in both]]
             t[gi], p[gi] = _t_test(d, None)
             diff[gi] = d.mean(axis=0)
@@ -503,7 +521,8 @@ def donor_test(X: np.ndarray, design: Design, dd: DonorDesign, sums: np.ndarray,
     fdr = _bh(p)
     return {"key": dd.key, "tested": bool(np.isfinite(p).any()), "groups": groups, "t": _lists(t, 3),
             "p": _lists(p), "fdr": _lists(fdr), "difference": _lists(diff), "agree": agree,
-            "alpha": DONOR_ALPHA, "min_cells": min_cells}
+            "alpha": DONOR_ALPHA, "min_cells": min_cells,
+            "n_cells_without": int(sizes[dd.combos[:, 1] < 0].sum())}
 
 
 def _bh(p: np.ndarray) -> np.ndarray:
@@ -558,10 +577,11 @@ def profiles(design: Design, sums: np.ndarray, sizes: np.ndarray, reference: str
 
 def score(sig_match: GeneMatch, design: Design, sums: np.ndarray, sizes: np.ndarray, *,
           reference: str = "rest", n_perm: int = N_PERMUTATIONS, min_cells: int | None = None,
-          min_genes: int | None = None, donors: DonorDesign | None = None) -> dict[str, Any]:
+          min_genes: int | None = None, donors: DonorDesign | None = None,
+          repeated: str | None = None) -> dict[str, Any]:
     """The whole result for one design: z, p and coefficients per kept group x cytokine. With
     ``donors``, ``sums`` and ``sizes`` are per row of its ``combos`` and the result holds
-    ``donors`` (``donor_test``) too."""
+    ``donors`` (``donor_test``) too; ``repeated``: why its replicates are not independent."""
     split = None
     if donors is not None:
         split = (sums, sizes)
@@ -587,12 +607,14 @@ def score(sig_match: GeneMatch, design: Design, sums: np.ndarray, sizes: np.ndar
     across = None
     if donors is not None and split is not None:
         across = donor_test(X, design, donors, split[0][:, expressed], split[1], kept, min_cells)
+        if repeated:
+            across["repeated"] = repeated
     top = []
     for gi, g in enumerate(groups):
         order = np.argsort(-z[gi])[:5]
         top.append({"group": g, "cytokines": [
             {"cytokine": cytokines[j], "z": round(float(z[gi, j]), 2), "p": float(fit["p"][j, gi]),
-             **({"donor_fdr": across["fdr"][gi][j], "holds": holds(across, gi, j, z[gi, j]),
+             **({"donor_fdr": across["fdr"][gi][j], "across": verdict(across, gi, j, z[gi, j]),
                  **({"agree": across["agree"][gi][j]} if across["agree"][gi] else {})} if across else {})}
             for j in order]})
     return {
@@ -605,12 +627,16 @@ def score(sig_match: GeneMatch, design: Design, sums: np.ndarray, sizes: np.ndar
     }
 
 
-def holds(across: dict[str, Any], gi: int, j: int, z: float) -> bool | None:
-    """Whether the donors bear a z out: FDR under ``DONOR_ALPHA`` in the same direction (None: not tested)."""
+def verdict(across: dict[str, Any], gi: int, j: int, z: float) -> str | None:
+    """What the donors say of a pooled z: "holds" (FDR under ``DONOR_ALPHA``, same direction), "opposite"
+    (as sure, the other way: donors with very different cell numbers per condition can turn a pooled z round),
+    "not shown", or None (not tested, or replicates that are not independent: ``repeated``)."""
     q, d = across["fdr"][gi][j], across["difference"][gi][j]
-    if q is None or d is None:
+    if q is None or d is None or across.get("repeated"):
         return None
-    return bool(q < DONOR_ALPHA and np.sign(d) == np.sign(z))
+    if q >= DONOR_ALPHA:
+        return "not shown"
+    return "holds" if np.sign(d) == np.sign(z) else "opposite"
 
 
 NO_DONORS = ("No donor or sample column with replicates was found, so nothing here says whether the response "
@@ -644,13 +670,17 @@ def donor_note(r: dict[str, Any]) -> str | None:
         text += f" Up to {left} in one condition only are left out of the test."
     both = max((g.get("n_on_both", 0) for g in done), default=0)
     if both:
-        text += f" Up to {both} are in both conditions (too few to pair) and count as independent."
+        text += f" Up to {both} are in both conditions, too few of them to pair, and count as independent."
+    if d.get("n_cells_without"):
+        text += f" {d['n_cells_without']:,} cells without a '{d['key']}' value are left out of the test."
     fewest = min(g["n_pairs"] if g["design"] == "paired" else min(g["n_a"], g["n_b"]) for g in done)
     if fewest < FEW_DONORS:
         text += f" With as few as {fewest}, only large and even responses can pass."
     n_not = len(d["groups"]) - len(done)
     if n_not:
         text += f" {n_not} group{'s' if n_not != 1 else ''} had too few for the test."
+    if d.get("repeated"):
+        text += f" No verdict is given: {d['repeated']}"
     return text
 
 
@@ -711,11 +741,14 @@ def describe(r: dict) -> str:
     return f"each '{r['groupby']}' group vs {'the rest' if r['reference'] == 'rest' else 'all cells'}"
 
 
-def _across(c: dict) -> str:
-    """The donors' verdict on one cytokine, for the co-pilot: ' (holds across donors, FDR 0.002)'."""
-    if c.get("holds") is None:
+VERDICT_TEXT = {"holds": "holds", "opposite": "the opposite response", "not shown": "not shown"}
+
+
+def _across(c: dict, key: str) -> str:
+    """The donors' verdict on one cytokine, for the co-pilot: " (holds across 'donor_id' values, FDR 0.002)"."""
+    if not c.get("across"):
         return ""
-    return f" ({'holds' if c['holds'] else 'does not hold'} across donors, FDR {c['donor_fdr']:.2g})"
+    return f" ({VERDICT_TEXT[c['across']]} across '{key}' values, FDR {c['donor_fdr']:.2g})"
 
 
 def _fact(r: dict) -> tuple[str, list[str]]:
@@ -728,7 +761,7 @@ def _fact(r: dict) -> tuple[str, list[str]]:
         if not sig:
             lines.append(f"- cytokine response (CytoSig): {t['group']}: no cytokine with z >= 2")
             continue
-        what = ", ".join(f"{c['cytokine']} z={c['z']:.1f}{_across(c)}" for c in sig)
+        what = ", ".join(f"{c['cytokine']} z={c['z']:.1f}{_across(c, (r.get('donors') or {}).get('key', ''))}" for c in sig)
         suffix = f" {r['a']} vs {r['b']}" if r["mode"] == "conditions" else ""
         lines.append(f"- cytokine response (CytoSig): {t['group']}{suffix} top {what}")
     note = donor_note(r)
@@ -747,6 +780,10 @@ def _terms(r: dict) -> tuple[str, ...]:
     tops = [c["cytokine"] for t in r.get("top") or [] for c in t["cytokines"] if c["z"] >= 2]
     return tuple(str(x) for x in (r.get("condition"), r.get("a"), r.get("b"), r.get("groupby"),
                                   *(r.get("groups") or []), *tops) if x)
+
+
+def _comparison(r: dict) -> tuple:
+    return tuple(r.get(k) for k in ("mode", "groupby", "condition", "a", "b"))
 
 
 def copilot_facts(adaptor) -> list:
@@ -785,6 +822,10 @@ def copilot_facts(adaptor) -> list:
             r = (got[1] or {}).get("result") if got is not None and isinstance(got[1], dict) else None
             if r:
                 runs.append((r, e["id"], e.get("created_at")))
+    # A comparison run again since 1.10 replaces its older run without a test across donors (stored under another key).
+    again = {_comparison(r) for r, _, _ in runs if r.get("donor_note")}
+    runs = [x for x in runs if x[0]["mode"] != "conditions" or x[0].get("donor_note")
+            or _comparison(x[0]) not in again]
     out = []
     for r, rid, when in runs:
         ref = tag(TAG, rid)
