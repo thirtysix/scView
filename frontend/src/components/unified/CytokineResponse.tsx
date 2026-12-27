@@ -8,6 +8,7 @@ import { RequestError } from "@/components/common/RequestError";
 import { useDatasetStore } from "@/stores/datasetStore";
 import { getCytokineActivity, type CytokineRequest, type CytokineResult } from "@/api/cytokines";
 import { comparisonText, cytokineHeatmap, donorText } from "@/lib/cytokines";
+import { replicateColumns } from "@/lib/de";
 import { plotConfig } from "@/lib/plotConfig";
 import { prettyObsLabel } from "@/lib/formatting";
 import { errorMessage } from "@/lib/errorMessage";
@@ -58,15 +59,8 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
     () => groupColumns.filter((c) => c.n_unique >= 2 && c.n_unique <= 20 && (c.values?.length ?? 0) >= 2),
     [groupColumns],
   );
-  // Donors or samples: more values than a group column may have.
-  const donorColumns = useMemo(() => {
-    const nCells = dataset?.n_cells ?? 0;
-    return (dataset?.obs_columns ?? []).filter(
-      (c) => c.dtype !== "float" && c.n_unique >= 3 && c.n_unique <= 1000 && !(nCells > 0 && c.n_unique / nCells >= 0.5),
-    );
-  }, [dataset]);
   const groupby = groupColumns.some((c) => c.name === groupByColumn) ? groupByColumn : "";
-  const donorOptions = donorColumns.filter((c) => c.name !== condition && c.name !== groupby);
+  const donorOptions = replicateColumns(dataset?.obs_columns, [condition, groupby]).filter((c) => c.n_unique >= 3);
   const donorKey = donorOptions.some((c) => c.name === sampleKey) ? sampleKey : ""; // one no longer offered is not sent
   const condValues = conditionColumns.find((c) => c.name === condition)?.values ?? [];
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { CytokineResult } from "@/api/cytokines";
 import type { DatasetInfo } from "@/api/types";
 import { comparisonText, cytokineHeatmap } from "@/lib/cytokines";
@@ -212,11 +212,13 @@ describe("CytokineResponse", () => {
   it("offers a 3-donor column, and drops the choice once it is the condition", async () => {
     const ds = useDatasetStore.getState().currentDataset!;
     useDatasetStore.setState({ currentDataset: { ...ds, obs_columns: [
-      ...ds.obs_columns, { name: "mouse", dtype: "category", n_unique: 3, values: ["m1", "m2", "m3"] }] } });
+      ...ds.obs_columns, { name: "mouse", dtype: "category", n_unique: 3, values: ["m1", "m2", "m3"] },
+      { name: "n_genes", dtype: "int32", n_unique: 900 }] } });
     render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
     const go = () => fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
     fireEvent.click(screen.getByLabelText("Two conditions"));
     fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    expect(within(screen.getByLabelText("Donors or samples")).queryByText(/n_genes/)).toBeNull();
     fireEvent.change(screen.getByLabelText("Donors or samples"), { target: { value: "mouse" } });
     go();
     await waitFor(() => expect(getCytokineActivity).toHaveBeenCalledTimes(1));
