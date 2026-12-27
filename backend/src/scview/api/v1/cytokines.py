@@ -44,6 +44,9 @@ class CytokineRequest(BaseModel):
     b: str = Field(default="", max_length=256, description=(
         "conditions mode: the BASELINE (reference) value of `condition`, subtracted from a. "
         "The response names it as `baseline`."))
+    sample_key: str = Field(default="", max_length=256, description=(
+        "conditions mode: the donor or sample column whose values are the replicates of the test across "
+        "donors (empty: detected)."))
     n_permutations: int = Field(default=ca.N_PERMUTATIONS, ge=100, le=ca.N_PERMUTATIONS)
 
 
@@ -61,7 +64,7 @@ async def signature_status(settings: Settings = Depends(get_settings_dep)):
 
 
 def _check(req: CytokineRequest, obs) -> None:
-    for col in (req.groupby, req.condition):
+    for col in (req.groupby, req.condition, req.sample_key):
         if col and col not in obs.columns:
             raise HTTPException(status_code=404, detail=f"Column '{col}' not found.")
     if req.mode == "groups" and not req.groupby:
@@ -70,6 +73,9 @@ def _check(req: CytokineRequest, obs) -> None:
         if not req.condition or not req.a or not req.b or req.a == req.b:
             raise HTTPException(status_code=400,
                                 detail="Choose a condition column and two different values (a, b).")
+        if req.sample_key and req.sample_key in (req.condition, req.groupby):
+            raise HTTPException(status_code=400,
+                                detail="The donor column must differ from the condition and group columns.")
         present = set(obs[req.condition].dropna().astype(str))
         for v in (req.a, req.b):
             if v not in present:
@@ -164,35 +170,52 @@ async def cytokine_activity(
                                        auto_download=settings.ORTHOLOGS_AUTO_DOWNLOAD)
             except orthologs.OrthologsUnavailable as e:
                 why = str(e)
+        donors, missing = None, None
         if body.mode == "groups":
             design = ca.design_groups(adata.obs, body.groupby)
         else:
             design = ca.design_conditions(adata.obs, body.groupby or None, body.condition, body.a, body.b)
+            sample_key = body.sample_key or ca.donor_column(adata.obs, body.condition, body.groupby or None,
+                                                            body.a, body.b)
+            if sample_key:
+                donors = ca.design_donors(design, adata.obs, sample_key)
+                if donors is None:
+                    missing = (f"Not tested across '{sample_key}': it makes more than "
+                               f"{ca.MAX_DONOR_PROFILES:,} group x condition x '{sample_key}' profiles. z and p "
+                               "compare all cells pooled with shuffled genes, not donors.")
+            else:
+                missing = ca.NO_DONORS
+        codes, k = (donors.codes, len(donors.combos)) if donors else (design.codes, design.k)
         if large_mode.is_large(adaptor):
             store = adaptor.gene_store()
             if store is None:
                 large_mode.refuse("Cytokine response", (adaptor.large_info() or {}).get("gene_store_note")
                                   or "the gene-major copy is not ready")
             match = ca.match_genes(sig, adata.var_names, species, table, why)
-            sums, sizes = ca.group_sums_store(store, match.positions, design.codes, design.k)
+            sums, sizes = ca.group_sums_store(store, match.positions, codes, k)
             source = "log-normalised X (gene store)"
         else:
             M, genes, source = activity.lognorm_matrix(adata, read=True)  # room held below
             match = ca.match_genes(sig, genes, species, table, why)
-            sums, sizes = ca.group_sums(M, match.positions, design.codes, design.k)
+            sums, sizes = ca.group_sums(M, match.positions, codes, k)
         res = ca.score(match, design, sums, sizes, reference=body.reference,
-                       n_perm=body.n_permutations)
-        return {
+                       n_perm=body.n_permutations, donors=donors)
+        out = {
             **res, "mode": body.mode, "groupby": body.groupby or None, "reference": body.reference,
             "condition": body.condition or None, "a": body.a or None, "b": body.b or None, **_sides(body),
             "species": species, "mapped_by": match.mapped_by, "matrix_source": source,
             "citation": ca.CITATION, "source_url": ca.URL, "licence": ca.LICENCE,
-            "elapsed_seconds": round(time.time() - t0, 2),
+            **({"donors_missing": missing} if missing else {}),
         }
+        out["donor_note"] = ca.donor_note(out)
+        out["elapsed_seconds"] = round(time.time() - t0, 2)
+        return out
 
     try:
         # A backed dataset's matrix is read whole (the gene store of a large one is not).
         need = 0 if large_mode.is_large(adaptor) else await asyncio.to_thread(_need, adaptor, settings)
+        if need and body.mode == "conditions":  # the donor-split sums, and their float64 copy without empty genes
+            need += 2 * 8 * ca.MAX_DONOR_PROFILES * 4900
         async with working_copy.reading(dm, dataset_id, need,
                                         working_copy.subject(dm, dataset_id, need, "Cytokine response"),
                                         kind="cytokines") as held:

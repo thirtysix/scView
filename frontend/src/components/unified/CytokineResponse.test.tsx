@@ -184,6 +184,31 @@ describe("CytokineResponse", () => {
     await waitFor(() => screen.getByText(/matched by gene symbol in upper case/));
   });
 
+  it("says which cytokines hold across donors, sends the donor column, and warns without a test", async () => {
+    const top = [{ group: "CD14 Mono", cytokines: [
+      { cytokine: "IFN1", z: 41.9, p: 0.001, donor_fdr: 5.2e-8, holds: true, agree: 8 },
+      { cytokine: "IFNG", z: 25.5, p: 0.001, donor_fdr: 0.31, holds: false, agree: 5 },
+    ] }];
+    const donors = { key: "Donor", tested: true, groups: [], t: [], p: [], fdr: [], difference: [], agree: [], alpha: 0.05 };
+    getCytokineActivity.mockResolvedValue({ ...RESULT, top, donors, donor_note: "Tested across 'Donor' values." });
+    const { unmount } = render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Two conditions"));
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
+    const list = await screen.findByTestId("cytokine-top");
+    expect(list.textContent).toContain("IFN1 (z 41.9, donor FDR 5e-8), IFNG (z 25.5, not across donors: FDR 0.310)");
+    expect(screen.getByTestId("cytokine-donors").className).not.toContain("amber");
+    expect(getCytokineActivity.mock.calls[0]![1]).not.toHaveProperty("sample_key");
+    unmount();
+
+    getCytokineActivity.mockResolvedValue({ ...RESULT, donor_note: "No donor or sample column with replicates was found" });
+    render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Two conditions"));
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
+    expect((await screen.findByTestId("cytokine-donors")).className).toContain("amber");
+  });
+
   it("opens from the activity subtab", async () => {
     render(<UnifiedActivitySubtab onScore={vi.fn()} groupByColumn="" setGroupByColumn={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Cytokine response" }));

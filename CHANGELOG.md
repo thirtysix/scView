@@ -6,6 +6,19 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+- Cytokine response between two conditions is also tested across donors: each donor's own change is scored on the same
+  signatures and compared between the conditions (paired where donors are in both). The z-score and its p pool all cells, so
+  one donor can carry them. On Kang PBMC, control cells of the 8 donors split 4 against 4 gave p < 0.05 for 27% of the
+  pooled tests and 3.8% of the tests across donors; IFN1 under stimulation holds in all 11 cell types with enough donors.
+  The tab, MCP and the co-pilot say which cytokines hold, or why there was no test. Needs 3 donors per condition.
+
+### Fixed
+- Marker database check: the absent-marker check also reads each cluster inside a label that covers several, and names the
+  clusters that detect a gene the label's cell type lacks. A wrongly labelled cluster among larger right ones went unseen.
+- Milo and miloDE with the donor as a covariate read "blocked on donor_id", as the composition test does, not "unpaired".
+  The numbers do not change.
+
 ## [1.9.0] - 2026-12-23
 
 ### Fixed

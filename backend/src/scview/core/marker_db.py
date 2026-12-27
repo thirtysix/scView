@@ -1408,7 +1408,7 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
     type it names, whatever its tissue.
 
     Each label also gets ``absent_markers`` (v1.02, ``core/absent_markers.py``): the genes its type lacks
-    and the share of its cells that detect each, contradicted at >= 50% of the cells. ``absent_reader``:
+    and the share of its cells that detect each, contradicted at >= 50% of the cells, in the label or in one of the clusters it pools. ``absent_reader``:
     (read(genes), gene names) for a large dataset (its gene store)."""
     t0 = time.monotonic()
     if column not in adata.obs.columns:
@@ -1464,6 +1464,7 @@ def check(adata, column: str, species: str | None = None, db: MarkerDB | None = 
         "absent_markers": {"version": absent_markers.version(), "rule": absent_markers.RULE,
                            "n_checked": sum(1 for e in absent.values() if e and not e.get("skipped")),
                            "n_contradicted": len(absent_markers.contradicted(absent)),
+                           "n_with_contradicted_clusters": sum(1 for e in absent.values() if e.get("clusters")),
                            **({"note": absent_note} if absent_note else {})},
         "elapsed_seconds": round(time.monotonic() - t0, 2),
     }

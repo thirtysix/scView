@@ -370,3 +370,121 @@ async def test_mouse_genes_map_through_hcop_orthologs(client, dataset_manager, s
     lines, _ = ca.grounding_lines(adaptor)
     assert lines[-1].startswith(
         "- Caveat: human signature; mouse genes mapped through HCOP orthologs (600 signature genes mapped")
+
+
+# --- the test across donors (conditions) ---------------------------------------------
+
+
+def _with_donors(shift_of, paired: bool = True, n_per: int = 25, n_donors: int = 6, seed: int = 0) -> ad.AnnData:
+    """One cell type; donor d's STIM cells move along IFN1 by ``shift_of(d)``, and every donor has its own
+    baseline. ``paired``: each donor in both conditions, else the first half in STIM only."""
+    rng = np.random.default_rng(seed)
+    w = SIG["IFN1"].reindex(GENES).fillna(0).to_numpy()
+    base = 3.0 * rng.gamma(4.0, 0.25, size=len(GENES))
+    X, donor, stim = [], [], []
+    for d in range(n_donors):
+        own = base * np.exp(rng.normal(0, 0.15, len(GENES)))
+        for s in ("CTRL", "STIM"):
+            if not paired and (s == "STIM") != (d < n_donors // 2):
+                continue
+            X.append(rng.poisson(own * np.exp((shift_of(d) if s == "STIM" else 0.0) * w), size=(n_per, len(GENES))))
+            donor += [f"P{d}"] * n_per
+            stim += [s] * n_per
+    a = ad.AnnData(sp.csr_matrix(np.vstack(X).astype(np.float32)))
+    a.var_names, a.obs_names = GENES, [f"c{i}" for i in range(a.n_obs)]
+    a.obs["donor_id"], a.obs["stim"] = pd.Categorical(donor), pd.Categorical(stim)
+    sc.pp.normalize_total(a, target_sum=1e4)
+    sc.pp.log1p(a)
+    return a
+
+
+def _donor_score(a: ad.AnnData, key: str = "donor_id", **kw) -> dict:
+    d = ca.design_conditions(a.obs, None, "stim", "STIM", "CTRL")
+    dd = ca.design_donors(d, a.obs, key)
+    m = ca.match_genes(SIG, a.var_names, "human")
+    sums, sizes = ca.group_sums(a.X, m.positions, dd.codes, len(dd.combos))
+    r = ca.score(m, d, sums, sizes, n_perm=200, donors=dd, **kw)
+    r["mode"] = "conditions"
+    return r
+
+
+IFN1 = CYTOKINES.index("IFN1")
+
+
+def test_splitting_by_donor_leaves_the_pooled_result_as_it_was():
+    a = _with_donors(lambda d: 1.0)
+    d = ca.design_conditions(a.obs, None, "stim", "STIM", "CTRL")
+    m = ca.match_genes(SIG, a.var_names, "human")
+    sums, sizes = ca.group_sums(a.X, m.positions, d.codes, d.k)
+    plain, split = ca.score(m, d, sums, sizes, n_perm=200), _donor_score(a)
+    np.testing.assert_allclose(plain["z"], split["z"], atol=2e-3)
+    assert plain["group_cells"] == split["group_cells"] and "donors" not in plain
+
+
+def test_a_response_in_every_donor_holds_and_one_donors_alone_does_not():
+    """The pooled z passes both; only the donors tell them apart (QA round 14)."""
+    every = _donor_score(_with_donors(lambda d: 1.0))
+    one = _donor_score(_with_donors(lambda d: 4.0 if d == 0 else 0.0))
+    assert every["z"][0][IFN1] > 3 and one["z"][0][IFN1] > 3
+    assert every["p"][0][IFN1] < 0.01 and one["p"][0][IFN1] < 0.01
+    assert every["donors"]["fdr"][0][IFN1] < 0.01 and every["donors"]["agree"][0][IFN1] == 6
+    assert one["donors"]["fdr"][0][IFN1] > 0.05
+    top = {r["top"][0]["cytokines"][0]["cytokine"]: r["top"][0]["cytokines"][0]["holds"] for r in (every,)}
+    assert top == {"IFN1": True}
+    assert next(c for c in one["top"][0]["cytokines"] if c["cytokine"] == "IFN1")["holds"] is False
+    g = every["donors"]["groups"][0]
+    assert (g["design"], g["n_pairs"], g["left_out"]) == ("paired", 6, 0)
+    assert "paired t-test" in ca.donor_note(every)
+
+
+def test_the_paired_p_is_scipys():
+    from scipy import stats
+
+    a = _with_donors(lambda d: 0.3 * d)
+    r = _donor_score(a)
+    m = ca.match_genes(SIG, a.var_names, "human")
+    X = a.X.toarray()[:, m.positions].astype(np.float64)
+    expressed = X.sum(0) > 0
+    S = ca.standardise(m.signature.to_numpy()[expressed])
+    T = np.linalg.solve(S.T @ S + ca.LAMBDA * np.eye(S.shape[1]), S.T)
+    act = {(d, s): T @ X[((a.obs.donor_id == d) & (a.obs.stim == s)).to_numpy()][:, expressed].mean(0)
+           for d in a.obs.donor_id.cat.categories for s in ("STIM", "CTRL")}
+    one, two = (np.array([act[d, s] for d in a.obs.donor_id.cat.categories]) for s in ("STIM", "CTRL"))
+    np.testing.assert_allclose(r["donors"]["p"][0], stats.ttest_rel(one, two).pvalue, rtol=1e-6)
+    b = _with_donors(lambda d: 0.5, paired=False, n_donors=8)
+    r2 = _donor_score(b)
+    Xb = b.X.toarray()[:, m.positions].astype(np.float64)[:, expressed]
+    side = {s: np.array([T @ Xb[((b.obs.donor_id == d) & (b.obs.stim == s)).to_numpy()].mean(0)
+                         for d in b.obs.donor_id.cat.categories
+                         if ((b.obs.donor_id == d) & (b.obs.stim == s)).any()]) for s in ("STIM", "CTRL")}
+    np.testing.assert_allclose(r2["donors"]["p"][0],
+                               stats.ttest_ind(side["STIM"], side["CTRL"], equal_var=False).pvalue, rtol=1e-6)
+    assert r2["donors"]["groups"][0]["design"] == "unpaired" and r2["donors"]["agree"] == [None]
+
+
+def test_too_few_donors_or_none_is_said():
+    few = _donor_score(_with_donors(lambda d: 1.0, n_donors=2))
+    assert not few["donors"]["tested"] and few["donors"]["fdr"][0][IFN1] is None
+    assert "too few 'donor_id' values (2 vs 2" in ca.donor_note(few)
+    assert few["top"][0]["cytokines"][0]["holds"] is None
+    assert "Run it again" in ca.donor_note({"mode": "conditions"})  # stored before the test existed
+    assert ca.donor_note({"mode": "groups"}) is None
+
+
+async def test_the_route_finds_the_donors_and_the_copilot_says_what_holds(client, dataset_manager, signature):
+    did = _register(dataset_manager, _with_donors(lambda d: 4.0 if d == 0 else 0.0), "onedonor")
+    url = f"{API}/datasets/{did}/cytokines/activity"
+    body = {"mode": "conditions", "condition": "stim", "a": "STIM", "b": "CTRL", "n_permutations": 200}
+    res = (await client.post(url, json=body)).json()
+    assert res["donors"]["key"] == "donor_id" and res["donor_note"].startswith("Tested across 'donor_id'")
+    adaptor = await dataset_manager.get_or_load_dataset(did)
+    text = "\n".join(ca.grounding_lines(adaptor)[0])
+    assert "does not hold across donors" in text and "Replicates: Tested across 'donor_id'" in text
+    bad = await client.post(url, json={**body, "sample_key": "stim"})
+    assert bad.status_code == 400 and "must differ" in bad.json()["detail"]
+    assert (await client.post(url, json={**body, "sample_key": "nope"})).status_code == 404
+
+    nodonor = _cells()
+    did2 = _register(dataset_manager, nodonor, "nodonor")
+    res2 = (await client.post(f"{API}/datasets/{did2}/cytokines/activity", json=body)).json()
+    assert "donors" not in res2 and res2["donor_note"].startswith("No donor or sample column")

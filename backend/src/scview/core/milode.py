@@ -489,7 +489,7 @@ class MiloDEResult:
     sizes: np.ndarray
     n_samples_nhood: np.ndarray
     tested: np.ndarray  # per neighbourhood
-    nhood_design: list[str]  # per neighbourhood: "paired" | "unpaired" | "" (not tested)
+    nhood_design: list[str]  # per neighbourhood: "paired" | "unpaired" | "blocked on <column>" | "" (not tested)
     log_fc: np.ndarray  # neighbourhoods x genes, float32, NaN = not tested
     pval: np.ndarray
     spatial_fdr: np.ndarray  # per gene across neighbourhoods
@@ -646,11 +646,12 @@ def _floats2(a: np.ndarray) -> list:
 
 def _design(p: milo.Plan, s: np.ndarray) -> tuple[np.ndarray, str] | None:
     """The design over samples ``s`` of one neighbourhood: paired when the run
-    is and a donor there has both conditions; None when nothing is estimable."""
+    is and a donor there has both conditions, else the run's own ("unpaired" or
+    "blocked on <column>"); None when nothing is estimable."""
     cond = p.sample_cond[s]
     covs = [p.sample_cov[c][s] for c in p.covariates]
     tries = [(p.sample_donor[s], "paired"), (None, "unpaired")] if p.design == "paired" else [
-        (None, "unpaired")]
+        (None, p.design)]
     for donors, kind in tries:
         X = milo.design_matrix(cond, p.conditions, donors, covs)
         if np.linalg.matrix_rank(X) == X.shape[1] and X.shape[0] - X.shape[1] >= 1:

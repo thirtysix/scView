@@ -1413,7 +1413,8 @@ async def marker_db_check(
     databases are downloaded on first use (about a minute); after that cluster_evidence also
     compares markers with them. unused_note names any database that could not be used, and why.
     absent_text: genes the label's type lacks (a curated table with sources, e.g. MS4A1 for plasma
-    cells) read in the label's cells; one detected in at least half of them contradicts the label.
+    cells) read in the label's cells; one detected in at least half of them contradicts the label, or, when
+    the label pools several clusters, names the clusters where it is.
     A job past 20 s (job_status)."""
     async def reply() -> str:
         d = await _post(f"{_ds(dataset_id)}/annotation/marker-db/check",

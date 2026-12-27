@@ -7,7 +7,7 @@ import { Caption } from "@/components/common/Caption";
 import { RequestError } from "@/components/common/RequestError";
 import { useDatasetStore } from "@/stores/datasetStore";
 import { getCytokineActivity, type CytokineRequest, type CytokineResult } from "@/api/cytokines";
-import { comparisonText, cytokineHeatmap } from "@/lib/cytokines";
+import { comparisonText, cytokineHeatmap, donorText } from "@/lib/cytokines";
 import { plotConfig } from "@/lib/plotConfig";
 import { errorMessage } from "@/lib/errorMessage";
 
@@ -37,6 +37,7 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
   const [condition, setCondition] = useState("");
   const [a, setA] = useState("");
   const [b, setB] = useState("");
+  const [sampleKey, setSampleKey] = useState("");
   const [result, setResult] = useState<CytokineResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +57,13 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
     () => groupColumns.filter((c) => c.n_unique >= 2 && c.n_unique <= 20 && (c.values?.length ?? 0) >= 2),
     [groupColumns],
   );
+  // Donors or samples: more values than a group column may have.
+  const donorColumns = useMemo(() => {
+    const nCells = dataset?.n_cells ?? 0;
+    return (dataset?.obs_columns ?? []).filter(
+      (c) => c.dtype !== "float" && c.n_unique >= 4 && c.n_unique <= 1000 && !(nCells > 0 && c.n_unique / nCells >= 0.5),
+    );
+  }, [dataset]);
   const groupby = groupColumns.some((c) => c.name === groupByColumn) ? groupByColumn : "";
   const condValues = conditionColumns.find((c) => c.name === condition)?.values ?? [];
 
@@ -64,6 +72,7 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
     setResult(null);
     setError(null);
     setCondition("");
+    setSampleKey("");
   }, [datasetId]);
   // Default A / B to the condition's first two values.
   useEffect(() => {
@@ -79,7 +88,8 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
     const body: CytokineRequest =
       mode === "groups"
         ? { mode, groupby, reference }
-        : { mode, groupby: groupby === condition ? "" : groupby, condition, a, b };
+        : { mode, groupby: groupby === condition ? "" : groupby, condition, a, b,
+            ...(sampleKey ? { sample_key: sampleKey } : {}) };
     setLoading(true);
     setError(null);
     try {
@@ -181,6 +191,19 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
                 ))}
               </select>
             </label>
+            <label className="col-span-2 text-[11px] font-medium text-slate-500">
+              <Help id="cytokine.donors">Donors or samples</Help>
+              <select value={sampleKey} onChange={(e) => setSampleKey(e.target.value)} className={`mt-1 ${selectCls}`}>
+                <option value="">Detected automatically</option>
+                {donorColumns
+                  .filter((c) => c.name !== condition && c.name !== groupby)
+                  .map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name} ({c.n_unique})
+                    </option>
+                  ))}
+              </select>
+            </label>
           </>
         )}
       </div>
@@ -262,7 +285,13 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
                     </span>
                     <span className="text-slate-600">
                       {strong.length
-                        ? strong.map((c) => `${c.cytokine} (z ${c.z.toFixed(1)})`).join(", ")
+                        ? strong.map((c, i) => (
+                            <span key={c.cytokine} className={c.holds === false ? "text-slate-400" : undefined}>
+                              {i > 0 ? ", " : ""}
+                              {c.cytokine} (z {c.z.toFixed(1)}
+                              {donorText(c)})
+                            </span>
+                          ))
                         : <span className="text-slate-400">none with z ≥ 2</span>}
                     </span>
                   </li>
@@ -271,6 +300,14 @@ export function CytokineResponse({ groupByColumn, setGroupByColumn }: Props) {
             </ul>
           </div>
 
+          {result.donor_note && (
+            <p
+              className={`text-[11px] ${result.donors?.tested ? "text-slate-500" : "text-amber-700"}`}
+              data-testid="cytokine-donors"
+            >
+              {result.donor_note}
+            </p>
+          )}
           {result.skipped.length > 0 && (
             <p className="text-[11px] text-amber-700">
               Left out: {result.skipped.map((s) => `${s.group} (${s.reason})`).join("; ")}.
