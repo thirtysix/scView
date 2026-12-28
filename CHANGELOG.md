@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-28
+
 ### Added
 - A run keeps the other 2D and 3D layouts a file came with (a t-SNE, a UMAP of the authors' integration) under their own
   names, beside the file's UMAP and PCA. Until now "reset to counts" removed them: 49 of 592 public datasets lost one.
