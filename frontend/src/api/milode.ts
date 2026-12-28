@@ -28,7 +28,8 @@ export interface MiloDEPlan {
   sample_key_detected: boolean;
   conditions: string[];
   reference: string;
-  design: "paired" | "unpaired";
+  /** "blocked on <column>": the people the samples come from as a covariate. */
+  design: "paired" | "unpaired" | `blocked on ${string}`;
   covariates: string[];
   formula: string;
   n_cells: number;
@@ -95,7 +96,8 @@ export interface MiloDEResult {
   label_key: string | null;
   conditions: string[];
   reference: string;
-  design: "paired" | "unpaired";
+  /** "blocked on <column>": the people the samples come from as a covariate. */
+  design: "paired" | "unpaired" | `blocked on ${string}`;
   covariates: string[];
   formula: string;
   representation: string;

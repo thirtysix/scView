@@ -55,7 +55,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from scview.core import result_facts, results_store
+from scview.core import replicates, result_facts, results_store
 from scview.core.composition import MIN_CELLS_PER_SAMPLE, MIN_SAMPLES, _labels, _order
 from scview.core.confounding import check, for_comparison, technology_warnings
 
@@ -261,7 +261,7 @@ class MiloResult:
     sample_key: str
     label_key: str | None
     conditions: list[str]  # [reference, tested]
-    design: str  # "paired" | "unpaired"
+    design: str  # "paired" | "unpaired" | "blocked on <person column>" (a covariate)
     covariates: list[str]
     formula: str
     representation: str
@@ -553,8 +553,10 @@ def plan(adata, condition_key: str, sample_key: str | None, *,
         raise MiloError(
             f"Pairing needs every '{sample_key}' value in both conditions; some are missing.")
     design = "paired" if (complete if paired is None else paired) else "unpaired"
+    if design == "unpaired":
+        design = blocked_design(obs, sample_key, [keep & (cond == k).to_numpy() for k in chosen], covariates)
     notes: list[str] = []
-    if paired is None and not complete and any(
+    if design == "unpaired" and paired is None and not complete and any(
             len(set(s_cond[s_donor == d])) > 1 for d in donors):
         notes.append(f"Some '{sample_key}' values occur in both conditions but not all do, so "
                      "the samples are treated as independent (unpaired).")
@@ -590,6 +592,18 @@ def plan(adata, condition_key: str, sample_key: str | None, *,
         warnings=warnings, notes=notes, dropped_samples=dropped,
         n_neighbors=k if k is not None else graph_k(adata), k=k, n_pcs=n_pcs,
     )
+
+
+def blocked_design(obs: pd.DataFrame, sample_key: str, sides: list[np.ndarray], covariates: list[str]) -> str:
+    """"blocked on <column>" when a covariate names the people the samples come from and some have
+    samples in both conditions (each one's samples are then compared within them), else "unpaired":
+    the composition test's rule and words (``replicates.repeated_donors``)."""
+    if not covariates:
+        return "unpaired"
+    rep = replicates.repeated_donors(obs, sample_key, sides, covariates=covariates)
+    if rep and rep["blocked"] and rep["within"]:
+        return f"blocked on {rep['donor_key']}"
+    return "unpaired"
 
 
 def outside_note(cond: pd.Series, chosen: list[str], condition_key: str) -> str | None:

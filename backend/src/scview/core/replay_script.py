@@ -2265,6 +2265,8 @@ def _keep_pca(ctx: _Ctx) -> str:
 
 
 def _reset_to_counts(p: dict, ctx: _Ctx) -> Snippet:
+    from scview.core.pipeline import SCVIEW_OBSM
+
     keep = _keep_umap(ctx) + _keep_pca(ctx)
     return Snippet(EXACT, _block(keep + '''
 if "counts_uncorrected" in adata.layers:  # the counts before an ambient RNA correction
@@ -2280,8 +2282,13 @@ if "counts" in adata.layers or adata.raw is not None:
         "highly_variable", "means", "dispersions", "dispersions_norm", "variances",
         "residual_variances", "highly_variable_rank", "highly_variable_nbatches",
         "highly_variable_intersection") if c in adata.var.columns], inplace=True)
+    import re
+
+    scview_obsm = re.compile(@SCVIEW_OBSM@)  # the file's other 2D / 3D layouts stay
     for k in [k for k in list(adata.obsm.keys())
-              if k.startswith("X_") and k not in ("X_umap_original", "X_pca_original", "X_umap_parent")]:
+              if k.startswith("X_") and k not in ("X_umap_original", "X_pca_original", "X_umap_parent")
+              and (scview_obsm.fullmatch(k) or np.ndim(adata.obsm[k]) != 2
+                   or np.shape(adata.obsm[k])[1] not in (2, 3))]:
         del adata.obsm[k]
     for k in list(adata.obsp.keys()):
         del adata.obsp[k]
@@ -2293,7 +2300,7 @@ if "counts" in adata.layers or adata.raw is not None:
     adata.obs.drop(columns=[c for c in adata.obs.columns
                             if c.startswith("scview_") and c != "scview_mito_type"],
                    inplace=True, errors="ignore")
-'''))
+'''.replace("@SCVIEW_OBSM@", _lit(SCVIEW_OBSM))))
 
 
 def _qc_metrics(p: dict, ctx: _Ctx) -> Snippet:

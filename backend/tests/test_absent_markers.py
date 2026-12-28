@@ -315,3 +315,42 @@ def test_evidence_drops_an_absent_line_once_the_group_holds_other_cells():
     assert "0" in cluster_evidence.absent_lines(a, "leiden")
     a.obs["leiden"] = pd.Categorical(np.repeat(["1", "0"], n // 2))  # cluster 0 is now the T cells
     assert "0" not in cluster_evidence.absent_lines(a, "leiden")
+
+
+def test_a_wrong_cluster_pooled_under_a_right_label_is_named():
+    """QA round 14: CD8 T cells called NK cells beside four times as many real NK cells: the label as a whole
+    stays under the bar, its wrong cluster does not."""
+    import anndata as ad
+
+    genes = ["CD3D", "CD3E", "NKG7", "MS4A1"]
+    X, cells = _shares_data({"3": (400, {"CD3D": 0.03, "NKG7": 0.9}), "7": (100, {"CD3D": 0.8, "NKG7": 0.9}),
+                             "0": (200, {"MS4A1": 0.9})}, genes)
+    a = ad.AnnData(sp.csr_matrix(X), obs=pd.DataFrame({
+        "leiden": pd.Categorical(cells), "label": pd.Categorical(np.where(cells == "0", "B cells", "NK cells")),
+        "sample": np.resize(["s1", "s2", "s3", "s4"], len(cells))}, index=[f"c{i}" for i in range(len(cells))]))
+    a.var_names = genes
+    assert am.cluster_column(a, "label") == "leiden"  # 'sample' has several labels per value
+    assert am.cluster_column(a, "leiden") is None
+    found, why = am.for_column(a, "label", ["B cells", "NK cells"], "human")
+    nk = found["NK cells"]
+    assert why is None and not nk["contradicted"] and nk["cluster_column"] == "leiden"
+    assert [(c["cluster"], c["n_cells"]) for c in nk["clusters"]] == [("7", 100)]
+    assert nk["clusters"][0]["genes"] == [{"gene": "CD3D", "share": 0.8}]
+    assert am.summary(nk).startswith("not absent in every group it covers: leiden 7 (100 of the 500 cells): CD3D in 80%")
+    assert "clusters" not in found["B cells"]
+    # One cell without a cluster or a label does not switch the check off.
+    for col in ("leiden", "label"):
+        b = a.copy()
+        b.obs.loc["c0", col] = np.nan
+        assert am.cluster_column(b, "label") == "leiden"
+        got = am.for_column(b, "label", ["B cells", "NK cells"], "human")[0]["NK cells"]
+        assert [c["cluster"] for c in got["clusters"]] == ["7"]
+    # A sample column that nests by chance is not taken for clusters.
+    b = a.copy()
+    b.obs["sample_id"] = b.obs.pop("leiden").astype(str)
+    b.obs = b.obs.drop(columns=["sample"])
+    assert am.cluster_column(b, "label") is None
+    # Per-cell labels: no column nests, and nothing changes.
+    a.obs["label"] = np.where(np.arange(a.n_obs) % 3 == 0, "NK cells", "B cells")
+    assert am.cluster_column(a, "label") is None
+    assert not any("clusters" in e for e in am.for_column(a, "label", ["B cells", "NK cells"], "human")[0].values())

@@ -135,6 +135,11 @@ export function shifted(rows: NhoodRow[], direction: "up" | "down"): NhoodRow[] 
   return rows.filter((r) => r.significant && r.logFC != null && (direction === "up" ? r.logFC > 0 : r.logFC < 0));
 }
 
+/** "paired by donor", "unpaired by donor", "samples from sample blocked on donor_id". */
+export function designText(r: { design: string; sample_key: string }): string {
+  return r.design.startsWith("blocked on ") ? `samples from ${r.sample_key} ${r.design}` : `${r.design} by ${r.sample_key}`;
+}
+
 /** One line on what was run, for the result's footnote. */
 export function describeMilo(r: MiloResult): string {
   const reps = r.conditions.map((k) => `${k} ${r.n_samples[k] ?? 0}`).join(", ");
@@ -142,8 +147,8 @@ export function describeMilo(r: MiloResult): string {
     `${r.n_nhoods.toLocaleString()} neighbourhoods (${Math.round(r.prop * 100)}% of cells sampled, ` +
     `refined; mean ${Math.round(r.mean_nhood_size)} cells) on the ${r.representation} graph` +
     `${r.n_neighbors ? ` (k ${r.n_neighbors}${r.own_graph ? ", built for this run" : ""})` : ""}. ` +
-    `Per neighbourhood a negative binomial GLM ${r.formula}, ${r.design} by ` +
-    `${r.sample_key} (${reps} samples), tested with edgeR's quasi-likelihood F-test (TMM, as miloR); spatial FDR = Benjamini-Hochberg weighted by each ` +
+    `Per neighbourhood a negative binomial GLM ${r.formula}, ${designText(r)} ` +
+    `(${reps} samples), tested with edgeR's quasi-likelihood F-test (TMM, as miloR); spatial FDR = Benjamini-Hochberg weighted by each ` +
     `neighbourhood's density, as in Milo (Dann et al. 2022).`
   );
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { CytokineResult } from "@/api/cytokines";
 import type { DatasetInfo } from "@/api/types";
 import { comparisonText, cytokineHeatmap } from "@/lib/cytokines";
@@ -182,6 +182,52 @@ describe("CytokineResponse", () => {
     render(<CytokineResponse groupByColumn="stim" setGroupByColumn={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
     await waitFor(() => screen.getByText(/matched by gene symbol in upper case/));
+  });
+
+  it("says which cytokines hold across donors, sends the donor column, and warns without a test", async () => {
+    const top = [{ group: "CD14 Mono", cytokines: [
+      { cytokine: "IFN1", z: 41.9, p: 0.001, donor_fdr: 5.2e-8, across: "holds" as const, agree: 8 },
+      { cytokine: "IFNG", z: 25.5, p: 0.001, donor_fdr: 0.31, across: "not shown" as const, agree: 5 },
+    ] }];
+    const donors = { key: "Donor", tested: true, groups: [], t: [], p: [], fdr: [], difference: [], agree: [], alpha: 0.05 };
+    getCytokineActivity.mockResolvedValue({ ...RESULT, top, donors, donor_note: "Tested across 'Donor' values." });
+    const { unmount } = render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Two conditions"));
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
+    const list = await screen.findByTestId("cytokine-top");
+    expect(list.textContent).toContain("IFN1 (z 41.9, FDR 5e-8 across Donor), IFNG (z 25.5, not shown across Donor: FDR 0.310)");
+    expect(screen.getByTestId("cytokine-donors").className).not.toContain("amber");
+    expect(getCytokineActivity.mock.calls[0]![1]).not.toHaveProperty("sample_key");
+    unmount();
+
+    getCytokineActivity.mockResolvedValue({ ...RESULT, donor_note: "No donor or sample column with replicates was found" });
+    render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Two conditions"));
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
+    expect((await screen.findByTestId("cytokine-donors")).className).toContain("amber");
+  });
+
+  it("offers a 3-donor column, and drops the choice once it is the condition", async () => {
+    const ds = useDatasetStore.getState().currentDataset!;
+    useDatasetStore.setState({ currentDataset: { ...ds, obs_columns: [
+      ...ds.obs_columns, { name: "mouse", dtype: "category", n_unique: 3, values: ["m1", "m2", "m3"] },
+      { name: "n_genes", dtype: "int32", n_unique: 900 }] } });
+    render(<CytokineResponse groupByColumn="cell_type" setGroupByColumn={() => {}} />);
+    const go = () => fireEvent.click(screen.getByRole("button", { name: "Score cytokine response" }));
+    fireEvent.click(screen.getByLabelText("Two conditions"));
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "stim" } });
+    expect(within(screen.getByLabelText("Donors or samples")).queryByText(/n_genes/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Donors or samples"), { target: { value: "mouse" } });
+    go();
+    await waitFor(() => expect(getCytokineActivity).toHaveBeenCalledTimes(1));
+    expect(getCytokineActivity.mock.calls[0]![1]).toMatchObject({ sample_key: "mouse" });
+    await screen.findByTestId("cytokine-top");
+    fireEvent.change(screen.getByLabelText("Condition column"), { target: { value: "mouse" } });
+    go();
+    await waitFor(() => expect(getCytokineActivity).toHaveBeenCalledTimes(2));
+    expect(getCytokineActivity.mock.calls[1]![1]).not.toHaveProperty("sample_key");
   });
 
   it("opens from the activity subtab", async () => {

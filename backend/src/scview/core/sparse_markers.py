@@ -252,6 +252,13 @@ def testable_groups(labels: Any) -> tuple[Any, list[str]]:
     return keep, small
 
 
+def group_names(categories: pd.Index, groups: Any) -> list:
+    """``groups`` as they are among ``categories``. scanpy reads whole numbers as the names
+    of string categories ("1"); a column whose categories are numbers keeps them, else none
+    of its groups is found."""
+    return [str(g) if isinstance(g, int) and g not in categories else g for g in groups]
+
+
 def _select_groups(categories: pd.Index, groups: Any, reference: str) -> list[int]:
     """Positions in ``categories`` of the groups scanpy compares, in its order: every
     category, or ``groups`` as given with the reference appended when not among them."""
@@ -259,9 +266,7 @@ def _select_groups(categories: pd.Index, groups: Any, reference: str) -> list[in
         return list(range(len(categories)))
     if isinstance(groups, (str, int)):
         raise ValueError("Specify a sequence of groups")
-    names = list(groups)
-    if names and isinstance(names[0], int):
-        names = [str(n) for n in names]
+    names = group_names(categories, groups)
     if reference != "rest" and reference not in set(names):
         names.append(reference)
     if not names:

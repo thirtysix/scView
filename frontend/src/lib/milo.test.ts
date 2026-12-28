@@ -71,6 +71,8 @@ describe("milo helpers", () => {
 
   it("describes the run and asks the co-pilot with its own numbers", () => {
     expect(describeMilo(MILO)).toContain("~ Donor + stim, paired by Donor (CTRL 8, STIM 8 samples), tested with edgeR");
+    expect(describeMilo({ ...MILO, sample_key: "library", design: "blocked on donor_id" })).toContain(
+      ", samples from library blocked on donor_id (CTRL 8, STIM 8 samples)");
     expect(describeMilo({ ...MILO, n_neighbors: 20, own_graph: true, representation: "X_pca, 30 PCs" }))
       .toContain("on the X_pca, 30 PCs graph (k 20, built for this run)");
     const q = miloQuestion(MILO);

@@ -19,6 +19,14 @@ export function cytokineHeatmap(r: CytokineResult, n: number = r.cytokines.lengt
   return { x: r.groups, y: rows.map((x) => x.c).reverse(), z: z.reverse(), zmax };
 }
 
+/** The donors' verdict beside a z: ", FDR 0.002 across Donor", ", not shown across Donor: FDR 0.310"; "" when not judged. */
+export function donorText(c: CytokineResult["top"][number]["cytokines"][number], column: string): string {
+  if (!c.across || c.donor_fdr == null) return "";
+  const q = c.donor_fdr < 0.001 ? c.donor_fdr.toExponential(0) : c.donor_fdr.toFixed(3);
+  if (c.across === "holds") return `, FDR ${q} across ${column}`;
+  return c.across === "opposite" ? `, opposite across ${column}: FDR ${q}` : `, not shown across ${column}: FDR ${q}`;
+}
+
 /** "STIM (test) vs CTRL (baseline) within each cell_type group", "each leiden group vs the rest". */
 export function comparisonText(r: CytokineResult): string {
   if (r.mode === "conditions") {

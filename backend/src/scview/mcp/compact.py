@@ -84,7 +84,7 @@ def dumps(obj: Any, max_chars: int = MAX_CHARS) -> str:
     taking the most room is halved, again and again, and says how long it was."""
     data = rounded(obj)
     text = json.dumps(data, separators=(",", ":"), default=str)
-    notes: dict[str, int] = {}
+    notes: dict[tuple, int] = {}  # by path, not by its dotted name: a key can hold a "." (C06.0-CD8)
     for _ in range(60):
         if len(text) <= max_chars:
             break
@@ -98,8 +98,7 @@ def dumps(obj: Any, max_chars: int = MAX_CHARS) -> str:
         lst = parent[key] if path else data
         if len(lst) <= 1:
             break
-        name = ".".join(str(p) for p in path)
-        notes.setdefault(name, len(lst))
+        notes.setdefault(path, len(lst))
         keep = max(1, len(lst) // 2)
         if path:
             parent[key] = lst[:keep]
@@ -107,15 +106,16 @@ def dumps(obj: Any, max_chars: int = MAX_CHARS) -> str:
             data = lst[:keep]
         text = json.dumps(data, separators=(",", ":"), default=str)
     if notes and isinstance(data, dict):
-        data["truncated"] = {k: f"{len(_at(data, k))} of {n} shown" for k, n in notes.items()}
+        data["truncated"] = {".".join(map(str, path)): f"{len(_at(data, path))} of {n} shown"
+                             for path, n in notes.items()}
         text = json.dumps(data, separators=(",", ":"), default=str)
     return text
 
 
-def _at(data: Any, dotted: str) -> Any:
+def _at(data: Any, path: tuple) -> Any:
     cur = data
-    for part in dotted.split("."):
-        cur = cur[int(part)] if isinstance(cur, list) else cur[part]
+    for part in path:
+        cur = cur[part]
     return cur
 
 

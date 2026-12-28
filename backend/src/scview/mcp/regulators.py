@@ -186,13 +186,19 @@ async def tf_pathway_activity_de(
 def _cytokine_reply(d: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any]:
     groups, cytokines = d.get("groups") or [], d.get("cytokines") or []
     z, p = d.get("z") or [], d.get("p") or []
+    from scview.core.cytokine_activity import verdict
+
+    across = d.get("donors")  # the test across donors (conditions mode)
     recs = []
     for gi, g in enumerate(groups):
         for j, c in enumerate(cytokines):
             zz = z[gi][j] if gi < len(z) and j < len(z[gi]) else None
             if zz is not None:
                 recs.append({"group": g, "cytokine": c, "z": zz,
-                             "p": p[gi][j] if gi < len(p) and j < len(p[gi]) else None})
+                             "p": p[gi][j] if gi < len(p) and j < len(p[gi]) else None,
+                             **({"donor_p": across["p"][gi][j], "donor_fdr": across["fdr"][gi][j],
+                                 "across_donors": verdict(across, gi, j, zz)}
+                                if across else {})})
     recs.sort(key=lambda r: -(r["z"] if r["z"] is not None else -np.inf))
     out = {"dataset_id": dataset_id,
            **pick(d, "mode", "groupby", "reference", "condition", "test", "baseline", "species", "mapped_by",
@@ -201,15 +207,24 @@ def _cytokine_reply(d: dict[str, Any], dataset_id: str, n: int) -> dict[str, Any
            "n_groups": len(groups),
            "top_per_group": [{"group": t.get("group"),
                               "cytokines": [f"{c.get('cytokine')} z {num(c.get('z'))} p {num(c.get('p'))}"
+                                            + (f" donor_fdr {num(c['donor_fdr'])}" + (f" ({c['across']})" if c.get("across") else "")
+                                               if c.get("donor_fdr") is not None else "")
                                             for c in (t.get("cytokines") or [])[:5]]}
                              for t in (d.get("top") or [])[:n]],
-           "strongest": table(recs, ["group", "cytokine", "z", "p"], n)}
+           "strongest": table(recs, ["group", "cytokine", "z", "p",
+                                      *(["donor_p", "donor_fdr", "across_donors"] if across else [])], n)}
+    if d.get("donor_note"):
+        out["donor_note"] = d["donor_note"]
+    if across:
+        out["donors"] = {"column": across["key"], "groups": across["groups"][:n]}
     if d.get("skipped"):
         out["skipped"] = d["skipped"][:n]
     out.update(_rest(d, ("groups", "cytokines", "z", "p", "coef", "top", "group_cells", "a", "b", "skipped",
-                         "lambda", "seed", "source_url", "licence", *out), n))
+                         "lambda", "seed", "source_url", "licence", "donors_missing", *out), n))
     out["note"] = ("z: ridge regression of the group's profile on CytoSig's signatures, against permutations "
-                   "(positive = the profile looks like a response to that cytokine); p: permutation p. groups mode: "
+                   "(positive = the profile looks like a response to that cytokine); p: gene-shuffle p on all "
+                   "cells pooled, small for almost any large difference: in conditions mode judge by donor_fdr (the "
+                   "test across donors) and across_donors: holds, not shown, or opposite (the donors go the other way). groups mode: "
                    "each group vs the rest (or all cells); conditions mode: test minus baseline within each group. "
                    "A response signature, not the cytokine's own expression.")
     return out
@@ -230,11 +245,13 @@ async def cytokine_response(
         "With condition: the baseline value (e.g. 'CTRL')."))] = "",
     reference: Annotated[Literal["rest", "all"], Field(description=(
         "Without condition: each group against the other cells (rest) or against all cells (all)."))] = "rest",
+    sample_key: Annotated[str, Field(max_length=256, description=(
+        "With condition: the donor or sample column of the test across donors (empty: detected)."))] = "",
     limit: Limit = DEFAULT_LIMIT,
 ) -> str:
     """Which cytokines' signalling each group's expression looks like (CytoSig: 43 cytokines,
     ridge regression + permutation z), as the UI's Cytokines card: each group vs the rest, or test
-    vs baseline of a condition within each group. The strongest group x cytokine pairs and each
+    vs baseline of a condition within each group, then also tested across donors. The strongest group x cytokine pairs and each
     group's top five. Kept for the loaded dataset (asking again is instant). A backed dataset is
     read whole (a 507 says when it does not fit). Long on a large dataset: a job past 20 s."""
     if condition and not (test and baseline):
@@ -244,7 +261,8 @@ async def cytokine_response(
     group = groupby if (groupby or condition) else await _groupby(dataset_id, "")
     body = _body(mode="conditions" if condition else "groups", groupby=group or None,
                  condition=condition or None, a=test or None, b=baseline or None,
-                 reference=reference if not condition else None)
+                 reference=reference if not condition else None,
+                 sample_key=(sample_key or None) if condition else None)
     n = clamp(limit)
 
     async def reply() -> dict[str, Any]:

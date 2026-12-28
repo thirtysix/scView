@@ -132,6 +132,8 @@ export const GENES_HELP: Record<string, string> = {
   "cytokine.mode":
     "Each group vs the others: which signals each group looks like it received. Two conditions: how a treatment changes that response, in all cells or within each group.",
   "cytokine.reference": "What each group's expression is compared with: the rest of the cells, or all cells including the group.",
+  "cytokine.donors":
+    "The column that names each donor or sample. The z-score pools all cells, so it can be high from one donor alone; the response is therefore also scored in each donor and tested across them. At least 3 donors per condition, or 3 in both, are needed.",
   "cytokine.heatmap":
     "CytoSig z-score of each cytokine (rows) in each group or comparison (columns). Red: the expression change looks like the response to that cytokine; blue: the opposite. The list below names those with z of 2 or more.",
 

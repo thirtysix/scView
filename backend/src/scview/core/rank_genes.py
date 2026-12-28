@@ -120,7 +120,7 @@ def unsupported(adata: Any, groupby: str, *, method: str = "wilcoxon", groups: A
     if not (isinstance(groups, str) and groups == "all"):
         if isinstance(groups, (str, int)):
             return "groups not given as a sequence"
-        names = [str(g) if isinstance(g, int) else g for g in groups]
+        names = sparse_markers.group_names(categories, groups)
         if not names or any(g not in categories for g in names):
             return "groups that are not categories"
         if reference != "rest" and set(names) <= {reference}:

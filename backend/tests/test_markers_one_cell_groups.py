@@ -93,3 +93,27 @@ async def test_markers_api_names_skipped_groups(client, dataset_manager):
                          params={"groupby_column": "grp", "format": "arrow"})
     assert r.status_code == 200
     assert r.headers.get("X-Scview-Skipped-Groups") == "2"
+
+
+async def test_number_categories_with_a_one_cell_group(client, dataset_manager):
+    """An author's cluster_id stored as whole numbers (6 of 592 public datasets): the groups
+    were looked for as text, none was found and the whole column failed."""
+    numbers = {"A": 1, "B": 2, "C": 3, "one1": 4, "one2": 5}
+    a, text = _adata(), _adata()
+    a.obs["grp"] = pd.Categorical(a.obs["grp"].astype(str).map(numbers).astype(int))
+    text.obs["grp"] = pd.Categorical(text.obs["grp"].astype(str).map(numbers).astype(str))
+    for x in (a, text):
+        pipeline._wilcoxon(x, "grp", key_added="m")
+    assert list(a.uns["m"]["names"].dtype.names) == ["1", "2", "3"]
+    assert a.uns["m"]["params"]["skipped_groups"] == ["4", "5"]
+    for field in ("names", "scores", "pvals", "logfoldchanges"):
+        for grp in ("1", "2", "3"):
+            np.testing.assert_array_equal(a.uns["m"][field][grp], text.uns["m"][field][grp])
+
+    did = _register(dataset_manager, "dsnum")
+    a.uns.pop("m")
+    a.write_h5ad(Path(dataset_manager.data_dir) / "uploads" / did / "data.h5ad")
+    r = await client.get(f"{API}/datasets/{did}/markers",
+                         params={"groupby_column": "grp", "format": "json", "n_genes": 5})
+    assert r.status_code == 200, r.text
+    assert r.json()["groups"] == ["1", "2", "3"] and r.json()["skipped_groups"] == ["4", "5"]

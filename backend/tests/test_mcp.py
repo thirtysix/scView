@@ -748,6 +748,17 @@ def test_long_results_are_cut_to_fit_and_say_so():
     assert out["truncated"]["rows"].endswith("of 2000 shown")
 
 
+def test_long_results_are_cut_when_a_name_has_a_full_stop():
+    """get_markers failed on groups such as C06.0-CD8 or an age of 6.5."""
+    data = {"markers": {"C06.0-CD8": [["G", 1.0]] * 900, "6.5": [["G", 1.0]] * 800, "B": [["G", 1.0]]}}
+    out = json.loads(compact.dumps(data, max_chars=2000))
+    assert out["truncated"]["markers.C06.0-CD8"].endswith("of 900 shown")
+    assert out["truncated"]["markers.6.5"].endswith("of 800 shown")
+    assert len(out["markers"]["B"]) == 1
+    nested = json.loads(compact.dumps({"a": [{"x.y": list(range(900))}, {}]}, max_chars=500))
+    assert nested["truncated"]["a.0.x.y"].endswith("of 900 shown")
+
+
 # --- guards over HTTP -----------------------------------------------------------------------------
 
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {

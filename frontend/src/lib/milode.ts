@@ -1,6 +1,7 @@
 /** Helpers for neighbourhood DE, miloDE-style (Compare > Composition > Neighbourhood DE). */
 import type { MiloDEGeneDetail, MiloDEGeneRow, MiloDEResult } from "@/api/milode";
 import type { CsvCell } from "@/lib/csv";
+import { designText } from "@/lib/milo";
 
 export interface DENhoodRow {
   /** Position in the result's columns (the id /milode/nhood and /milode/cells take). */
@@ -109,7 +110,7 @@ export function describeMiloDE(r: MiloDEResult): string {
     `${r.k}-nearest-neighbour graph of ${r.representation} (miloDE's second-order neighbourhoods, ` +
     `${Math.round(r.prop * 100)}% of cells sampled, then a set cover). Per neighbourhood, raw counts ` +
     `summed per sample (${r.min_cells_per_sample}+ cells), edgeR's expression filter and TMM, then ` +
-    `limma-voom ${r.formula}, ${r.design} by ${r.sample_key} (${reps} samples). Per gene, spatial FDR ` +
+    `limma-voom ${r.formula}, ${designText(r)} (${reps} samples). Per gene, spatial FDR ` +
     `across neighbourhoods, weighted by their overlap, as in miloDE (Missarova et al. 2024).`
   );
 }
