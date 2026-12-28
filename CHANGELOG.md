@@ -7,6 +7,8 @@ All notable changes to scView are documented here. The format is based on
 ## [Unreleased]
 
 ### Added
+- A run keeps the other 2D and 3D layouts a file came with (a t-SNE, a UMAP of the authors' integration) under their own
+  names, beside the file's UMAP and PCA. Until now "reset to counts" removed them: 49 of 592 public datasets lost one.
 - Cytokine response between two conditions is also tested across donors: each donor's own change is scored on the same
   signatures and compared between the conditions (paired when at least half of the donors are in both). The z-score and its p pool all cells, so
   one donor can carry them. On Kang PBMC, control cells of the 8 donors split 4 against 4 gave p < 0.05 for 27% of the
@@ -19,6 +21,10 @@ All notable changes to scView are documented here. The format is based on
   clusters that detect a gene the label's cell type lacks. A wrongly labelled cluster among larger right ones went unseen.
 - Milo and miloDE with the donor as a covariate read "blocked on donor_id", as the composition test does, not "unpaired".
   The numbers do not change.
+- MCP: a long reply is shortened also when a group name contains a full stop (`C06.0-CD8`, an age of 6.5). `get_markers`
+  failed on 15 of 592 public datasets for this.
+- Marker genes of a column whose groups are whole numbers, one of them with fewer than 2 cells: that group is left out and
+  named, as in other columns. The whole column failed.
 
 ## [1.9.0] - 2026-12-23
 

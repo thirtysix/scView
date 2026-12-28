@@ -484,9 +484,11 @@ def clear_processing(adata: ad.AnnData) -> None:
             del adata.var[col]
 
     # Clear embeddings, keeping the file's own UMAP and PCA (kept first if this is the first run)
+    # and its other 2D / 3D layouts
     keep_original_umap(adata)
     keep_original_pca(adata)
-    keys_to_clear = [k for k in list(adata.obsm) if k.startswith("X_") and k not in ORIGINAL_KEYS]
+    keys_to_clear = [k for k in list(adata.obsm) if k.startswith("X_") and k not in ORIGINAL_KEYS
+                     and not is_file_layout(k, adata.obsm[k])]
     for k in keys_to_clear:
         del adata.obsm[k]
 
@@ -1244,6 +1246,23 @@ ORIGINAL_PCA_KEY = "X_pca_original"
 # A subset's parent UMAP (core/subset.py): kept by runs as the file's own UMAP is.
 PARENT_UMAP_KEY = "X_umap_parent"
 ORIGINAL_KEYS = (ORIGINAL_UMAP_KEY, ORIGINAL_PCA_KEY, PARENT_UMAP_KEY)
+
+
+# The obsm names scView writes itself (any case, as a file may spell X_UMAP): a run clears them.
+# "umap_s0_k15" is a kept layout of the stability check, "umap_ref_*" a reference mapping's.
+# A new X_* result of scView with 2 or 3 columns must be named here
+# (tests/test_original_layouts.py). The replay script uses the same pattern.
+SCVIEW_OBSM = (r"(?i)X_(pca|pca_harmony|scanorama|umap|umap_3d|umap_uncorrected|umap_wnn|umap_protein|umap_atac"
+               r"|umap_wnn_atac|umap_s\d+_k\d+|umap_ref_.*|lsi|cnv|nmf_usage|nmf_usage_raw|diffmap|spatial)")
+
+
+def is_file_layout(key: str, value: Any) -> bool:
+    """Whether obsm ``key`` is a layout the file came with (a t-SNE, a UMAP of the authors'
+    integration): 2 or 3 columns under a name scView never writes. Runs keep it as it is.
+    Wider ones (an scVI latent space) are inputs of a graph, not plots: cleared as before."""
+    shape = np.shape(value)
+    return (key.startswith("X_") and len(shape) == 2 and shape[1] in (2, 3)
+            and not re.fullmatch(SCVIEW_OBSM, key))
 
 
 def keep_original_pca(adata: ad.AnnData) -> bool:
