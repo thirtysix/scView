@@ -54,12 +54,14 @@ export const ATTRIBUTE_WORDS: ReadonlySet<string> = new Set([
   "origin", "development", "genotype", "phenotype", "outcome", "survival", "response", "protocol",
   "assay", "chemistry", "interval", "handling", "batch",
   "resample", "resampled", "resampling",
+  "category", "categories", "class", "classification", "sampletype", "diseases", "cmv", "serostatus",
+  "times", "pregnant", "reported", "provided", "retrieval", "leiden", "louvain", "cluster", "clusters",
 ]);
 /** Words that say WHICH person or sample (donor_id, sample_uuid, orig.ident). */
 const WHO_WORDS: ReadonlySet<string> = new Set([
   "donor", "donors", "patient", "patients", "individual", "ind", "subject", "participant",
   "replicate", "rep", "sample", "samples", "orig", "ident",
-  "id", "ids", "name", "label", "code", "key", "nr", "no", "num", "number", "uuid", "barcode",
+  "id", "ids", "name", "label", "code", "key", "nr", "nb", "no", "num", "number", "uuid", "guid", "barcode",
   "tag", "hash", "accession", "short", "index", "idx", "alias",
 ]);
 const NOT_AN_ENDING = new Set(["donor", "patient", "sample", "subject"]);
@@ -69,10 +71,12 @@ function nameWords(name: string): string[] {
 }
 
 /** A donor- or sample-named column holding an attribute (donor_age), not the person.
- *  A name ending in an identifier word (donor_id, patient_group_id) is the person. */
+ *  A name ending in an identifier word (donor_id, patient_group_id) is the person, unless the
+ *  identifier is an ontology term's (donor_diseases_term_name). */
 export function isAttributeColumn(name: string): boolean {
   const words = nameWords(name);
   const last = words[words.length - 1];
+  if (words.slice(0, -1).includes("term") && words.some((w) => ATTRIBUTE_WORDS.has(w))) return true;
   if (last === undefined || (WHO_WORDS.has(last) && !NOT_AN_ENDING.has(last))) return false;
   // "re" then "sample" as two words (re_sample, ReSample): a second draw, not which sample.
   const resampled = words.some((w, i) => w === "re" && (words[i + 1] ?? "").startsWith("sampl"));

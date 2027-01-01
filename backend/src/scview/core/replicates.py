@@ -29,6 +29,11 @@ A caller that can show or fit only so many groups passes its limit to
 (QA round 13: a 50-group limit dropped donor_id (120) and sample_id (143), and the
 2-value Resample was taken as the donors). Under a limit a person-named column may
 stand in with two values; a sample-named one needs ``MIN_REPLICATE_VALUES``.
+
+Which column names the PEOPLE behind the samples (the repeated-donor check, the samples per
+person) is stricter: ``person_columns``. No word list holds every attribute (subject.cmv,
+DonorPool), so beside a column that says who by an identifier (donor_id), a person-named one
+without one never counts.
 """
 
 from __future__ import annotations
@@ -74,12 +79,17 @@ ATTRIBUTE_WORDS = frozenset((
     # A re-sample flag (Stephenson 2021's Resample: Initial / Resample) says whether the
     # sample is a second draw, not which sample it is (QA round 13).
     "resample", "resampled", "resampling",
+    # Pilot round 5 (592 CELLxGENE datasets): donor_category, sample_retrieval, sample_Classification,
+    # sampletype, donor_diseases_term_name, subject.cmv, donor_times_pregnant,
+    # donor_reported_favored_breast, sample_provided_in, scvi_leiden_donorassay_full.
+    "category", "categories", "class", "classification", "sampletype", "diseases", "cmv", "serostatus",
+    "times", "pregnant", "reported", "provided", "retrieval", "leiden", "louvain", "cluster", "clusters",
 ))
 # Words that name WHICH person or sample (donor_id, sample_uuid, PatientNumber, orig.ident).
 _WHO_WORDS = frozenset((
     "donor", "donors", "patient", "patients", "individual", "ind", "subject", "participant",
     "replicate", "rep", "sample", "samples", "orig", "ident",
-    "id", "ids", "name", "label", "code", "key", "nr", "no", "num", "number", "uuid", "barcode",
+    "id", "ids", "name", "label", "code", "key", "nr", "nb", "no", "num", "number", "uuid", "guid", "barcode",
     "tag", "hash", "accession", "short", "index", "idx", "alias",
 ))
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
@@ -100,8 +110,11 @@ def is_attribute_column(name: str) -> bool:
     (donor_age, donor_cause_of_death, sample_preservation_method, Resample), never the
     person: the ONE rule for every donor/sample detector (here, selection facts, learned
     gates, the CELLxGENE check, V(D)J sample choices; the frontend's lib/de.ts mirrors it).
-    A name that ends in an identifier word (donor_id, patient_group_id) is the person."""
+    A name that ends in an identifier word (donor_id, patient_group_id) is the person, unless
+    the identifier is an ontology term's (donor_diseases_term_name, donor_disease_term_id)."""
     words = _words(name)
+    if "term" in words[:-1] and any(w in ATTRIBUTE_WORDS for w in words):
+        return True
     if not words or words[-1] in _WHO_WORDS - {"donor", "patient", "sample", "subject"}:
         return False
     return any(w in ATTRIBUTE_WORDS for w in words) or _resampled(words)
@@ -111,6 +124,18 @@ def _names_who(name: str) -> bool:
     """Every word of the name says who (donor_id, Donor, sample_uuid): ranked before the
     other matches of its pattern (donor_split), so donor_id wins when present."""
     return all(w in _WHO_WORDS or w.isdigit() for w in _words(name))
+
+
+# The words of ``_WHO_WORDS`` that only an identifier has: "donor" alone may start any name.
+_ID_WORDS = _WHO_WORDS - {
+    "donor", "donors", "patient", "patients", "individual", "ind", "subject", "participant",
+    "replicate", "rep", "sample", "samples", "orig", "ident"}
+
+
+def _identifies(name: str) -> bool:
+    """The name says who outright: only who-words (Donor, patient_sample) or an identifier word
+    among others (donorID_unified, HTAN_Participant_ID). Not subject.cmv, DonorPool."""
+    return _names_who(name) or any(w in _ID_WORDS for w in _words(name))
 
 
 def _measured(s) -> bool:
@@ -166,6 +191,19 @@ def donor_candidates(obs, exclude: Iterable[str] = ()) -> list[str]:
     return out + few
 
 
+def person_columns(obs, exclude: Iterable[str] = (), sample_key: str | None = None) -> list[str]:
+    """The columns that can name the people the samples (``sample_key``) came from, best first:
+    the person-named ``donor_candidates``. When one of them, or ``sample_key`` itself, says who
+    by an identifier (donor_id), those without one are left out: with donor_id there, subject.cmv
+    (Positive / Negative) is what the donors are, and taken for the people it made 232 donors
+    "2 people with many samples each" (pilot round 5)."""
+    names = [c for c in donor_candidates(obs, exclude) if names_person(c) and c != sample_key]
+    keyed = sample_key is not None and names_person(sample_key) and _identifies(sample_key)
+    if keyed or any(_identifies(c) for c in names):
+        names = [c for c in names if _identifies(c)]
+    return names
+
+
 FEW_DONORS = 3  # fewer on a side: the between-donor variance rests on one or two people
 MAX_NAMED = 8  # donors named in a warning
 
@@ -199,8 +237,8 @@ def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None
     """When the replicates (``sample_key``, one per value per side) nest in a person
     column with more than one replicate for some person among the cells of ``sides``
     (boolean masks, one per side): ``{"donor_key", "n_samples", "n_donors", "donors":
-    {donor: n replicates}, "within", "blocked", "message"}``. ``donor_key`` None tries the
-    person-named columns; None when there is none, or every person gives one replicate.
+    {donor: n replicates}, "within", "blocked", "message"}``. ``donor_key`` None tries
+    ``person_columns``; None when there is none, or every person gives one replicate.
 
     The advice fits the design: ``within`` is set when some person has samples on both
     sides (the compared factor varies inside a person, as a depot does inside a mouse), so
@@ -212,8 +250,7 @@ def repeated_donors(obs, sample_key: str, sides: Sequence, donor_key: str | None
     if donor_key is not None:
         candidates = [donor_key] if donor_key != sample_key and donor_key in obs.columns else []
     else:
-        skip = set(exclude) | {sample_key}
-        candidates = [c for c in donor_candidates(obs, skip) if names_person(c)]
+        candidates = person_columns(obs, set(exclude) | {sample_key}, sample_key)
         candidates.sort(key=lambda c: c not in covs)  # a blocked person column first
     if not candidates:
         return None

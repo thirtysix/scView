@@ -184,3 +184,57 @@ def test_a_column_with_about_a_value_per_cell_is_never_a_candidate():
     # Values on a few cells only, each its own: per cell among the cells that have one.
     obs["sample_note"] = pd.Series([f"n{i}" if i < 20 else None for i in range(n)], dtype=object)
     assert "sample_note" not in donor_candidates(obs)
+
+
+# --- who the people behind the samples are (pilot round 5) -----------------------------------
+
+
+def _donors_with(**columns) -> tuple[pd.DataFrame, list[np.ndarray]]:
+    """12 donors, 6 per condition, 10 cells each; ``columns`` maps a name to donor index -> value."""
+    donor = np.repeat(np.arange(12), 10)
+    obs = pd.DataFrame({"donor_id": [f"D{d}" for d in donor],
+                        "disease": np.where(donor < 6, "normal", "infection"),
+                        **{k.replace("__", "."): [f(d) for d in donor] for k, f in columns.items()}})
+    return obs, [(obs["disease"] == v).to_numpy() for v in ("normal", "infection")]
+
+
+@pytest.mark.parametrize("name", ["subject.cmv", "donor_category", "DonorPool", "donor_xyz", "scvi_leiden_donorassay_full"])
+def test_what_the_donors_are_is_never_who_they_are(name):
+    """A grouping of the donors, named for the donor by a word no list holds (donor_xyz): with
+    donor_id as the sample it was taken for the person ("use 'subject.cmv' as the replicate column")."""
+    obs, sides = _donors_with(**{name: lambda d: "AB"[d % 2]})
+    assert repeated_donors(obs, "donor_id", sides) is None
+    assert replicates.person_columns(obs, sample_key="donor_id") == []
+    # Keyed by a sample column: donor_id is judged (one sample each), and nothing after it.
+    obs["sample_id"] = "s_" + obs["donor_id"]
+    assert replicates.person_columns(obs, sample_key="sample_id") == ["donor_id"]
+    assert repeated_donors(obs, "sample_id", sides) is None
+
+
+def test_a_second_identifier_of_the_person_still_counts():
+    """donorID_unified (169 people) beside donor_id (195): the same people under two ids, truly repeated."""
+    obs, sides = _donors_with(donorID_unified=lambda d: f"U{d // 2}")
+    rep = repeated_donors(obs, "donor_id", sides)
+    assert rep["donor_key"] == "donorID_unified" and rep["n_donors"] == 6
+
+
+def test_a_person_column_without_an_identifier_counts_when_it_is_the_only_one():
+    obs, sides = _donors_with(donor_xyz=lambda d: f"P{d // 2}")
+    obs = obs.rename(columns={"donor_id": "sample_id"})
+    assert replicates.person_columns(obs, sample_key="sample_id") == ["donor_xyz"]
+    assert repeated_donors(obs, "sample_id", sides)["donor_key"] == "donor_xyz"
+    # An explicit donor_key is the user's word, whatever its name.
+    obs, sides = _donors_with(subject__cmv=lambda d: "AB"[d % 2])
+    assert repeated_donors(obs, "donor_id", sides, donor_key="subject.cmv")["donor_key"] == "subject.cmv"
+
+
+def test_samples_per_person_are_not_counted_by_an_attribute():
+    """The coincidence check reads the person of each sample by the same rule."""
+    from scview.core.confounding import _person_of
+
+    obs, _ = _donors_with(DonorPool=lambda d: "AB"[d % 2])
+    obs["sample_id"] = [f"s{i % 7}" for i in range(len(obs))]  # pooled: no donor nests the samples
+    obs["DonorPool"] = obs["sample_id"].map(lambda s: "AB"[int(s[1]) % 2])
+    codes, _names = pd.factorize(obs["sample_id"])
+    got = _person_of(obs, np.arange(len(obs)), codes, np.arange(7), "sample_id", {"sample_id"})
+    assert got == (None, None)

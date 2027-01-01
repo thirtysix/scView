@@ -587,14 +587,12 @@ def _person_of(obs: pd.DataFrame, pos: np.ndarray, s_codes: np.ndarray, rep: np.
     """(column, the person of each (level, sample) pair, read at its cell ``rep``): the sample
     column itself when it names the person, else the first person-named column the samples
     nest in (each sample one person); (None, None) without one."""
-    from scview.core.replicates import donor_candidates, names_person
+    from scview.core.replicates import names_person, person_columns
 
     if names_person(sample_key):
         return sample_key, obs[sample_key].astype(object).to_numpy()[rep]
     n_s = int(s_codes.max()) + 1 if s_codes.size else 0
-    for cand in donor_candidates(obs, skip):
-        if not names_person(cand):
-            continue
+    for cand in person_columns(obs, skip, sample_key):
         p_codes, p_names = _codes_at(obs[cand], pos)
         ok = p_codes >= 0
         if not ok.any():
