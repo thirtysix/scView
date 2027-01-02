@@ -64,6 +64,11 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}
+      - id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      # Only the converter is cached: it compiles its R packages (about 10 min), the others build
+      # in 2 min with fresh dependencies. The cache is a tag in GHCR, because a release tag's run
+      # cannot read the Actions cache of another tag. BUILD_MONTH renews it once a month.
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -71,8 +76,9 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE_PREFIX }}-${{ matrix.service }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ matrix.arch }}
+          build-args: ${{ matrix.service == 'converter' && format('BUILD_MONTH={0}', steps.month.outputs.month) || '' }}
+          cache-from: ${{ matrix.service == 'converter' && format('type=registry,ref={0}-converter:buildcache-{1}', env.IMAGE_PREFIX, matrix.arch) || '' }}
+          cache-to: ${{ matrix.service == 'converter' && format('type=registry,ref={0}-converter:buildcache-{1},mode=max,ignore-error=true', env.IMAGE_PREFIX, matrix.arch) || '' }}
       - name: Export digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}

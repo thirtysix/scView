@@ -6,6 +6,10 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- Long runs (motif scan, CNV, WNN, velocity, label transfer, programs and seven more): a progress message or memory warning
+  that came while an earlier one was being sent was skipped. Results were not affected.
+
 ## [1.10.1] - 2027-01-02
 
 ### Fixed

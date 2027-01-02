@@ -320,7 +320,7 @@ async def run_label_transfer(
                 pending = None
                 for warning in watchdog.events[sent:]:
                     yield _sse("watchdog", warning)
-                sent = len(watchdog.events)
+                    sent += 1
                 if item is _DONE:
                     break
                 if item["type"] == "mapped":
