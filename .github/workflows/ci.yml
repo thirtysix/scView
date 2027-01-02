@@ -1,12 +1,13 @@
-# Runs the backend and frontend checks on every pull request and on main.
+# Runs the backend and frontend checks on every pull request. Not again on main: the branch
+# rule asks for green checks on an up-to-date branch, so a merge has the tree already tested.
+# By hand on any branch: gh workflow run ci.yml --ref main
 # The frontend build is the strict `tsc -b`, which catches type errors the
 # dev server's `tsc --noEmit` lets through.
 name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -29,6 +30,9 @@ jobs:
         with:
           python-version: "3.11"
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          # The key changes with every version bump, so it never hit; installing takes 4 s without.
+          enable-cache: false
       - name: Install
         run: uv pip install --system -e ".[dev]"
       - name: Ruff
@@ -45,6 +49,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
@@ -53,8 +58,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          package-manager-cache: false
       - name: Install
         run: npm ci
       - name: Tests

@@ -3,6 +3,10 @@ FROM rocker/r-ver:4.4.0
 LABEL maintainer="scView project"
 LABEL description="R-based converter service for Seurat to h5ad conversion"
 
+# The publish workflow passes the month, so its cached layers below are rebuilt (system and
+# R package updates) once a month. Not needed for a local build.
+ARG BUILD_MONTH=
+
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libhdf5-dev \
