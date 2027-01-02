@@ -6,6 +6,8 @@ All notable changes to scView are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.10.1] - 2027-01-02
+
 ### Fixed
 - Differential expression, composition, Milo and cytokine response no longer take a column that describes the donors
   (`subject.cmv`, `donor_category`) for the donors themselves. With `donor_id` as the replicate column they could warn that
