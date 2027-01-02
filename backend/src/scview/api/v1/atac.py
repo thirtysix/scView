@@ -213,7 +213,7 @@ def _events(dm: DatasetManager, dataset_id: str, kind: str, start: dict, need: i
                 pending = None
                 for warning in watchdog.events[sent:]:
                     yield _sse("watchdog", warning)
-                sent = len(watchdog.events)
+                    sent += 1
                 if item is _DONE:
                     break
                 if item["type"] == "result":

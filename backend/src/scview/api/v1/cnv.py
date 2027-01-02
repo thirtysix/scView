@@ -253,7 +253,7 @@ async def run_cnv(
                     done, _ = await asyncio.wait({pending}, timeout=TICK_SECONDS)
                     for warning in watchdog.events[sent:]:
                         yield _sse("watchdog", warning)
-                    sent = len(watchdog.events)
+                        sent += 1
                     if done:
                         break
                     if last is not None:  # still working: the same event, with the time so far

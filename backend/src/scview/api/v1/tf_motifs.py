@@ -125,7 +125,7 @@ async def prepare(body: PrepareRequest, settings: Settings = Depends(get_setting
                 done = build.done  # read before the events, so none is missed
                 for e in build.events[sent:]:
                     yield _sse("progress", e)
-                sent = len(build.events)
+                    sent += 1
                 if done:
                     break
                 await asyncio.sleep(POLL_SECONDS)

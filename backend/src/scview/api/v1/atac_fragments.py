@@ -281,7 +281,7 @@ async def qc_stream(dataset_id: str, settings: Settings = Depends(get_settings_d
                 pending = None
                 for warning in watchdog.events[sent:]:
                     yield _sse("watchdog", warning)
-                sent = len(watchdog.events)
+                    sent += 1
                 if item is _DONE:
                     break
                 if item["type"] == "progress":
